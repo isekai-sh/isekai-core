@@ -26,6 +26,11 @@ export interface ComfyRunReport {
   events: ComfyRunEvent[];
 }
 
+export interface ComfyLogEntry {
+  timestamp: string | null;
+  message: string;
+}
+
 type NodeLabel = { type?: string; title?: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -39,6 +44,29 @@ function timestamp(value: unknown): string | null {
 
 function boundedString(value: unknown, maxLength: number): string | undefined {
   return typeof value === 'string' ? value.slice(0, maxLength) : undefined;
+}
+
+function sanitizeLogMessage(value: string): string {
+  return value
+    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g, '')
+    .replace(/isk_[a-zA-Z0-9_-]{16,}/g, 'isk_[REDACTED]')
+    .replace(/(bearer\s+)[a-zA-Z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .replace(/(["']?api[_-]?key["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, '$1[REDACTED]')
+    .replace(/[^\P{C}\n\r\t]/gu, '')
+    .replace(/\r/g, '')
+    .slice(0, 16_000);
+}
+
+export function buildComfyLogEntries(value: unknown): ComfyLogEntry[] {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return [];
+  return value.entries
+    .slice(-300)
+    .filter(isRecord)
+    .map((entry) => ({
+      timestamp: boundedString(entry.t, 100) ?? null,
+      message: sanitizeLogMessage(boundedString(entry.m, 16_000) ?? ''),
+    }))
+    .filter((entry) => entry.message.length > 0);
 }
 
 function workflowNodeLabels(workflow: unknown): Map<string, NodeLabel> {

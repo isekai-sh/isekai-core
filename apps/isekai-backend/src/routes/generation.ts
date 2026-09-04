@@ -17,7 +17,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
-import { buildComfyRunReport } from '../lib/comfy-run-report.js';
+import { buildComfyLogEntries, buildComfyRunReport } from '../lib/comfy-run-report.js';
 import { env } from '../lib/env.js';
 import { AppError } from '../middleware/error.js';
 import { normalizeComfyBaseUrl, validateGenerationWorkflow } from '../lib/generation-workflow.js';
@@ -159,6 +159,32 @@ async function requireOwnedRecipe(id: string, userId: string) {
   });
   if (!recipe) throw new AppError(404, 'Generation recipe not found');
   return recipe;
+}
+
+async function readComfyLogs(baseUrl: string) {
+  try {
+    const response = await fetch(`${baseUrl}/internal/logs/raw`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      return {
+        available: false,
+        errorMessage: `ComfyUI returned HTTP ${response.status}`,
+        entries: [],
+      };
+    }
+    return {
+      available: true,
+      errorMessage: null,
+      entries: buildComfyLogEntries(await response.json()),
+    };
+  } catch (error) {
+    return {
+      available: false,
+      errorMessage: error instanceof Error ? error.message : 'Could not read ComfyUI logs',
+      entries: [],
+    };
+  }
 }
 
 async function assertRecipeCanBeSaved(userId: string, data: z.infer<typeof recipeSchema>) {
@@ -467,6 +493,7 @@ router.get('/runs/:id/report', async (req, res) => {
 
   const fetchedAt = new Date().toISOString();
   if (!run.comfyPromptId) {
+    const logs = await readComfyLogs(run.recipe.connection.baseUrl);
     res.json({
       report: {
         runId: run.id,
@@ -476,6 +503,7 @@ router.get('/runs/:id/report', async (req, res) => {
         state: 'not_submitted',
         queuePosition: null,
         fetchedAt,
+        logs,
         events: [
           {
             type: 'queued',
@@ -493,13 +521,14 @@ router.get('/runs/:id/report', async (req, res) => {
 
   try {
     const promptId = encodeURIComponent(run.comfyPromptId);
-    const [historyResponse, queueResponse] = await Promise.all([
+    const [historyResponse, queueResponse, logs] = await Promise.all([
       fetch(`${run.recipe.connection.baseUrl}/history/${promptId}`, {
         signal: AbortSignal.timeout(5000),
       }),
       fetch(`${run.recipe.connection.baseUrl}/queue`, {
         signal: AbortSignal.timeout(5000),
       }),
+      readComfyLogs(run.recipe.connection.baseUrl),
     ]);
     if (!historyResponse.ok || !queueResponse.ok) {
       throw new Error(
@@ -534,6 +563,7 @@ router.get('/runs/:id/report', async (req, res) => {
         connectionName: run.recipe.connection.name,
         coreStatus: run.status,
         fetchedAt,
+        logs,
         ...report,
       },
     });

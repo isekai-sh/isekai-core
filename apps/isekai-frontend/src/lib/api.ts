@@ -875,6 +875,11 @@ export interface GenerationRunReport {
   state: 'not_submitted' | 'pending' | 'running' | 'completed' | 'failed' | 'not_found';
   queuePosition: number | null;
   fetchedAt: string;
+  logs: {
+    available: boolean;
+    errorMessage: string | null;
+    entries: Array<{ timestamp: string | null; message: string }>;
+  };
   events: GenerationRunEvent[];
 }
 

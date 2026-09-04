@@ -7,7 +7,7 @@
  * (at your option) any later version.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   generation,
   type GenerationRun,
@@ -70,39 +70,56 @@ export function GenerationRunLogDialog({
   const [report, setReport] = useState<GenerationRunReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const terminalRef = useRef<HTMLPreElement>(null);
 
-  const load = useCallback(async () => {
-    if (!run) return;
-    setLoading(true);
-    try {
-      const response = await generation.getRunReport(run.id);
-      setReport(response.report);
-      setError(null);
-    } catch (loadError) {
-      setError(messageFrom(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }, [run]);
+  const load = useCallback(
+    async (showSpinner = false) => {
+      if (!run) return;
+      if (showSpinner) setLoading(true);
+      try {
+        const response = await generation.getRunReport(run.id);
+        setReport(response.report);
+        setError(null);
+      } catch (loadError) {
+        setError(messageFrom(loadError));
+      } finally {
+        if (showSpinner) setLoading(false);
+      }
+    },
+    [run]
+  );
 
   useEffect(() => {
     if (!open || !run) return;
+    let stopped = false;
+    let timer: number | undefined;
     setReport(null);
     setError(null);
-    void load();
+    const poll = async (first = false) => {
+      await load(first);
+      if (!stopped) timer = window.setTimeout(() => void poll(), 1_000);
+    };
+    void poll(true);
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
   }, [open, run, load]);
 
+  const terminalText = useMemo(
+    () =>
+      report?.logs.entries
+        .map((entry) => {
+          const time = entry.timestamp?.slice(11, 19) ?? '--:--:--';
+          return `[${time}] ${entry.message.replace(/\n+$/g, '')}`;
+        })
+        .join('\n') ?? '',
+    [report?.logs.entries]
+  );
+
   useEffect(() => {
-    if (!open || !run) return;
-    const active =
-      !report ||
-      report.state === 'not_submitted' ||
-      report.state === 'pending' ||
-      report.state === 'running';
-    if (!active) return;
-    const interval = window.setInterval(() => void load(), 3_000);
-    return () => window.clearInterval(interval);
-  }, [open, run, report, load]);
+    if (terminalRef.current) terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
+  }, [terminalText]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -139,7 +156,7 @@ export function GenerationRunLogDialog({
               <span className="text-sm text-muted-foreground">{report.connectionName}</span>
             )}
           </div>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading}>
             {loading ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             ) : (
@@ -153,64 +170,96 @@ export function GenerationRunLogDialog({
           Prompt: {report?.promptId ?? run?.comfyPromptId ?? 'Not submitted yet'}
         </div>
 
-        <ScrollArea className="h-[52vh] pr-4">
-          {error ? (
+        <ScrollArea className="h-[60vh] pr-4">
+          {error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
               {error}
             </div>
-          ) : !report ? (
+          )}
+          {!report ? (
             <div className="flex h-40 items-center justify-center text-muted-foreground">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Reading ComfyUI…
             </div>
-          ) : report.events.length === 0 ? (
-            <div className="rounded-lg border p-4 text-sm text-muted-foreground">
-              ComfyUI no longer has execution history for this prompt.
-            </div>
           ) : (
-            <div className="space-y-3">
-              {report.events.map((event, index) => {
-                const Icon = eventIcon(event);
-                return (
-                  <div
-                    key={`${event.type}-${event.timestamp ?? index}`}
-                    className="rounded-lg border p-3"
-                  >
-                    <div className="flex items-start gap-3">
-                      <Icon
-                        className={`mt-0.5 h-4 w-4 shrink-0 ${
-                          event.type === 'failed' || event.type === 'interrupted'
-                            ? 'text-destructive'
-                            : 'text-primary'
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="break-words text-sm font-medium">{event.message}</p>
-                          <span className="text-xs text-muted-foreground">
-                            {timeLabel(event.timestamp)}
-                          </span>
-                        </div>
-                        {(event.nodeId || event.exceptionType) && (
-                          <p className="mt-1 font-mono text-xs text-muted-foreground">
-                            {[
-                              event.nodeType,
-                              event.nodeId && `node ${event.nodeId}`,
-                              event.exceptionType,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </p>
-                        )}
-                        {event.traceback && event.traceback.length > 0 && (
-                          <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-black/40 p-3 text-xs text-muted-foreground">
-                            {event.traceback.join('')}
-                          </pre>
-                        )}
-                      </div>
-                    </div>
+            <div className="space-y-5">
+              <section className="overflow-hidden rounded-lg border bg-black/60">
+                <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-white/80">
+                    <span className="relative flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                    </span>
+                    Live ComfyUI server log
                   </div>
-                );
-              })}
+                  <span className="text-xs text-white/40">refreshes every second</span>
+                </div>
+                {report.logs.available ? (
+                  <pre
+                    ref={terminalRef}
+                    className="h-72 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-5 text-emerald-100/80"
+                  >
+                    {terminalText || 'Waiting for ComfyUI log output…'}
+                  </pre>
+                ) : (
+                  <div className="p-4 text-sm text-white/60">
+                    ComfyUI log stream unavailable
+                    {report.logs.errorMessage ? `: ${report.logs.errorMessage}` : '.'}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3">
+                <h3 className="text-sm font-medium">Execution events</h3>
+                {report.events.length === 0 ? (
+                  <div className="rounded-lg border p-4 text-sm text-muted-foreground">
+                    ComfyUI no longer has execution history for this prompt.
+                  </div>
+                ) : (
+                  report.events.map((event, index) => {
+                    const Icon = eventIcon(event);
+                    return (
+                      <div
+                        key={`${event.type}-${event.timestamp ?? index}`}
+                        className="rounded-lg border p-3"
+                      >
+                        <div className="flex items-start gap-3">
+                          <Icon
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              event.type === 'failed' || event.type === 'interrupted'
+                                ? 'text-destructive'
+                                : 'text-primary'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="break-words text-sm font-medium">{event.message}</p>
+                              <span className="text-xs text-muted-foreground">
+                                {timeLabel(event.timestamp)}
+                              </span>
+                            </div>
+                            {(event.nodeId || event.exceptionType) && (
+                              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                                {[
+                                  event.nodeType,
+                                  event.nodeId && `node ${event.nodeId}`,
+                                  event.exceptionType,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            )}
+                            {event.traceback && event.traceback.length > 0 && (
+                              <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-black/40 p-3 text-xs text-muted-foreground">
+                                {event.traceback.join('')}
+                              </pre>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
             </div>
           )}
         </ScrollArea>

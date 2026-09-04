@@ -290,6 +290,17 @@ describe('generation routes', () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { t: '2026-09-04T16:00:00', m: 'Executing workflow\n' },
+              { t: '2026-09-04T16:00:01', m: 'api_key=isk_do-not-expose-1234567890\n' },
+            ],
+          }),
+          { status: 200 }
+        )
       );
     vi.stubGlobal('fetch', fetchMock);
     const request = createMockRequest({
@@ -300,7 +311,7 @@ describe('generation routes', () => {
 
     await callRoute('GET', '/runs/:id/report', request, response);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       `http://10.0.0.5:8188/history/${promptId}`,
@@ -314,6 +325,8 @@ describe('generation routes', () => {
       state: 'failed',
     });
     expect(body.report.events[0].message).toBe('Account upload: Upload failed');
+    expect(body.report.logs).toMatchObject({ available: true, errorMessage: null });
+    expect(body.report.logs.entries[0].message).toBe('Executing workflow\n');
     expect(JSON.stringify(body)).not.toContain('do-not-expose');
   });
 
@@ -337,6 +350,7 @@ describe('generation routes', () => {
         .mockResolvedValueOnce(
           new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
         )
+        .mockResolvedValueOnce(new Response(JSON.stringify({ entries: [] }), { status: 200 }))
     );
     const request = createMockRequest({
       user: { id: 'user-1' } as any,

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { buildComfyRunReport } from './comfy-run-report.js';
+import { buildComfyLogEntries, buildComfyRunReport } from './comfy-run-report.js';
 
 const promptId = '11111111-1111-4111-8111-111111111111';
 const workflow = {
@@ -108,5 +108,22 @@ describe('buildComfyRunReport', () => {
 
     expect(report.state).toBe('completed');
     expect(report.events.map((event) => event.type)).toEqual(['started', 'cached', 'completed']);
+  });
+});
+
+describe('buildComfyLogEntries', () => {
+  it('returns clean terminal output without API credentials', () => {
+    const entries = buildComfyLogEntries({
+      entries: [
+        { t: '2026-09-04T16:00:00', m: '\u001b[32mLoading model\u001b[0m\n' },
+        { t: '2026-09-04T16:00:01', m: 'api_key=isk_abcdefghijklmnopqrstuvwxyz123456\n' },
+        { t: '2026-09-04T16:00:02', m: 'Authorization: Bearer secret-token\n' },
+      ],
+    });
+
+    expect(entries[0].message).toBe('Loading model\n');
+    expect(JSON.stringify(entries)).not.toContain('abcdefghijklmnopqrstuvwxyz');
+    expect(JSON.stringify(entries)).not.toContain('secret-token');
+    expect(entries[1].message).toContain('[REDACTED]');
   });
 });
