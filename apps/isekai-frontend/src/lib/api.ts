@@ -852,7 +852,7 @@ export interface GenerationRun {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
-  recipe?: { name: string };
+  recipe?: { name: string; connection?: { id: string; name: string } };
   deviation?: { id: string; title: string; status: string } | null;
 }
 
@@ -965,7 +965,21 @@ export const generation = {
       method: 'POST',
       body: JSON.stringify({ quantity }),
     }),
-  listRuns: (limit = 30) => request<{ runs: GenerationRun[] }>(`/generation/runs?limit=${limit}`),
+  listRuns: (
+    options: {
+      limit?: number;
+      cursor?: string;
+      scope?: 'active' | 'history' | 'all';
+    } = {}
+  ) => {
+    const params = new URLSearchParams();
+    params.set('limit', String(options.limit ?? 30));
+    if (options.cursor) params.set('cursor', options.cursor);
+    if (options.scope) params.set('scope', options.scope);
+    return request<{ runs: GenerationRun[]; hasMore: boolean; nextCursor: string | null }>(
+      `/generation/runs?${params.toString()}`
+    );
+  },
   getRunReport: (id: string) =>
     request<{ report: GenerationRunReport }>(`/generation/runs/${id}/report`),
   retryRun: (id: string) =>

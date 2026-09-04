@@ -127,10 +127,10 @@ export function GenerationRunLogDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Terminal className="h-5 w-5 text-primary" />
-            {run?.recipe?.name ?? 'Generation'} run log
+            {run?.recipe?.name ?? 'Generation'} run details
           </DialogTitle>
           <DialogDescription>
-            Queue and execution events reported directly by ComfyUI.
+            Execution events and the complete server log reported by ComfyUI.
           </DialogDescription>
         </DialogHeader>
 
@@ -189,7 +189,7 @@ export function GenerationRunLogDialog({
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                       <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                     </span>
-                    Live ComfyUI server log
+                    Complete ComfyUI server log
                   </div>
                   <span className="text-xs text-white/40">refreshes every second</span>
                 </div>

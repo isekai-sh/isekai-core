@@ -12,7 +12,7 @@
  * GNU Affero General Public License for more details.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   generation,
   type ComfyConnection,
@@ -26,6 +26,7 @@ import {
   type ComfyConnectionInput,
 } from '@/components/ComfyConnectionDialog';
 import { GenerationRecipeDialog } from '@/components/GenerationRecipeDialog';
+import { GenerationActiveRuns } from '@/components/GenerationActiveRuns';
 import { GenerationRunLogDialog } from '@/components/GenerationRunLogDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -97,11 +98,17 @@ const STATUS_VARIANTS: Record<
   cancelled: 'secondary',
 };
 
+const HISTORY_PAGE_SIZE = 25;
+
 export function Generation() {
   const { toast } = useToast();
   const [connections, setConnections] = useState<ComfyConnection[]>([]);
   const [recipes, setRecipes] = useState<GenerationRecipe[]>([]);
-  const [runs, setRuns] = useState<GenerationRun[]>([]);
+  const [activeRuns, setActiveRuns] = useState<GenerationRun[]>([]);
+  const [historyRuns, setHistoryRuns] = useState<GenerationRun[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [availableStock, setAvailableStock] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -113,18 +120,28 @@ export function Generation() {
   const [logRun, setLogRun] = useState<GenerationRun | null>(null);
 
   const load = useCallback(
-    async (showSpinner = false) => {
+    async (showSpinner = false, refreshHistory = false) => {
       if (showSpinner) setLoading(true);
       try {
-        const [connectionResponse, recipeResponse, runResponse] = await Promise.all([
-          generation.listConnections(),
-          generation.listRecipes(),
-          generation.listRuns(),
-        ]);
+        const historyRequest = refreshHistory
+          ? generation.listRuns({ scope: 'history', limit: HISTORY_PAGE_SIZE })
+          : Promise.resolve(null);
+        const [connectionResponse, recipeResponse, activeResponse, historyResponse] =
+          await Promise.all([
+            generation.listConnections(),
+            generation.listRecipes(),
+            generation.listRuns({ scope: 'active', limit: 100 }),
+            historyRequest,
+          ]);
         setConnections(connectionResponse.connections);
         setRecipes(recipeResponse.recipes);
         setAvailableStock(recipeResponse.availableStock);
-        setRuns(runResponse.runs);
+        setActiveRuns(activeResponse.runs);
+        if (historyResponse) {
+          setHistoryRuns(historyResponse.runs);
+          setHistoryCursor(historyResponse.nextCursor);
+          setHistoryHasMore(historyResponse.hasMore);
+        }
       } catch (error) {
         toast({
           title: 'Could not load Generation',
@@ -139,15 +156,51 @@ export function Generation() {
   );
 
   useEffect(() => {
-    void load(true);
-    const interval = window.setInterval(() => void load(false), 15_000);
+    void load(true, true);
+    const interval = window.setInterval(() => void load(false, false), 15_000);
     return () => window.clearInterval(interval);
   }, [load]);
 
-  const activeRuns = useMemo(
-    () => runs.filter((run) => run.status === 'queued' || run.status === 'submitted').length,
-    [runs]
-  );
+  const refreshHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const response = await generation.listRuns({ scope: 'history', limit: HISTORY_PAGE_SIZE });
+      setHistoryRuns(response.runs);
+      setHistoryCursor(response.nextCursor);
+      setHistoryHasMore(response.hasMore);
+    } catch (error) {
+      toast({
+        title: 'Could not refresh run history',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [toast]);
+
+  async function loadOlderHistory() {
+    if (!historyCursor || historyLoading) return;
+    setHistoryLoading(true);
+    try {
+      const response = await generation.listRuns({
+        scope: 'history',
+        limit: HISTORY_PAGE_SIZE,
+        cursor: historyCursor,
+      });
+      setHistoryRuns((current) => [...current, ...response.runs]);
+      setHistoryCursor(response.nextCursor);
+      setHistoryHasMore(response.hasMore);
+    } catch (error) {
+      toast({
+        title: 'Could not load older runs',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   async function saveConnection(value: ComfyConnectionInput) {
     setSaving(true);
@@ -157,7 +210,7 @@ export function Generation() {
       setConnectionDialogOpen(false);
       setEditingConnection(null);
       toast({ title: 'Connection saved' });
-      await load();
+      await load(false, true);
     } catch (error) {
       toast({
         title: 'Could not save connection',
@@ -177,7 +230,7 @@ export function Generation() {
       setRecipeDialogOpen(false);
       setEditingRecipe(null);
       toast({ title: 'Generator saved', description: 'The API workflow is now stored in Core.' });
-      await load();
+      await load(false, true);
     } catch (error) {
       toast({
         title: 'Could not save generator',
@@ -213,7 +266,7 @@ export function Generation() {
         title: 'Generation queued',
         description: `${recipe.name} was sent to the generation worker.`,
       });
-      await load();
+      await load(false, true);
     } catch (error) {
       toast({
         title: 'Could not queue generation',
@@ -282,7 +335,7 @@ export function Generation() {
     try {
       await generation.retryRun(run.id);
       toast({ title: 'Run queued again' });
-      await load();
+      await load(false, true);
     } catch (error) {
       toast({
         title: 'Could not retry run',
@@ -331,7 +384,7 @@ export function Generation() {
           value={availableStock}
           detail="Excludes scheduled, locked, Sta.sh-reserved, and fileless drafts"
         />
-        <MetricCard icon={Activity} label="Active runs" value={activeRuns} />
+        <MetricCard icon={Activity} label="Active runs" value={activeRuns.length} />
         <MetricCard
           icon={Server}
           label="ComfyUI servers"
@@ -343,7 +396,8 @@ export function Generation() {
         <TabsList>
           <TabsTrigger value="generators">Generators</TabsTrigger>
           <TabsTrigger value="connections">Connections</TabsTrigger>
-          <TabsTrigger value="runs">Run history</TabsTrigger>
+          <TabsTrigger value="active-runs">Runs</TabsTrigger>
+          <TabsTrigger value="history">Run history</TabsTrigger>
         </TabsList>
 
         <TabsContent value="generators" className="space-y-4">
@@ -503,8 +557,21 @@ export function Generation() {
           </div>
         </TabsContent>
 
-        <TabsContent value="runs">
-          <RunHistory runs={runs} busyId={busyId} onRetry={retryRun} onViewLog={setLogRun} />
+        <TabsContent value="active-runs">
+          <GenerationActiveRuns runs={activeRuns} onViewDetails={setLogRun} />
+        </TabsContent>
+
+        <TabsContent value="history">
+          <RunHistory
+            runs={historyRuns}
+            busyId={busyId}
+            hasMore={historyHasMore}
+            loading={historyLoading}
+            onRetry={retryRun}
+            onViewLog={setLogRun}
+            onRefresh={refreshHistory}
+            onLoadMore={loadOlderHistory}
+          />
         </TabsContent>
       </Tabs>
 
@@ -591,13 +658,21 @@ function EmptyState({
 function RunHistory({
   runs,
   busyId,
+  hasMore,
+  loading,
   onRetry,
   onViewLog,
+  onRefresh,
+  onLoadMore,
 }: {
   runs: GenerationRun[];
   busyId: string | null;
+  hasMore: boolean;
+  loading: boolean;
   onRetry: (run: GenerationRun) => Promise<void>;
   onViewLog: (run: GenerationRun) => void;
+  onRefresh: () => Promise<void>;
+  onLoadMore: () => Promise<void>;
 }) {
   if (runs.length === 0)
     return (
@@ -605,13 +680,29 @@ function RunHistory({
         icon={Clock3}
         title="No generation runs"
         description="Run history will appear after Core queues your first workflow."
+        action="Refresh"
+        onAction={() => void onRefresh()}
       />
     );
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Recent runs</CardTitle>
-        <CardDescription>Core-to-ComfyUI dispatch and upload results.</CardDescription>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Run history</CardTitle>
+            <CardDescription>
+              Showing {runs.length} Core-to-ComfyUI dispatch and upload results.
+            </CardDescription>
+          </div>
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => void onRefresh()}>
+            {loading ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-2 h-4 w-4" />
+            )}
+            Refresh
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-3">
         {runs.map((run) => (
@@ -633,7 +724,7 @@ function RunHistory({
             </div>
             <div className="flex gap-2">
               <Button variant="outline" size="sm" onClick={() => onViewLog(run)}>
-                <Terminal className="mr-2 h-4 w-4" /> Logs
+                <Terminal className="mr-2 h-4 w-4" /> Details
               </Button>
               {(run.status === 'failed' || run.status === 'timed_out') && (
                 <Button
@@ -653,6 +744,14 @@ function RunHistory({
             </div>
           </div>
         ))}
+        {hasMore && (
+          <div className="flex justify-center pt-2">
+            <Button variant="outline" disabled={loading} onClick={() => void onLoadMore()}>
+              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Load older runs
+            </Button>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

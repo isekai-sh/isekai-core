@@ -424,22 +424,44 @@ router.post('/recipes/:id/run', async (req, res) => {
 
 router.get('/runs', async (req, res) => {
   const userId = req.user!.id;
-  const { recipeId, limit } = z
+  const { recipeId, limit, cursor, scope } = z
     .object({
       recipeId: z.string().uuid().optional(),
       limit: z.coerce.number().int().min(1).max(100).default(30),
+      cursor: z.string().uuid().optional(),
+      scope: z.enum(['active', 'history', 'all']).default('all'),
     })
     .parse(req.query);
   const runs = await prisma.generationRun.findMany({
-    where: { userId, ...(recipeId ? { recipeId } : {}) },
+    where: {
+      userId,
+      ...(recipeId ? { recipeId } : {}),
+      ...(scope === 'active'
+        ? { status: { in: [...ACTIVE_RUN_STATUSES] } }
+        : scope === 'history'
+          ? { status: { notIn: [...ACTIVE_RUN_STATUSES] } }
+          : {}),
+    },
     include: {
-      recipe: { select: { name: true } },
+      recipe: {
+        select: {
+          name: true,
+          connection: { select: { id: true, name: true } },
+        },
+      },
       deviation: { select: { id: true, title: true, status: true } },
     },
-    orderBy: { createdAt: 'desc' },
-    take: limit,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    take: limit + 1,
   });
-  res.json({ runs: runs.map(serializeRun) });
+  const hasMore = runs.length > limit;
+  const page = hasMore ? runs.slice(0, limit) : runs;
+  res.json({
+    runs: page.map(serializeRun),
+    hasMore,
+    nextCursor: hasMore ? page.at(-1)?.id : null,
+  });
 });
 
 router.get('/runs/:id/report', async (req, res) => {

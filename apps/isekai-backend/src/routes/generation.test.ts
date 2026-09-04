@@ -297,6 +297,42 @@ describe('generation routes', () => {
     expect(response.status).toHaveBeenCalledWith(202);
   });
 
+  it('paginates completed run history without loading the full table', async () => {
+    const now = new Date();
+    const rows = ['run-3', 'run-2', 'run-1'].map((id) => ({
+      id,
+      createdAt: now,
+      updatedAt: now,
+      submittedAt: now,
+      completedAt: now,
+    }));
+    (prisma.generationRun.findMany as any).mockResolvedValue(rows);
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      query: { scope: 'history', limit: '2' },
+    });
+    const response = createMockResponse();
+
+    await callRoute('GET', '/runs', request, response);
+
+    expect(prisma.generationRun.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: 'user-1',
+          status: { notIn: ['queued', 'submitted'] },
+        },
+        take: 3,
+      })
+    );
+    expect(response.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runs: expect.arrayContaining([expect.objectContaining({ id: 'run-3' })]),
+        hasMore: true,
+        nextCursor: 'run-2',
+      })
+    );
+  });
+
   it('returns a sanitized report for an owned ComfyUI run', async () => {
     const promptId = '33333333-3333-4333-8333-333333333333';
     (prisma.generationRun.findFirst as any).mockResolvedValue({
