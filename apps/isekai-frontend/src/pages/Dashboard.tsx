@@ -8,15 +8,16 @@
  *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
  * GNU Affero General Public License for more details.
  *
  * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
 import { formatDistanceToNow } from 'date-fns';
 import {
+  Activity,
   AlertCircle,
   CalendarClock,
   CheckCircle2,
@@ -24,54 +25,29 @@ import {
   Clock3,
   FileImage,
   History,
-  Loader2,
   RefreshCw,
-  Rocket,
+  Server,
   ShoppingBag,
   Sparkles,
   TriangleAlert,
+  Wifi,
   Zap,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import type { DashboardOverviewResponse } from '@isekai/shared';
+import type {
+  DashboardComfyConnectionSummary,
+  DashboardGenerationRunSummary,
+  DashboardOverviewResponse,
+} from '@isekai/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { dashboard } from '@/lib/api';
-import { fallbackImageToOriginal, ImageSize, selectImageVariant } from '@/lib/image';
-import { formatScheduleDateTimeShort } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 
-type DashboardDeviation = DashboardOverviewResponse['recentIntake'][number];
-type DashboardAutomation = DashboardOverviewResponse['automations'][number];
-type DashboardRule = DashboardAutomation['scheduleRules'][number];
-
 const POLL_INTERVAL_MS = 15_000;
-
-function formatRule(rule: DashboardRule): string {
-  let description = 'Custom schedule';
-
-  if (rule.type === 'fixed_time' && rule.timeOfDay) {
-    description = `Fixed time · ${rule.timeOfDay} account time`;
-  } else if (rule.type === 'fixed_interval' && rule.intervalMinutes && rule.deviationsPerInterval) {
-    description = `${rule.deviationsPerInterval} every ${rule.intervalMinutes} min`;
-  } else if (rule.type === 'daily_quota' && rule.dailyQuota) {
-    description = `${rule.dailyQuota} per day`;
-  }
-
-  if ((rule.daysOfWeek?.length ?? 0) > 0) {
-    const days = rule.daysOfWeek!.map((day) => day.slice(0, 3)).join(', ');
-    return `${description} · ${days}`;
-  }
-
-  return description;
-}
-
-function statusLabel(status: string): string {
-  return status.replace(/_/g, ' ').replace(/^./, (letter) => letter.toUpperCase());
-}
 
 function MetricCard({
   label,
@@ -79,42 +55,27 @@ function MetricCard({
   detail,
   icon: Icon,
   href,
-  urgent = false,
 }: {
   label: string;
   value: number;
   detail: string;
   icon: typeof FileImage;
   href?: string;
-  urgent?: boolean;
 }) {
   const content = (
     <Card
       className={cn(
         'h-full border-border/60 bg-card/70 transition-colors',
-        href && 'hover:border-primary/50 hover:bg-card',
-        urgent && value > 0 && 'border-destructive/40'
+        href && 'hover:border-primary/50 hover:bg-card'
       )}
     >
       <CardContent className="flex h-full items-start justify-between gap-3 p-4">
         <div className="min-w-0">
           <p className="text-sm font-medium text-muted-foreground">{label}</p>
-          <p
-            className={cn(
-              'mt-1 text-3xl font-semibold tabular-nums',
-              urgent && value > 0 && 'text-destructive'
-            )}
-          >
-            {value.toLocaleString()}
-          </p>
+          <p className="mt-1 text-3xl font-semibold tabular-nums">{value.toLocaleString()}</p>
           <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
         </div>
-        <div
-          className={cn(
-            'rounded-lg bg-primary/10 p-2 text-primary',
-            urgent && value > 0 && 'bg-destructive/10 text-destructive'
-          )}
-        >
+        <div className="rounded-lg bg-primary/10 p-2 text-primary">
           <Icon className="h-4 w-4" aria-hidden="true" />
         </div>
       </CardContent>
@@ -133,52 +94,70 @@ function MetricCard({
   );
 }
 
-function ArtworkThumbnail({ deviation }: { deviation: DashboardDeviation }) {
-  const file = deviation.files[0];
+function GenerationEmptyState({
+  connectionCount,
+  generatorCount,
+}: {
+  connectionCount: number;
+  generatorCount: number;
+}) {
+  const noConnections = connectionCount === 0;
+  const noGenerators = !noConnections && generatorCount === 0;
 
   return (
-    <div className="h-14 w-14 shrink-0 overflow-hidden rounded-md bg-muted sm:h-16 sm:w-16">
-      {file?.storageUrl ? (
-        <img
-          src={selectImageVariant(file, ImageSize.XS)}
-          alt=""
-          className="h-full w-full object-cover"
-          loading="lazy"
-          decoding="async"
-          onError={(event) => fallbackImageToOriginal(event.currentTarget, file.storageUrl)}
-        />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center">
-          <FileImage className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
-        </div>
-      )}
+    <div className="flex min-h-56 flex-1 flex-col items-center justify-center px-5 text-center">
+      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+        {noConnections ? (
+          <Wifi className="h-6 w-6" aria-hidden="true" />
+        ) : (
+          <Sparkles className="h-6 w-6" aria-hidden="true" />
+        )}
+      </div>
+      <h3 className="font-medium">
+        {noConnections
+          ? 'Connect a ComfyUI server'
+          : noGenerators
+            ? 'Create your first generator'
+            : 'No active runs'}
+      </h3>
+      <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+        {noConnections
+          ? 'Add the server that will execute Core generation workflows.'
+          : noGenerators
+            ? 'Save a workflow so Core can keep your drafts stocked.'
+            : 'Queued and running generation workflows will appear here.'}
+      </p>
+      <Button asChild variant="outline" size="sm" className="mt-4">
+        <Link to={noConnections ? '/generation?tab=connections' : '/generation'}>
+          {noConnections
+            ? 'Connect ComfyUI'
+            : noGenerators
+              ? 'Create generator'
+              : 'Open Generation'}
+        </Link>
+      </Button>
     </div>
   );
 }
 
-function IntakeRow({ deviation }: { deviation: DashboardDeviation }) {
-  const isUncurated = deviation.curationStatus === 'uncurated';
+function ActiveRunRow({ run }: { run: DashboardGenerationRunSummary }) {
+  const startedAt = run.submittedAt ?? run.createdAt;
 
   return (
     <Link
-      to={`/deviations/${deviation.id}`}
-      className="flex items-center gap-3 rounded-lg border border-transparent p-2 transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      to="/generation?tab=active-runs"
+      className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <ArtworkThumbnail deviation={deviation} />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{deviation.title || 'Untitled deviation'}</p>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <Badge variant={deviation.status === 'review' ? 'default' : 'secondary'}>
-            {statusLabel(deviation.status)}
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <p className="truncate text-sm font-medium">{run.generator.name}</p>
+          <Badge variant={run.status === 'submitted' ? 'default' : 'secondary'}>
+            {run.status === 'submitted' ? 'Running' : 'Queued'}
           </Badge>
-          {deviation.status === 'draft' && (
-            <Badge variant={isUncurated ? 'outline' : 'secondary'}>
-              {isUncurated ? 'Uncurated' : 'Curated'}
-            </Badge>
-          )}
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Added {formatDistanceToNow(new Date(deviation.createdAt), { addSuffix: true })}
+        <p className="mt-1 truncate text-xs text-muted-foreground">
+          {run.connection.name} · started{' '}
+          {formatDistanceToNow(new Date(startedAt), { addSuffix: true })}
         </p>
       </div>
       <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -186,69 +165,174 @@ function IntakeRow({ deviation }: { deviation: DashboardDeviation }) {
   );
 }
 
-function UpcomingRow({ deviation }: { deviation: DashboardDeviation }) {
+function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse['generation'] }) {
   return (
-    <Link
-      to={`/deviations/${deviation.id}`}
-      className="flex items-center gap-3 rounded-lg border border-transparent p-2 transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <ArtworkThumbnail deviation={deviation} />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{deviation.title || 'Untitled deviation'}</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {deviation.actualPublishAt
-            ? formatScheduleDateTimeShort(deviation.actualPublishAt)
-            : 'Publish time unavailable'}
-        </p>
-      </div>
-      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-    </Link>
+    <Card className="flex h-full min-h-[22rem] flex-col">
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Activity className="h-4 w-4 text-primary" aria-hidden="true" />
+            Active runs
+          </CardTitle>
+          <CardDescription>
+            Across {generation.enabledConnectionCount} enabled ComfyUI{' '}
+            {generation.enabledConnectionCount === 1 ? 'server' : 'servers'}
+          </CardDescription>
+        </div>
+        <Badge variant="secondary" className="tabular-nums">
+          {generation.activeRunCount}
+        </Badge>
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col px-4 pb-4">
+        {generation.activeRuns.length > 0 ? (
+          <>
+            <div className="space-y-2">
+              {generation.activeRuns.map((run) => (
+                <ActiveRunRow key={run.id} run={run} />
+              ))}
+            </div>
+            <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+              {generation.activeRunCount > generation.activeRuns.length ? (
+                <p className="text-xs text-muted-foreground">
+                  +{generation.activeRunCount - generation.activeRuns.length} more active
+                </p>
+              ) : (
+                <span />
+              )}
+              <Button asChild variant="ghost" size="sm">
+                <Link to="/generation?tab=active-runs">Open runs</Link>
+              </Button>
+            </div>
+          </>
+        ) : (
+          <GenerationEmptyState
+            connectionCount={generation.connectionCount}
+            generatorCount={generation.generatorCount}
+          />
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
-function AutomationRow({ automation }: { automation: DashboardAutomation }) {
-  const activeRules = automation.scheduleRules.filter((rule) => rule.enabled);
-  const status = automation.isExecuting ? 'Running now' : 'Enabled';
-  const StatusIcon = automation.isExecuting ? Loader2 : CheckCircle2;
-  const lastExecution = automation.lastExecution;
-  const lastRunSummary = lastExecution
-    ? lastExecution.errorMessage
-      ? `Last run: ${lastExecution.errorMessage} · ${formatDistanceToNow(new Date(lastExecution.executedAt), { addSuffix: true })}`
-      : `Last run scheduled ${lastExecution.scheduledCount} · ${formatDistanceToNow(new Date(lastExecution.executedAt), { addSuffix: true })}`
-    : 'No execution recorded';
-
+function ConnectionRow({ connection }: { connection: DashboardComfyConnectionSummary }) {
   return (
-    <Link
-      to={`/automation/${automation.id}`}
-      className="block rounded-lg border border-border/60 p-3 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
+    <div className="rounded-lg border border-border/60 p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{automation.name}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{lastRunSummary}</p>
+          <div className="flex items-center gap-2">
+            <p className="truncate text-sm font-medium">{connection.name}</p>
+            <Badge variant="outline">{connection.enabled ? 'Enabled' : 'Disabled'}</Badge>
+          </div>
+          <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
+            {connection.baseUrl}
+          </p>
         </div>
-        <Badge variant="default" className="shrink-0 gap-1">
-          <StatusIcon
-            className={cn('h-3 w-3', automation.isExecuting && 'animate-spin')}
+        <Server className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          {connection.enabledGeneratorCount}/{connection.generatorCount} generators enabled
+        </span>
+        <span>{connection.activeRunCount} active runs</span>
+      </div>
+    </div>
+  );
+}
+
+function ConnectionsCard({ generation }: { generation: DashboardOverviewResponse['generation'] }) {
+  const needsGenerator = generation.connectionCount > 0 && generation.generatorCount === 0;
+
+  return (
+    <Card className="flex h-full min-h-[22rem] flex-col">
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Wifi className="h-4 w-4 text-primary" aria-hidden="true" />
+            ComfyUI connections
+          </CardTitle>
+          <CardDescription>
+            {generation.enabledConnectionCount} enabled of {generation.connectionCount} configured
+          </CardDescription>
+        </div>
+        <Badge variant="secondary" className="tabular-nums">
+          {generation.connectionCount}
+        </Badge>
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col px-4 pb-4">
+        {generation.connections.length > 0 ? (
+          <>
+            <div className="space-y-2">
+              {generation.connections.slice(0, 5).map((connection) => (
+                <ConnectionRow key={connection.id} connection={connection} />
+              ))}
+            </div>
+            <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+              <p className="text-xs text-muted-foreground">
+                {needsGenerator
+                  ? 'Create a generator to use this connection.'
+                  : `${generation.enabledGeneratorCount}/${generation.generatorCount} generators enabled`}
+              </p>
+              <Button asChild variant={needsGenerator ? 'outline' : 'ghost'} size="sm">
+                <Link to={needsGenerator ? '/generation' : '/generation?tab=connections'}>
+                  {needsGenerator ? 'Create generator' : 'Manage'}
+                </Link>
+              </Button>
+            </div>
+          </>
+        ) : (
+          <div className="flex min-h-56 flex-1 flex-col items-center justify-center px-5 text-center">
+            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+              <Server className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <h3 className="font-medium">No ComfyUI connections</h3>
+            <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+              Connect a server to run saved workflows from Core.
+            </p>
+            <Button asChild variant="outline" size="sm" className="mt-4">
+              <Link to="/generation?tab=connections">Connect ComfyUI</Link>
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AutomationSummaryCard({ enabled, total }: { enabled: number; total: number }) {
+  return (
+    <Link
+      to="/automation"
+      className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={`Automations: ${enabled} enabled, ${total} created`}
+    >
+      <Card className="border-border/60 transition-colors hover:border-primary/50 hover:bg-card">
+        <CardContent className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <Zap className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-semibold">Automations</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Scheduling and publishing workflows
+            </p>
+          </div>
+          <div className="grid w-full grid-cols-2 gap-3 sm:w-auto sm:min-w-64">
+            <div className="rounded-lg bg-muted/40 px-4 py-3">
+              <p className="text-2xl font-semibold tabular-nums">{enabled}</p>
+              <p className="text-xs text-muted-foreground">Enabled</p>
+            </div>
+            <div className="rounded-lg bg-muted/40 px-4 py-3">
+              <p className="text-2xl font-semibold tabular-nums">{total}</p>
+              <p className="text-xs text-muted-foreground">Created</p>
+            </div>
+          </div>
+          <ChevronRight
+            className="hidden h-5 w-5 shrink-0 text-muted-foreground sm:block"
             aria-hidden="true"
           />
-          {status}
-        </Badge>
-      </div>
-      <div className="mt-2 space-y-1">
-        {activeRules.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No active schedule rules</p>
-        ) : (
-          activeRules.slice(0, 2).map((rule) => (
-            <p key={rule.id} className="truncate text-xs text-muted-foreground">
-              {formatRule(rule)}
-            </p>
-          ))
-        )}
-        {activeRules.length > 2 && (
-          <p className="text-xs text-muted-foreground">+{activeRules.length - 2} more rules</p>
-        )}
-      </div>
+        </CardContent>
+      </Card>
     </Link>
   );
 }
@@ -265,10 +349,11 @@ function DashboardLoading() {
           <Skeleton key={index} className="h-28 rounded-lg" />
         ))}
       </div>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Skeleton className="h-80 rounded-lg" />
-        <Skeleton className="h-80 rounded-lg" />
+      <div className="grid items-stretch gap-4 lg:grid-cols-2">
+        <Skeleton className="h-[22rem] rounded-lg" />
+        <Skeleton className="h-[22rem] rounded-lg" />
       </div>
+      <Skeleton className="h-28 rounded-lg" />
       <span className="sr-only">Loading dashboard</span>
     </div>
   );
@@ -293,9 +378,9 @@ export function Dashboard() {
           <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
           <p className="mt-1 text-sm text-muted-foreground">Publishing operations at a glance.</p>
         </div>
-        <Card className="border-destructive/40">
+        <Card>
           <CardContent className="flex flex-col items-start gap-4 p-6 sm:flex-row sm:items-center">
-            <AlertCircle className="h-6 w-6 shrink-0 text-destructive" aria-hidden="true" />
+            <AlertCircle className="h-6 w-6 shrink-0 text-primary" aria-hidden="true" />
             <div className="flex-1">
               <h2 className="font-semibold">Dashboard could not be loaded</h2>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -309,17 +394,8 @@ export function Dashboard() {
     );
   }
 
-  const { counts } = data;
+  const { counts, generation, automations } = data;
   const exclusiveJobs = counts.salePending + counts.saleProcessing + counts.saleFailed;
-  const hasNoData =
-    counts.review === 0 &&
-    counts.uncurated === 0 &&
-    counts.curatedDrafts === 0 &&
-    counts.scheduled === 0 &&
-    counts.failed === 0 &&
-    counts.published7Days === 0 &&
-    exclusiveJobs === 0 &&
-    data.automations.length === 0;
 
   return (
     <div className="space-y-6">
@@ -327,7 +403,7 @@ export function Dashboard() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Publishing operations at a glance. Updates every 15 seconds.
+            Publishing and generation operations at a glance. Updates every 15 seconds.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -351,9 +427,9 @@ export function Dashboard() {
       {isError && (
         <div
           role="alert"
-          className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm sm:flex-row sm:items-center"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3 text-sm sm:flex-row sm:items-center"
         >
-          <AlertCircle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+          <AlertCircle className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <p className="flex-1">
             Live refresh failed. Showing the last successful dashboard snapshot.
           </p>
@@ -361,30 +437,6 @@ export function Dashboard() {
             Retry refresh
           </Button>
         </div>
-      )}
-
-      {hasNoData && (
-        <Card className="border-primary/30 bg-gradient-to-br from-primary/10 to-card">
-          <CardContent className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center">
-            <div className="rounded-lg bg-primary/10 p-3 text-primary">
-              <Rocket className="h-6 w-6" aria-hidden="true" />
-            </div>
-            <div className="flex-1">
-              <h2 className="font-semibold">Start your publishing pipeline</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Add artwork to Drafts, then schedule it manually or with an automation.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button asChild>
-                <Link to="/draft">Open Drafts</Link>
-              </Button>
-              <Button asChild variant="outline">
-                <Link to="/automation">Set up automation</Link>
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
       )}
 
       <section aria-labelledby="attention-heading" className="space-y-3">
@@ -413,22 +465,19 @@ export function Dashboard() {
             detail="Filter in Drafts to check"
             icon={TriangleAlert}
             href="/draft"
-            urgent
           />
           <MetricCard
-            label="Publishing failed"
+            label="Publishing failed · 24h"
             value={counts.failed}
-            detail="Failed records to inspect"
+            detail="Rolling 24 hours"
             icon={AlertCircle}
-            urgent
           />
           <MetricCard
             label="Exclusive jobs"
             value={exclusiveJobs}
-            detail={`${counts.salePending} pending · ${counts.saleProcessing} processing · ${counts.saleFailed} failed`}
+            detail={`${counts.salePending} pending · ${counts.saleProcessing} processing · ${counts.saleFailed} failed in 24h`}
             icon={ShoppingBag}
             href="/exclusives-queue"
-            urgent={counts.saleFailed > 0}
           />
         </div>
       </section>
@@ -469,99 +518,17 @@ export function Dashboard() {
         </div>
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section aria-labelledby="recent-waiting-heading">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-              <h2
-                id="recent-waiting-heading"
-                className="text-base font-semibold leading-none tracking-tight"
-              >
-                Recent waiting items
-              </h2>
-              <div className="flex items-center gap-1">
-                <Button asChild variant="ghost" size="sm">
-                  <Link to="/review">Review</Link>
-                </Button>
-                <Button asChild variant="ghost" size="sm">
-                  <Link to="/draft">Drafts</Link>
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-1 px-4 pb-4">
-              {data.recentIntake.length > 0 ? (
-                data.recentIntake.map((deviation) => (
-                  <IntakeRow key={deviation.id} deviation={deviation} />
-                ))
-              ) : (
-                <p className="py-10 text-center text-sm text-muted-foreground">
-                  No recent artwork waiting.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </section>
-
-        <section aria-labelledby="upcoming-heading">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-              <h2
-                id="upcoming-heading"
-                className="text-base font-semibold leading-none tracking-tight"
-              >
-                Upcoming
-              </h2>
-              <Button asChild variant="ghost" size="sm">
-                <Link to="/scheduled">Open schedule</Link>
-              </Button>
-            </CardHeader>
-            <CardContent className="space-y-1 px-4 pb-4">
-              {data.upcoming.length > 0 ? (
-                data.upcoming.map((deviation) => (
-                  <UpcomingRow key={deviation.id} deviation={deviation} />
-                ))
-              ) : (
-                <p className="py-10 text-center text-sm text-muted-foreground">
-                  No future scheduled items.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </section>
-      </div>
-
-      <section aria-labelledby="automations-heading">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-            <h2
-              id="automations-heading"
-              className="flex items-center gap-2 text-base font-semibold leading-none tracking-tight"
-            >
-              <Zap className="h-4 w-4 text-primary" aria-hidden="true" />
-              Automations
-            </h2>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/automation">Manage</Link>
-            </Button>
-          </CardHeader>
-          <CardContent>
-            {data.automations.length > 0 ? (
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {data.automations.map((automation) => (
-                  <AutomationRow key={automation.id} automation={automation} />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center gap-3 py-8 text-center">
-                <p className="text-sm text-muted-foreground">No enabled automations.</p>
-                <Button asChild variant="outline" size="sm">
-                  <Link to="/automation">Create automation</Link>
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <section aria-labelledby="generation-heading" className="space-y-3">
+        <h2 id="generation-heading" className="text-lg font-semibold">
+          Generation
+        </h2>
+        <div className="grid items-stretch gap-4 lg:grid-cols-2">
+          <ActiveRunsCard generation={generation} />
+          <ConnectionsCard generation={generation} />
+        </div>
       </section>
+
+      <AutomationSummaryCard enabled={automations.enabled} total={automations.total} />
     </div>
   );
 }

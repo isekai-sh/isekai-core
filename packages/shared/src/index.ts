@@ -485,11 +485,40 @@ export interface DashboardAutomationSummary {
   lastExecution: DashboardAutomationExecution | null;
 }
 
+export interface DashboardComfyConnectionSummary {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  generatorCount: number;
+  enabledGeneratorCount: number;
+  activeRunCount: number;
+}
+
+export interface DashboardGenerationRunSummary {
+  id: string;
+  status: 'queued' | 'submitted';
+  createdAt: string;
+  submittedAt: string | null;
+  generator: { id: string; name: string };
+  connection: { id: string; name: string };
+}
+
 export interface DashboardOverviewResponse {
   counts: DashboardCounts;
-  recentIntake: DashboardDeviationSummary[];
-  upcoming: DashboardDeviationSummary[];
-  automations: DashboardAutomationSummary[];
+  automations: {
+    total: number;
+    enabled: number;
+  };
+  generation: {
+    connections: DashboardComfyConnectionSummary[];
+    activeRuns: DashboardGenerationRunSummary[];
+    connectionCount: number;
+    enabledConnectionCount: number;
+    generatorCount: number;
+    enabledGeneratorCount: number;
+    activeRunCount: number;
+  };
   oldestPendingSaleAt: string | null;
   generatedAt: string;
 }

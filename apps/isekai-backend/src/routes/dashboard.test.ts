@@ -16,23 +16,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../db/index.js', () => ({
   prisma: {
-    deviation: {
-      groupBy: vi.fn(),
-      count: vi.fn(),
-      findMany: vi.fn(),
-    },
-    saleQueue: {
-      groupBy: vi.fn(),
-      findFirst: vi.fn(),
-    },
-    automation: {
-      findMany: vi.fn(),
-    },
+    deviation: { groupBy: vi.fn(), count: vi.fn() },
+    saleQueue: { groupBy: vi.fn(), count: vi.fn(), findFirst: vi.fn() },
+    automation: { groupBy: vi.fn() },
+    comfyConnection: { findMany: vi.fn() },
+    generationRun: { findMany: vi.fn() },
   },
-}));
-
-vi.mock('../lib/upload-service.js', () => ({
-  getPublicUrl: vi.fn((key: string) => `https://media.example/${key}`),
 }));
 
 import { prisma } from '../db/index.js';
@@ -41,113 +30,15 @@ import { dashboardRouter } from './dashboard.js';
 
 const mockDeviationGroupBy = vi.mocked(prisma.deviation.groupBy);
 const mockDeviationCount = vi.mocked(prisma.deviation.count);
-const mockDeviationFindMany = vi.mocked(prisma.deviation.findMany);
 const mockSaleQueueGroupBy = vi.mocked(prisma.saleQueue.groupBy);
+const mockSaleQueueCount = vi.mocked(prisma.saleQueue.count);
 const mockSaleQueueFindFirst = vi.mocked(prisma.saleQueue.findFirst);
-const mockAutomationFindMany = vi.mocked(prisma.automation.findMany);
+const mockAutomationGroupBy = vi.mocked(prisma.automation.groupBy);
+const mockConnectionFindMany = vi.mocked(prisma.comfyConnection.findMany);
+const mockGenerationRunFindMany = vi.mocked(prisma.generationRun.findMany);
 
-const NOW = new Date('2026-09-03T08:00:00.000Z');
+const NOW = new Date('2026-09-04T08:00:00.000Z');
 const USER_ID = 'user-123';
-
-function dashboardDeviation(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'deviation-1',
-    userId: USER_ID,
-    status: 'draft',
-    ingestSource: 'manual',
-    curationStatus: null,
-    curatedAt: null,
-    discardedAt: null,
-    purgeAfter: null,
-    purgeStartedAt: null,
-    title: 'Dashboard item',
-    description: null,
-    tags: [],
-    categoryPath: null,
-    galleryIds: [],
-    automationId: null,
-    isMature: false,
-    matureLevel: null,
-    allowComments: true,
-    allowFreeDownload: false,
-    isAiGenerated: false,
-    noAi: false,
-    stashOnly: false,
-    addWatermark: false,
-    displayResolution: 0,
-    uploadMode: 'single',
-    scheduledAt: null,
-    jitterSeconds: 0,
-    actualPublishAt: null,
-    publishedAt: null,
-    stashItemId: null,
-    deviationId: null,
-    deviationUrl: null,
-    errorMessage: null,
-    retryCount: 0,
-    lastRetryAt: null,
-    executionLockId: null,
-    executionLockedAt: null,
-    executionVersion: 0,
-    postCountIncremented: false,
-    createdAt: new Date('2026-09-03T07:00:00.000Z'),
-    updatedAt: new Date('2026-09-03T07:00:00.000Z'),
-    files: [
-      {
-        id: 'file-1',
-        deviationId: 'deviation-1',
-        originalFilename: 'private-name.png',
-        storageKey: 'private/original.png',
-        storageUrl: 'https://media.example/original.png',
-        mimeType: 'image/png',
-        fileSize: 123,
-        width: 2048,
-        height: 1024,
-        duration: null,
-        sortOrder: 0,
-        thumbnailStatus: 'ready',
-        thumbnailVersion: 1,
-        thumbnailAttempts: 0,
-        thumbnailError: null,
-        thumbnailUpdatedAt: null,
-        thumbnailNextAttemptAt: null,
-        thumbnailLeaseId: null,
-        thumbnailLeaseExpiresAt: null,
-        createdAt: new Date('2026-09-03T07:00:00.000Z'),
-        variants: [
-          {
-            id: 'variant-1',
-            deviationFileId: 'file-1',
-            kind: 'thumbnail',
-            version: 1,
-            width: 400,
-            height: 200,
-            format: 'webp',
-            storageKey: 'private/thumbnail.webp',
-            fileSize: 45,
-            createdAt: new Date('2026-09-03T07:01:00.000Z'),
-          },
-        ],
-      },
-    ],
-    ...overrides,
-  };
-}
-
-function automation(index: number, overrides: Record<string, unknown> = {}) {
-  return {
-    id: `automation-${index}`,
-    name: `Automation ${index}`,
-    color: '#6366f1',
-    icon: null,
-    enabled: true,
-    isExecuting: false,
-    lastExecutionLock: null,
-    scheduleRules: [],
-    executionLogs: [],
-    ...overrides,
-  };
-}
 
 async function callOverview() {
   const layer = dashboardRouter.stack.find((candidate) => candidate.route?.path === '/overview');
@@ -167,31 +58,37 @@ beforeEach(() => {
 
   mockDeviationGroupBy.mockResolvedValue([]);
   mockDeviationCount.mockResolvedValue(0);
-  mockDeviationFindMany.mockResolvedValue([]);
   mockSaleQueueGroupBy.mockResolvedValue([]);
+  mockSaleQueueCount.mockResolvedValue(0);
   mockSaleQueueFindFirst.mockResolvedValue(null);
-  mockAutomationFindMany.mockResolvedValue([]);
+  mockAutomationGroupBy.mockResolvedValue([]);
+  mockConnectionFindMany.mockResolvedValue([]);
+  mockGenerationRunFindMany.mockResolvedValue([]);
 });
 
 describe('GET /api/dashboard/overview', () => {
-  it('returns scoped operational counts with rolling publication windows', async () => {
+  it('uses rolling 24-hour windows for publishing and exclusive failures', async () => {
     mockDeviationGroupBy.mockResolvedValue([
       { status: 'review', _count: { _all: 3 } },
       { status: 'scheduled', _count: { _all: 5 } },
-      { status: 'failed', _count: { _all: 2 } },
     ] as never);
     mockDeviationCount
       .mockResolvedValueOnce(7)
       .mockResolvedValueOnce(11)
+      .mockResolvedValueOnce(2)
       .mockResolvedValueOnce(4)
       .mockResolvedValueOnce(16);
     mockSaleQueueGroupBy.mockResolvedValue([
       { status: 'pending', _count: { _all: 6 } },
       { status: 'processing', _count: { _all: 1 } },
-      { status: 'failed', _count: { _all: 8 } },
+    ] as never);
+    mockSaleQueueCount.mockResolvedValue(8);
+    mockAutomationGroupBy.mockResolvedValue([
+      { enabled: true, _count: { _all: 3 } },
+      { enabled: false, _count: { _all: 2 } },
     ] as never);
     mockSaleQueueFindFirst.mockResolvedValue({
-      createdAt: new Date('2026-09-01T10:00:00.000Z'),
+      createdAt: new Date('2026-09-03T10:00:00.000Z'),
     } as never);
 
     const body = await callOverview();
@@ -208,23 +105,9 @@ describe('GET /api/dashboard/overview', () => {
       saleProcessing: 1,
       saleFailed: 8,
     });
-    expect(body.oldestPendingSaleAt).toBe('2026-09-01T10:00:00.000Z');
+    expect(body.automations).toEqual({ total: 5, enabled: 3 });
+    expect(body.oldestPendingSaleAt).toBe('2026-09-03T10:00:00.000Z');
     expect(body.generatedAt).toBe(NOW.toISOString());
-
-    const allCalls = [
-      ...mockDeviationGroupBy.mock.calls,
-      ...mockDeviationCount.mock.calls,
-      ...mockDeviationFindMany.mock.calls,
-      ...mockSaleQueueGroupBy.mock.calls,
-      ...mockSaleQueueFindFirst.mock.calls,
-      ...mockAutomationFindMany.mock.calls,
-    ];
-    expect(allCalls).not.toHaveLength(0);
-    for (const [query] of allCalls) {
-      expect(query).toEqual(
-        expect.objectContaining({ where: expect.objectContaining({ userId: USER_ID }) })
-      );
-    }
 
     expect(mockDeviationCount).toHaveBeenNthCalledWith(1, {
       where: { userId: USER_ID, status: 'draft', ...curationScopeFilter('uncurated') },
@@ -235,187 +118,132 @@ describe('GET /api/dashboard/overview', () => {
     expect(mockDeviationCount).toHaveBeenNthCalledWith(3, {
       where: {
         userId: USER_ID,
-        status: 'published',
-        publishedAt: { gte: new Date('2026-09-02T08:00:00.000Z'), lte: NOW },
+        status: 'failed',
+        updatedAt: { gte: new Date('2026-09-03T08:00:00.000Z'), lte: NOW },
       },
     });
-    expect(mockDeviationCount).toHaveBeenNthCalledWith(4, {
+    expect(mockSaleQueueCount).toHaveBeenCalledWith({
       where: {
         userId: USER_ID,
-        status: 'published',
-        publishedAt: { gte: new Date('2026-08-27T08:00:00.000Z'), lte: NOW },
+        status: 'failed',
+        updatedAt: { gte: new Date('2026-09-03T08:00:00.000Z'), lte: NOW },
       },
     });
   });
 
-  it('preserves source ordering and resolves legacy curation without exposing storage internals', async () => {
-    const recent = [
-      dashboardDeviation({ id: 'newest', curationStatus: 'curated' }),
-      dashboardDeviation({
-        id: 'legacy-direct',
-        ingestSource: 'direct_to_draft',
-        curationStatus: null,
-        curatedAt: null,
-      }),
-      dashboardDeviation({
-        id: 'legacy-manual',
-        ingestSource: null,
-        curationStatus: null,
-        curatedAt: null,
-      }),
-    ];
-    const upcoming = [
-      dashboardDeviation({
-        id: 'soon',
-        status: 'scheduled',
-        actualPublishAt: new Date('2026-09-03T09:00:00.000Z'),
-      }),
-      dashboardDeviation({
-        id: 'later',
-        status: 'scheduled',
-        actualPublishAt: new Date('2026-09-03T10:00:00.000Z'),
-      }),
-    ];
-    mockDeviationFindMany
-      .mockResolvedValueOnce(recent as never)
-      .mockResolvedValueOnce(upcoming as never);
-
-    const body = await callOverview();
-
-    expect(body.recentIntake.map((item: { id: string }) => item.id)).toEqual([
-      'newest',
-      'legacy-direct',
-      'legacy-manual',
-    ]);
-    expect(
-      body.recentIntake.map((item: { curationStatus: string }) => item.curationStatus)
-    ).toEqual(['curated', 'uncurated', 'curated']);
-    expect(body.upcoming.map((item: { id: string }) => item.id)).toEqual(['soon', 'later']);
-    expect(body.recentIntake[0].files).toEqual([
+  it('returns exact connection, generator, and active-run summaries', async () => {
+    mockConnectionFindMany.mockResolvedValue([
       {
-        storageUrl: 'https://media.example/original.png',
-        variants: [
-          {
-            width: 400,
-            format: 'webp',
-            storageUrl: 'https://media.example/private/thumbnail.webp',
-          },
+        id: 'connection-1',
+        name: 'Workstation',
+        baseUrl: 'http://10.10.10.24:8188',
+        enabled: true,
+        recipes: [
+          { enabled: true, _count: { runs: 1 } },
+          { enabled: false, _count: { runs: 0 } },
         ],
       },
-    ]);
-    expect(JSON.stringify(body.recentIntake)).not.toContain('storageKey');
-    expect(JSON.stringify(body.recentIntake)).not.toContain('originalFilename');
-
-    expect(mockDeviationFindMany).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: { userId: USER_ID, status: { in: ['review', 'draft'] } },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: 6,
-        include: expect.objectContaining({
-          files: expect.objectContaining({
-            take: 1,
-            include: {
-              variants: expect.objectContaining({
-                where: { version: 1 },
-                take: 12,
-              }),
-            },
-          }),
-        }),
-      })
-    );
-    expect(mockDeviationFindMany).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: { userId: USER_ID, status: 'scheduled', actualPublishAt: { gt: NOW } },
-        orderBy: [{ actualPublishAt: 'asc' }, { id: 'asc' }],
-        take: 6,
-      })
-    );
-  });
-
-  it('bounds lists and reports only fresh automation execution locks as running', async () => {
-    mockDeviationFindMany
-      .mockResolvedValueOnce(
-        Array.from({ length: 8 }, (_, index) =>
-          dashboardDeviation({ id: `recent-${index}` })
-        ) as never
-      )
-      .mockResolvedValueOnce(
-        Array.from({ length: 8 }, (_, index) =>
-          dashboardDeviation({
-            id: `upcoming-${index}`,
-            status: 'scheduled',
-            actualPublishAt: new Date(NOW.getTime() + (index + 1) * 60_000),
-          })
-        ) as never
-      );
-    mockAutomationFindMany.mockResolvedValue([
-      automation(0, {
-        isExecuting: true,
-        lastExecutionLock: new Date('2026-09-03T07:58:00.000Z'),
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_interval',
-            timeOfDay: null,
-            intervalMinutes: 30,
-            deviationsPerInterval: 2,
-            dailyQuota: null,
-            daysOfWeek: ['monday', 'friday'],
-            priority: 1,
-            enabled: true,
-          },
-        ],
-        executionLogs: [
-          {
-            executedAt: new Date('2026-09-03T07:59:00.000Z'),
-            scheduledCount: 2,
-            errorMessage: null,
-          },
-        ],
-      }),
-      automation(1, {
-        isExecuting: true,
-        lastExecutionLock: new Date('2026-09-03T07:54:59.000Z'),
-      }),
-      ...Array.from({ length: 4 }, (_, index) => automation(index + 2)),
+      {
+        id: 'connection-2',
+        name: 'Render server',
+        baseUrl: 'http://10.10.10.25:8188',
+        enabled: false,
+        recipes: [{ enabled: true, _count: { runs: 2 } }],
+      },
+    ] as never);
+    mockGenerationRunFindMany.mockResolvedValue([
+      {
+        id: 'run-1',
+        status: 'submitted',
+        createdAt: new Date('2026-09-04T07:55:00.000Z'),
+        submittedAt: new Date('2026-09-04T07:56:00.000Z'),
+        recipe: {
+          id: 'recipe-1',
+          name: 'Draft Fill',
+          connection: { id: 'connection-1', name: 'Workstation' },
+        },
+      },
     ] as never);
 
     const body = await callOverview();
 
-    expect(body.recentIntake).toHaveLength(6);
-    expect(body.upcoming).toHaveLength(6);
-    expect(body.automations).toHaveLength(4);
-    expect(body.automations[0]).toEqual(
-      expect.objectContaining({
-        isExecuting: true,
-        scheduleRules: [
-          expect.objectContaining({
-            type: 'fixed_interval',
-            intervalMinutes: 30,
-            daysOfWeek: ['monday', 'friday'],
-          }),
-        ],
-        lastExecution: {
-          executedAt: '2026-09-03T07:59:00.000Z',
-          scheduledCount: 2,
-          errorMessage: null,
+    expect(body.generation).toEqual({
+      connections: [
+        {
+          id: 'connection-1',
+          name: 'Workstation',
+          baseUrl: 'http://10.10.10.24:8188',
+          enabled: true,
+          generatorCount: 2,
+          enabledGeneratorCount: 1,
+          activeRunCount: 1,
         },
-      })
-    );
-    expect(body.automations[1].isExecuting).toBe(false);
-    expect(mockAutomationFindMany).toHaveBeenCalledWith(
+        {
+          id: 'connection-2',
+          name: 'Render server',
+          baseUrl: 'http://10.10.10.25:8188',
+          enabled: false,
+          generatorCount: 1,
+          enabledGeneratorCount: 1,
+          activeRunCount: 2,
+        },
+      ],
+      activeRuns: [
+        {
+          id: 'run-1',
+          status: 'submitted',
+          createdAt: '2026-09-04T07:55:00.000Z',
+          submittedAt: '2026-09-04T07:56:00.000Z',
+          generator: { id: 'recipe-1', name: 'Draft Fill' },
+          connection: { id: 'connection-1', name: 'Workstation' },
+        },
+      ],
+      connectionCount: 2,
+      enabledConnectionCount: 1,
+      generatorCount: 3,
+      enabledGeneratorCount: 2,
+      activeRunCount: 3,
+    });
+    expect(mockConnectionFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { userId: USER_ID, enabled: true },
-        take: 4,
+        where: { userId: USER_ID },
         select: expect.objectContaining({
-          lastExecutionLock: true,
-          scheduleRules: expect.objectContaining({ where: { enabled: true } }),
-          executionLogs: expect.objectContaining({ take: 1 }),
+          recipes: expect.objectContaining({
+            select: expect.objectContaining({
+              _count: {
+                select: { runs: { where: { status: { in: ['queued', 'submitted'] } } } },
+              },
+            }),
+          }),
         }),
       })
     );
+    expect(mockGenerationRunFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: USER_ID, status: { in: ['queued', 'submitted'] } },
+        take: 6,
+      })
+    );
+  });
+
+  it('scopes every dashboard query to the authenticated user', async () => {
+    await callOverview();
+
+    const calls = [
+      ...mockDeviationGroupBy.mock.calls,
+      ...mockDeviationCount.mock.calls,
+      ...mockSaleQueueGroupBy.mock.calls,
+      ...mockSaleQueueCount.mock.calls,
+      ...mockSaleQueueFindFirst.mock.calls,
+      ...mockAutomationGroupBy.mock.calls,
+      ...mockConnectionFindMany.mock.calls,
+      ...mockGenerationRunFindMany.mock.calls,
+    ];
+    expect(calls).not.toHaveLength(0);
+    for (const [query] of calls) {
+      expect(query).toEqual(
+        expect.objectContaining({ where: expect.objectContaining({ userId: USER_ID }) })
+      );
+    }
   });
 });

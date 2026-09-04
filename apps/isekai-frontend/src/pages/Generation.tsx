@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   generation,
   type ComfyConnection,
@@ -99,9 +100,15 @@ const STATUS_VARIANTS: Record<
 };
 
 const HISTORY_PAGE_SIZE = 25;
+const GENERATION_TABS = ['generators', 'connections', 'active-runs', 'history'] as const;
 
 export function Generation() {
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const selectedTab = GENERATION_TABS.includes(requestedTab as (typeof GENERATION_TABS)[number])
+    ? requestedTab!
+    : 'generators';
   const [connections, setConnections] = useState<ComfyConnection[]>([]);
   const [recipes, setRecipes] = useState<GenerationRecipe[]>([]);
   const [activeRuns, setActiveRuns] = useState<GenerationRun[]>([]);
@@ -392,7 +399,16 @@ export function Generation() {
         />
       </div>
 
-      <Tabs defaultValue="generators" className="space-y-4">
+      <Tabs
+        value={selectedTab}
+        onValueChange={(value) => {
+          const next = new URLSearchParams(searchParams);
+          if (value === 'generators') next.delete('tab');
+          else next.set('tab', value);
+          setSearchParams(next, { replace: true });
+        }}
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger value="generators">Generators</TabsTrigger>
           <TabsTrigger value="connections">Connections</TabsTrigger>
