@@ -199,12 +199,59 @@ describe('generation routes', () => {
     expect(response.status).toHaveBeenCalledWith(201);
   });
 
+  it('accepts equal rule values and unbounded scheduled quantities', async () => {
+    const now = new Date();
+    (prisma.comfyConnection.findFirst as any).mockResolvedValue({
+      id: baseRecipeInput.connectionId,
+    });
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue(null);
+    (prisma.generationRecipe.create as any).mockImplementation(({ data }: any) => ({
+      id: 'recipe-1',
+      ...data,
+      workflowVersion: 1,
+      lastTriggeredAt: null,
+      lastEvaluationLock: null,
+      createdAt: now,
+      updatedAt: now,
+      connection: {
+        id: baseRecipeInput.connectionId,
+        userId: 'user-1',
+        name: 'GPU',
+        baseUrl: 'http://10.0.0.5:8188',
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    }));
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      body: {
+        ...baseRecipeInput,
+        lowWatermark: 100,
+        targetStock: 100,
+        scheduledQuantity: 999,
+        checkIntervalMinutes: 7,
+      },
+    });
+    const response = createMockResponse();
+
+    await callRoute('POST', '/recipes', request, response);
+
+    expect((prisma.generationRecipe.create as any).mock.calls[0][0].data).toMatchObject({
+      lowWatermark: 100,
+      targetStock: 100,
+      scheduledQuantity: 999,
+      cooldownMinutes: 7,
+    });
+    expect(response.status).toHaveBeenCalledWith(201);
+  });
+
   it('creates immutable run snapshots for manual generation', async () => {
     const now = new Date();
     const recipe = {
       id: '22222222-2222-4222-8222-222222222222',
       userId: 'user-1',
-      maxPerRun: 5,
+      maxPerRun: 1,
       workflow,
       workflowHash: 'a'.repeat(64),
       workflowVersion: 3,

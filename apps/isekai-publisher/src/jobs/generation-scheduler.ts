@@ -13,7 +13,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
 import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
@@ -72,16 +71,18 @@ export function readComfyHistoryOutcome(
 }
 
 export function calculateInventoryRequest(
-  availableStock: number,
-  pendingOutputs: number,
-  lowWatermark: number,
-  targetStock: number,
-  maxPerRun: number,
-  remainingDailyCapacity: number
+  availableDrafts: number,
+  activeRuns: number,
+  draftThreshold: number,
+  generateQuantity: number
 ): number {
-  const effectiveStock = availableStock + pendingOutputs;
-  if (effectiveStock > lowWatermark || remainingDailyCapacity <= 0) return 0;
-  return Math.max(0, Math.min(targetStock - effectiveStock, maxPerRun, remainingDailyCapacity));
+  if (activeRuns > 0 || availableDrafts >= draftThreshold) return 0;
+  return generateQuantity;
+}
+
+export function isInventoryCheckDue(checkIntervalMinutes: number, now: Date): boolean {
+  const currentMinute = Math.floor(now.getTime() / 60_000);
+  return currentMinute % checkIntervalMinutes === 0;
 }
 
 export function isScheduledNow(
@@ -112,17 +113,6 @@ export function isScheduledNow(
   const minutesSinceTarget =
     localNow.getHours() * 60 + localNow.getMinutes() - (hour * 60 + minute);
   return minutesSinceTarget >= 0 && minutesSinceTarget < 7;
-}
-
-function isCooldownElapsed(recipe: GenerationRecipe, now: Date): boolean {
-  if (!recipe.lastTriggeredAt) return true;
-  return now.getTime() - recipe.lastTriggeredAt.getTime() >= recipe.cooldownMinutes * 60_000;
-}
-
-function startOfUserDay(now: Date, timezone: string): Date {
-  const localNow = dateFnsTz.toZonedTime(now, timezone);
-  localNow.setHours(0, 0, 0, 0);
-  return dateFnsTz.fromZonedTime(localNow, timezone);
 }
 
 async function createRuns(
@@ -174,6 +164,7 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
 
   try {
     const isScheduled = recipe.triggerMode.startsWith('scheduled_');
+    if (!isScheduled && !isInventoryCheckDue(recipe.cooldownMinutes, now)) return;
     if (
       isScheduled &&
       !isScheduledNow(
@@ -186,25 +177,13 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
     ) {
       return;
     }
-    if (!isScheduled && !isCooldownElapsed(recipe, now)) return;
-
-    const generatedToday = await prisma.generationRun.count({
-      where: {
-        recipeId: recipe.id,
-        createdAt: { gte: startOfUserDay(now, recipe.user.timezone) },
-        status: { not: 'cancelled' },
-      },
-    });
-    const remainingDailyCapacity = Math.max(0, recipe.maxPerDay - generatedToday);
-    if (remainingDailyCapacity === 0) return;
-
     if (recipe.triggerMode === 'scheduled_batch') {
-      const quantity = Math.min(recipe.scheduledQuantity, recipe.maxPerRun, remainingDailyCapacity);
+      const quantity = recipe.scheduledQuantity;
       if (quantity > 0) await createRuns(recipe, quantity, now, 'scheduled');
       return;
     }
 
-    const [availableStock, pendingOutputs] = await Promise.all([
+    const [availableDrafts, activeRuns] = await Promise.all([
       prisma.deviation.count({
         where: {
           userId: recipe.userId,
@@ -216,17 +195,15 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
         },
       }),
       prisma.generationRun.count({
-        where: { userId: recipe.userId, status: { in: [...ACTIVE_RUN_STATUSES] } },
+        where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
       }),
     ]);
 
     const quantity = calculateInventoryRequest(
-      availableStock,
-      pendingOutputs,
+      availableDrafts,
+      activeRuns,
       recipe.lowWatermark,
-      recipe.targetStock,
-      recipe.maxPerRun,
-      remainingDailyCapacity
+      recipe.targetStock
     );
     if (quantity > 0) {
       await createRuns(
@@ -297,32 +274,9 @@ async function reconcileSubmittedRuns(now: Date): Promise<void> {
   }
 }
 
-async function expireTimedOutRuns(now: Date): Promise<void> {
-  const runs = await prisma.generationRun.findMany({
-    where: { status: 'submitted', submittedAt: { not: null } },
-    select: { id: true, submittedAt: true, recipe: { select: { timeoutMinutes: true } } },
-    orderBy: { submittedAt: 'asc' },
-    take: 100,
-  });
-
-  for (const run of runs) {
-    if (!run.submittedAt) continue;
-    const expiresAt = run.submittedAt.getTime() + run.recipe.timeoutMinutes * 60_000;
-    if (expiresAt > now.getTime()) continue;
-    await prisma.generationRun.updateMany({
-      where: { id: run.id, status: 'submitted' },
-      data: {
-        status: 'timed_out',
-        errorMessage: 'ComfyUI did not finish the workflow before the configured timeout',
-      },
-    });
-  }
-}
-
 export async function runGenerationScheduler(now = new Date()): Promise<void> {
   await recoverQueuedRuns();
   await reconcileSubmittedRuns(now);
-  await expireTimedOutRuns(now);
 
   const recipes = await prisma.generationRecipe.findMany({
     where: {
@@ -347,7 +301,18 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
 }
 
 export function startGenerationScheduler(): void {
-  setTimeout(() => void runGenerationScheduler(), 10_000);
-  cron.schedule('* * * * *', () => void runGenerationScheduler());
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runGenerationScheduler();
+    } finally {
+      running = false;
+    }
+  };
+
+  setTimeout(() => void tick(), 1_000);
+  setInterval(() => void tick(), 60_000);
   console.log('[Generation] Scheduler started (runs every minute)');
 }

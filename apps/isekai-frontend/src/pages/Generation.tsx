@@ -68,19 +68,16 @@ function recipeInput(recipe: GenerationRecipe, enabled = recipe.enabled): Genera
     scheduledQuantity: recipe.scheduledQuantity,
     scheduleTime: recipe.scheduleTime,
     daysOfWeek: recipe.daysOfWeek,
-    maxPerRun: recipe.maxPerRun,
-    maxPerDay: recipe.maxPerDay,
-    cooldownMinutes: recipe.cooldownMinutes,
-    timeoutMinutes: recipe.timeoutMinutes,
+    checkIntervalMinutes: recipe.checkIntervalMinutes,
   };
 }
 
 function policyLabel(recipe: GenerationRecipe): string {
   if (recipe.triggerMode === 'inventory') {
-    return `Refill ${recipe.lowWatermark} → ${recipe.targetStock}`;
+    return `Every ${recipe.checkIntervalMinutes} min · drafts < ${recipe.lowWatermark} · generate ${recipe.targetStock}`;
   }
   if (recipe.triggerMode === 'scheduled_inventory') {
-    return `${recipe.scheduleTime} · refill ${recipe.lowWatermark} → ${recipe.targetStock}`;
+    return `${recipe.scheduleTime} · drafts < ${recipe.lowWatermark} · generate ${recipe.targetStock}`;
   }
   if (recipe.triggerMode === 'scheduled_batch') {
     return `${recipe.scheduleTime} · ${recipe.scheduledQuantity} per run`;
@@ -399,9 +396,7 @@ export function Generation() {
                       <Badge variant="outline">Workflow v{recipe.workflowVersion}</Badge>
                     </div>
                     <div className="flex items-center justify-between text-sm text-muted-foreground">
-                      <span>
-                        {recipe.activeRunCount} active · max {recipe.maxPerDay}/day
-                      </span>
+                      <span>{recipe.activeRunCount} active</span>
                       <span>{recipe.connection.name}</span>
                     </div>
                     <div className="flex flex-wrap justify-end gap-2">

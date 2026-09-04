@@ -19,18 +19,31 @@ vi.mock('../queues/generation.js', () => ({ queueGenerationRun: vi.fn() }));
 
 import {
   calculateInventoryRequest,
+  isInventoryCheckDue,
   isScheduledNow,
   readComfyHistoryOutcome,
 } from './generation-scheduler.js';
 
 describe('calculateInventoryRequest', () => {
-  it('tops effective stock up without exceeding run or daily limits', () => {
-    expect(calculateInventoryRequest(3, 2, 5, 12, 4, 20)).toBe(4);
-    expect(calculateInventoryRequest(3, 2, 5, 12, 10, 2)).toBe(2);
+  it('requests the configured quantity when drafts are below the threshold', () => {
+    expect(calculateInventoryRequest(39, 0, 100, 100)).toBe(100);
   });
 
-  it('counts pending outputs and does not trigger above the low watermark', () => {
-    expect(calculateInventoryRequest(5, 1, 5, 12, 4, 20)).toBe(0);
+  it('does not trigger at or above the draft threshold', () => {
+    expect(calculateInventoryRequest(100, 0, 100, 100)).toBe(0);
+    expect(calculateInventoryRequest(101, 0, 100, 100)).toBe(0);
+  });
+
+  it('leaves an active generator run alone', () => {
+    expect(calculateInventoryRequest(39, 1, 100, 100)).toBe(0);
+  });
+});
+
+describe('isInventoryCheckDue', () => {
+  it('evaluates generators on their user-configured minute interval', () => {
+    expect(isInventoryCheckDue(5, new Date('2026-09-04T10:10:00.000Z'))).toBe(true);
+    expect(isInventoryCheckDue(5, new Date('2026-09-04T10:11:00.000Z'))).toBe(false);
+    expect(isInventoryCheckDue(1, new Date('2026-09-04T10:11:00.000Z'))).toBe(true);
   });
 });
 

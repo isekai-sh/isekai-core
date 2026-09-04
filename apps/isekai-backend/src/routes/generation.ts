@@ -52,9 +52,9 @@ const recipeSchema = z
       .enum(['manual', 'inventory', 'scheduled_inventory', 'scheduled_batch'])
       .default('manual'),
     outputPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
-    lowWatermark: z.number().int().min(0).max(10000).default(5),
-    targetStock: z.number().int().min(1).max(10000).default(10),
-    scheduledQuantity: z.number().int().min(1).max(100).default(1),
+    lowWatermark: z.number().int().min(0).default(5),
+    targetStock: z.number().int().min(0).default(10),
+    scheduledQuantity: z.number().int().min(1).default(1),
     scheduleTime: z
       .string()
       .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
@@ -65,26 +65,9 @@ const recipeSchema = z
       .min(1)
       .max(7)
       .default([...DAYS]),
-    maxPerRun: z.number().int().min(1).max(100).default(5),
-    maxPerDay: z.number().int().min(1).max(1000).default(20),
-    cooldownMinutes: z.number().int().min(1).max(10080).default(30),
-    timeoutMinutes: z.number().int().min(5).max(10080).default(180),
+    checkIntervalMinutes: z.number().int().min(1).default(1),
   })
   .superRefine((data, context) => {
-    if (data.lowWatermark >= data.targetStock) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['targetStock'],
-        message: 'Target stock must be greater than the low watermark',
-      });
-    }
-    if (data.maxPerDay < data.maxPerRun) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['maxPerDay'],
-        message: 'Daily limit cannot be lower than the per-run limit',
-      });
-    }
     if (data.triggerMode.startsWith('scheduled_') && !data.scheduleTime) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -135,6 +118,7 @@ function serializeRecipe<
     updatedAt: Date;
     lastTriggeredAt: Date | null;
     lastEvaluationLock: Date | null;
+    cooldownMinutes: number;
   },
 >(recipe: T) {
   return {
@@ -143,6 +127,7 @@ function serializeRecipe<
     updatedAt: recipe.updatedAt.toISOString(),
     lastTriggeredAt: recipe.lastTriggeredAt?.toISOString() ?? null,
     lastEvaluationLock: recipe.lastEvaluationLock?.toISOString() ?? null,
+    checkIntervalMinutes: recipe.cooldownMinutes,
   };
 }
 
@@ -365,10 +350,7 @@ router.post('/recipes', async (req, res) => {
       lowWatermark: data.lowWatermark,
       targetStock: data.targetStock,
       scheduledQuantity: data.scheduledQuantity,
-      maxPerRun: data.maxPerRun,
-      maxPerDay: data.maxPerDay,
-      cooldownMinutes: data.cooldownMinutes,
-      timeoutMinutes: data.timeoutMinutes,
+      cooldownMinutes: data.checkIntervalMinutes,
       workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
       workflowHash: validatedWorkflow.workflowHash,
       userId,
@@ -408,10 +390,7 @@ router.put('/recipes/:id', async (req, res) => {
       lowWatermark: data.lowWatermark,
       targetStock: data.targetStock,
       scheduledQuantity: data.scheduledQuantity,
-      maxPerRun: data.maxPerRun,
-      maxPerDay: data.maxPerDay,
-      cooldownMinutes: data.cooldownMinutes,
-      timeoutMinutes: data.timeoutMinutes,
+      cooldownMinutes: data.checkIntervalMinutes,
       workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
       workflowHash: validatedWorkflow.workflowHash,
       workflowVersion: workflowChanged ? { increment: 1 } : undefined,
@@ -437,15 +416,7 @@ router.post('/recipes/:id/run', async (req, res) => {
   const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
   if (!recipe.connection.enabled) throw new AppError(409, 'The ComfyUI connection is disabled');
 
-  const { quantity } = z
-    .object({ quantity: z.number().int().min(1).max(100).default(1) })
-    .parse(req.body);
-  if (quantity > recipe.maxPerRun) {
-    throw new AppError(
-      400,
-      `Quantity exceeds this generator’s per-run limit of ${recipe.maxPerRun}`
-    );
-  }
+  const { quantity } = z.object({ quantity: z.number().int().min(1).default(1) }).parse(req.body);
 
   const runs = await createRuns(recipe, quantity, 'manual');
   res.status(202).json({ runs: runs.map(serializeRun) });

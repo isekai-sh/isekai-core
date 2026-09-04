@@ -903,6 +903,7 @@ export interface GenerationRecipe {
   maxPerDay: number;
   cooldownMinutes: number;
   timeoutMinutes: number;
+  checkIntervalMinutes: number;
   lastTriggeredAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -924,10 +925,7 @@ export interface GenerationRecipeInput {
   scheduledQuantity: number;
   scheduleTime?: string | null;
   daysOfWeek: string[];
-  maxPerRun: number;
-  maxPerDay: number;
-  cooldownMinutes: number;
-  timeoutMinutes: number;
+  checkIntervalMinutes: number;
 }
 
 export const generation = {

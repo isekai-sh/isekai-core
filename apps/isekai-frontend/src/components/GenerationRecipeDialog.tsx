@@ -74,10 +74,7 @@ export function GenerationRecipeDialog({
   const [targetStock, setTargetStock] = useState(10);
   const [scheduledQuantity, setScheduledQuantity] = useState(1);
   const [scheduleTime, setScheduleTime] = useState('02:00');
-  const [maxPerRun, setMaxPerRun] = useState(5);
-  const [maxPerDay, setMaxPerDay] = useState(20);
-  const [cooldownMinutes, setCooldownMinutes] = useState(30);
-  const [timeoutMinutes, setTimeoutMinutes] = useState(180);
+  const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(1);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -93,10 +90,7 @@ export function GenerationRecipeDialog({
     setTargetStock(recipe?.targetStock ?? 10);
     setScheduledQuantity(recipe?.scheduledQuantity ?? 1);
     setScheduleTime(recipe?.scheduleTime ?? '02:00');
-    setMaxPerRun(recipe?.maxPerRun ?? 5);
-    setMaxPerDay(recipe?.maxPerDay ?? 20);
-    setCooldownMinutes(recipe?.cooldownMinutes ?? 30);
-    setTimeoutMinutes(recipe?.timeoutMinutes ?? 180);
+    setCheckIntervalMinutes(recipe?.checkIntervalMinutes ?? 1);
     setFormError(null);
   }, [open, recipe]);
 
@@ -153,10 +147,7 @@ export function GenerationRecipeDialog({
       scheduledQuantity,
       scheduleTime: triggerMode.startsWith('scheduled_') ? scheduleTime : null,
       daysOfWeek: recipe?.daysOfWeek ?? ALL_DAYS,
-      maxPerRun,
-      maxPerDay,
-      cooldownMinutes,
-      timeoutMinutes,
+      checkIntervalMinutes,
     });
   }
 
@@ -280,19 +271,27 @@ export function GenerationRecipeDialog({
           </div>
 
           {usesInventory && (
-            <div className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2">
+            <div className="grid gap-4 rounded-lg border p-4 sm:grid-cols-3">
               <NumberField
-                label="Low watermark"
+                label="Draft threshold"
                 value={lowWatermark}
                 min={0}
                 onChange={setLowWatermark}
               />
               <NumberField
-                label="Refill target"
+                label="Generate amount"
                 value={targetStock}
                 min={1}
                 onChange={setTargetStock}
               />
+              {triggerMode === 'inventory' && (
+                <NumberField
+                  label="Check every (minutes)"
+                  value={checkIntervalMinutes}
+                  min={1}
+                  onChange={setCheckIntervalMinutes}
+                />
+              )}
             </div>
           )}
 
@@ -318,23 +317,6 @@ export function GenerationRecipeDialog({
               )}
             </div>
           )}
-
-          <div className="grid gap-4 sm:grid-cols-4">
-            <NumberField label="Max per run" value={maxPerRun} min={1} onChange={setMaxPerRun} />
-            <NumberField label="Max per day" value={maxPerDay} min={1} onChange={setMaxPerDay} />
-            <NumberField
-              label="Cooldown (min)"
-              value={cooldownMinutes}
-              min={1}
-              onChange={setCooldownMinutes}
-            />
-            <NumberField
-              label="Timeout (min)"
-              value={timeoutMinutes}
-              min={5}
-              onChange={setTimeoutMinutes}
-            />
-          </div>
 
           <div className="flex items-center justify-between rounded-lg border p-3">
             <div>
