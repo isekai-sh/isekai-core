@@ -139,13 +139,18 @@ router.get('/overview', async (req, res) => {
             recipe: { connection: { baseUrl: { in: ownedBaseUrls } } },
           },
           select: {
+            user: { select: { username: true } },
             recipe: { select: { connection: { select: { baseUrl: true } } } },
           },
         });
   const runningByBaseUrl = new Map<string, number>();
+  const runningOwnerByBaseUrl = new Map<string, string>();
   for (const run of pooledSubmittedRuns) {
     const baseUrl = run.recipe.connection.baseUrl;
     runningByBaseUrl.set(baseUrl, (runningByBaseUrl.get(baseUrl) ?? 0) + 1);
+    if (!runningOwnerByBaseUrl.has(baseUrl)) {
+      runningOwnerByBaseUrl.set(baseUrl, run.user.username);
+    }
   }
 
   const countDeviationStatus = (status: 'review' | 'scheduled') =>
@@ -164,6 +169,7 @@ router.get('/overview', async (req, res) => {
     enabledGeneratorCount: connection.recipes.filter((recipe) => recipe.enabled).length,
     activeRunCount: connection.recipes.reduce((total, recipe) => total + recipe._count.runs, 0),
     runningRunCount: runningByBaseUrl.get(connection.baseUrl) ?? 0,
+    runningOwnerUsername: runningOwnerByBaseUrl.get(connection.baseUrl) ?? null,
   }));
 
   const response: DashboardOverviewResponse = {

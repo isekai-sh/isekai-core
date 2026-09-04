@@ -494,6 +494,7 @@ export interface DashboardComfyConnectionSummary {
   enabledGeneratorCount: number;
   activeRunCount: number;
   runningRunCount: number;
+  runningOwnerUsername: string | null;
 }
 
 export interface DashboardGenerationRunSummary {

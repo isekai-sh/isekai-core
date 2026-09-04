@@ -19,10 +19,12 @@ function messageFrom(error: unknown): string {
 export function ComfyServerLog({
   connectionId,
   connectionName,
+  ownerUsername,
   heightClassName = 'h-64',
 }: {
   connectionId: string;
   connectionName: string;
+  ownerUsername?: string | null;
   heightClassName?: string;
 }) {
   const [report, setReport] = useState<ComfyConnectionReport | null>(null);
@@ -87,6 +89,7 @@ export function ComfyServerLog({
               {report.queue.running} running · {report.queue.pending} pending
             </span>
           )}
+          {ownerUsername && <span>Owner @{ownerUsername}</span>}
           <span>1s live</span>
         </div>
       </div>

@@ -167,6 +167,7 @@ describe('GET /api/dashboard/overview', () => {
       ] as never)
       .mockResolvedValueOnce([
         {
+          user: { username: 'furiousorca' },
           recipe: { connection: { baseUrl: 'http://10.10.10.24:8188' } },
         },
       ] as never);
@@ -184,6 +185,7 @@ describe('GET /api/dashboard/overview', () => {
           enabledGeneratorCount: 1,
           activeRunCount: 1,
           runningRunCount: 1,
+          runningOwnerUsername: 'furiousorca',
         },
         {
           id: 'connection-2',
@@ -194,6 +196,7 @@ describe('GET /api/dashboard/overview', () => {
           enabledGeneratorCount: 1,
           activeRunCount: 2,
           runningRunCount: 0,
+          runningOwnerUsername: null,
         },
       ],
       activeRuns: [
@@ -246,6 +249,7 @@ describe('GET /api/dashboard/overview', () => {
         },
       },
       select: {
+        user: { select: { username: true } },
         recipe: { select: { connection: { select: { baseUrl: true } } } },
       },
     });

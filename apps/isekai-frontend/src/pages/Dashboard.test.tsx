@@ -65,6 +65,7 @@ function makeOverview(): DashboardOverviewResponse {
           enabledGeneratorCount: 1,
           activeRunCount: 1,
           runningRunCount: 1,
+          runningOwnerUsername: 'furiousorca',
         },
       ],
       activeRuns: [
@@ -98,6 +99,7 @@ describe('Dashboard', () => {
     expect(screen.getByText(/Workstation · started/)).toBeInTheDocument();
     expect(screen.getByText('Draft Fill')).toBeInTheDocument();
     expect(screen.getByText('http://10.10.10.24:8188')).toBeInTheDocument();
+    expect(screen.getByText(/owner @furiousorca/)).toBeInTheDocument();
     expect(screen.getByText('Publishing failed · 24h')).toBeInTheDocument();
     expect(screen.getAllByText('Rolling 24 hours')).toHaveLength(2);
     expect(screen.getByRole('link', { name: 'Automations: 3 enabled, 5 created' })).toHaveAttribute(

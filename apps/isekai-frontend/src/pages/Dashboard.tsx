@@ -210,7 +210,9 @@ function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse[
               ))}
               {generation.activeRuns.length === 0 && hasPoolActivity && (
                 <div className="rounded-lg border border-border/60 p-3 text-sm text-muted-foreground">
-                  A shared Core account is currently using this ComfyUI pool.
+                  {selectedConnection?.runningOwnerUsername
+                    ? `@${selectedConnection.runningOwnerUsername} is currently using this ComfyUI pool.`
+                    : 'A shared Core account is currently using this ComfyUI pool.'}
                 </div>
               )}
               {generation.activeRuns.length === 0 && !hasPoolActivity && selectedConnection && (
@@ -239,6 +241,7 @@ function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse[
                 <ComfyServerLog
                   connectionId={selectedConnection.id}
                   connectionName={selectedConnection.name}
+                  ownerUsername={selectedConnection.runningOwnerUsername}
                   heightClassName="h-52"
                 />
               </div>
@@ -288,7 +291,10 @@ function ConnectionRow({ connection }: { connection: DashboardComfyConnectionSum
         </span>
         <span>{connection.activeRunCount} yours queued/running</span>
         {connection.runningRunCount > 0 && (
-          <span>{connection.runningRunCount} running in pool</span>
+          <span>
+            {connection.runningRunCount} running in pool
+            {connection.runningOwnerUsername ? ` · owner @${connection.runningOwnerUsername}` : ''}
+          </span>
         )}
       </div>
     </div>
