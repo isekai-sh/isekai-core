@@ -63,11 +63,6 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function AdminRoute({ children }: { children: React.ReactNode }) {
-  const isAdmin = useAuthStore((state) => state.isAdmin);
-  return isAdmin ? <>{children}</> : <Navigate to="/dashboard" replace />;
-}
-
 function App() {
   return (
     <>
@@ -105,14 +100,7 @@ function App() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/automation" element={<AutomationList />} />
           <Route path="/automation/:id" element={<AutomationDetail />} />
-          <Route
-            path="/generation"
-            element={
-              <AdminRoute>
-                <Generation />
-              </AdminRoute>
-            }
-          />
+          <Route path="/generation" element={<Generation />} />
           <Route path="/deviations/:id" element={<EditDeviation />} />
           {/* Templates page */}
           <Route path="/templates" element={<Templates />} />

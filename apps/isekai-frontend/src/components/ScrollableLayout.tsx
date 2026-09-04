@@ -45,7 +45,6 @@ import {
 import { useWhitelabelStore } from '@/stores/whitelabel';
 import { useReviewCount } from '@/hooks/useReviewCount';
 import { TopLoadingBar } from '@/components/TopLoadingBar';
-import { useAuthStore } from '@/stores/auth';
 
 interface NavItem {
   path: string;
@@ -73,12 +72,12 @@ const automationItems: NavItem[] = [
   { path: '/templates', label: 'Templates', icon: Copy },
 ];
 
-function getAllNavItems(isAdmin: boolean): NavItem[] {
+function getAllNavItems(): NavItem[] {
   return [
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     ...deviationItems,
     ...automationItems,
-    ...(isAdmin ? [generationItem] : []),
+    generationItem,
   ];
 }
 
@@ -90,8 +89,7 @@ export function ScrollableLayout() {
   const location = useLocation();
   const { config: whitelabelConfig } = useWhitelabelStore();
   const { count: reviewCount } = useReviewCount();
-  const isAdmin = useAuthStore((state) => state.isAdmin);
-  const allNavItems = getAllNavItems(isAdmin);
+  const allNavItems = getAllNavItems();
   const mobileNavItems = allNavItems.slice(0, 4);
   const moreItems = [...allNavItems.slice(4), galleryItem];
 
@@ -163,7 +161,7 @@ export function ScrollableLayout() {
                   isActive={isAutomationActive}
                   location={location}
                 />
-                {isAdmin && <NavLink item={generationItem} location={location} />}
+                <NavLink item={generationItem} location={location} />
                 <NavLink
                   item={{ path: '/api-keys', label: 'API Keys', icon: Key }}
                   location={location}

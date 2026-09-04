@@ -46,7 +46,7 @@ import { configRouter } from './routes/config.js';
 import { curationRouter } from './routes/curation.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { errorHandler } from './middleware/error.js';
-import { authMiddleware, requireAdmin } from './middleware/auth.js';
+import { authMiddleware } from './middleware/auth.js';
 import { hybridAuthMiddleware } from './middleware/hybrid-auth.js';
 import { createSessionStore, closeSessionStore } from './lib/session-store.js';
 import { RedisClientManager } from './lib/redis-client.js';
@@ -157,7 +157,7 @@ async function startServer() {
   app.use('/api/automations', authMiddleware, automationsRouter); // Automation management
   app.use('/api/automation-schedule-rules', authMiddleware, automationScheduleRulesRouter); // Automation schedule rules
   app.use('/api/automation-default-values', authMiddleware, automationDefaultValuesRouter); // Automation default values
-  app.use('/api/generation', authMiddleware, requireAdmin, generationRouter); // ComfyUI generation control plane
+  app.use('/api/generation', authMiddleware, generationRouter); // Per-user ComfyUI generation control plane
   app.use('/api/comfyui', comfyuiRouter); // ComfyUI integration (uses apiKeyAuthMiddleware internally)
   app.use('/api/admin', adminRouter); // Admin routes (auth + admin role required internally)
 
