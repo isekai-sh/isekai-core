@@ -40,10 +40,11 @@ describe('calculateInventoryRequest', () => {
 });
 
 describe('isInventoryCheckDue', () => {
-  it('evaluates generators on their user-configured minute interval', () => {
-    expect(isInventoryCheckDue(5, new Date('2026-09-04T10:10:00.000Z'))).toBe(true);
-    expect(isInventoryCheckDue(5, new Date('2026-09-04T10:11:00.000Z'))).toBe(false);
-    expect(isInventoryCheckDue(1, new Date('2026-09-04T10:11:00.000Z'))).toBe(true);
+  it('evaluates immediately, then waits for the configured interval', () => {
+    const now = new Date('2026-09-04T10:10:00.000Z');
+    expect(isInventoryCheckDue(5, now, null)).toBe(true);
+    expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:06:00.000Z'))).toBe(false);
+    expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:05:00.000Z'))).toBe(true);
   });
 });
 

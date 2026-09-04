@@ -80,9 +80,13 @@ export function calculateInventoryRequest(
   return generateQuantity;
 }
 
-export function isInventoryCheckDue(checkIntervalMinutes: number, now: Date): boolean {
-  const currentMinute = Math.floor(now.getTime() / 60_000);
-  return currentMinute % checkIntervalMinutes === 0;
+export function isInventoryCheckDue(
+  checkIntervalMinutes: number,
+  now: Date,
+  lastCheckedAt: Date | null
+): boolean {
+  if (!lastCheckedAt) return true;
+  return now.getTime() - lastCheckedAt.getTime() >= checkIntervalMinutes * 60_000;
 }
 
 export function isScheduledNow(
@@ -147,6 +151,14 @@ async function createRuns(
 }
 
 async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> {
+  const isScheduled = recipe.triggerMode.startsWith('scheduled_');
+  if (
+    !isScheduled &&
+    !isInventoryCheckDue(recipe.cooldownMinutes, now, recipe.lastEvaluationLock)
+  ) {
+    return;
+  }
+
   const lockCutoff = new Date(now.getTime() - 5 * 60_000);
   const lock = await prisma.generationRecipe.updateMany({
     where: {
@@ -163,8 +175,6 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
   if (lock.count === 0) return;
 
   try {
-    const isScheduled = recipe.triggerMode.startsWith('scheduled_');
-    if (!isScheduled && !isInventoryCheckDue(recipe.cooldownMinutes, now)) return;
     if (
       isScheduled &&
       !isScheduledNow(
@@ -216,7 +226,7 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
   } finally {
     await prisma.generationRecipe.updateMany({
       where: { id: recipe.id },
-      data: { isEvaluating: false, lastEvaluationLock: null },
+      data: { isEvaluating: false },
     });
   }
 }
