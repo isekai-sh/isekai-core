@@ -1,0 +1,37 @@
+/*
+ * Copyright (C) 2025 Isekai
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+import express, { type ErrorRequestHandler } from 'express';
+
+interface BodyParserError extends Error {
+  body?: unknown;
+  type?: string;
+}
+
+// ComfyUI API workflows may be up to 1 MiB after parsing. Allow room for the
+// recipe envelope and human-readable whitespace while retaining the default
+// 100 KiB limit for every other JSON endpoint.
+export const generationJsonBodyParser = express.json({ limit: '2mb' });
+export const defaultJsonBodyParser = express.json();
+
+export const jsonBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+  const parserError = error as BodyParserError;
+
+  if (parserError.type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body too large' });
+    return;
+  }
+
+  if (error instanceof SyntaxError && 'body' in parserError) {
+    res.status(400).json({ error: 'Invalid JSON' });
+    return;
+  }
+
+  next(error);
+};

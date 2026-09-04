@@ -46,6 +46,11 @@ import { configRouter } from './routes/config.js';
 import { curationRouter } from './routes/curation.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { errorHandler } from './middleware/error.js';
+import {
+  defaultJsonBodyParser,
+  generationJsonBodyParser,
+  jsonBodyErrorHandler,
+} from './middleware/json-body.js';
 import { authMiddleware } from './middleware/auth.js';
 import { hybridAuthMiddleware } from './middleware/hybrid-auth.js';
 import { createSessionStore, closeSessionStore } from './lib/session-store.js';
@@ -109,14 +114,9 @@ async function startServer() {
   );
   app.use(cookieParser());
 
-  app.use(express.json());
-
-  app.use((err: any, req: any, res: any, next: any) => {
-    if (err instanceof SyntaxError && 'body' in err) {
-      return res.status(400).json({ error: 'Invalid JSON' });
-    }
-    next(err);
-  });
+  app.use('/api/generation', generationJsonBodyParser);
+  app.use(defaultJsonBodyParser);
+  app.use(jsonBodyErrorHandler);
 
   // Session with persistent store
   app.use(
