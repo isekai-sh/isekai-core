@@ -23,6 +23,8 @@ vi.mock('../queues/generation.js', () => ({ queueGenerationRunNonFatal }));
 vi.mock('../lib/env.js', () => ({ env: { COMFYUI_ALLOW_DIRECT_TO_DRAFT: false } }));
 vi.mock('../db/index.js', () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(),
     comfyConnection: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -85,7 +87,11 @@ const baseRecipeInput = {
 };
 
 describe('generation routes', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (prisma.$transaction as any).mockImplementation((callback: any) => callback(prisma));
+    (prisma.$queryRaw as any).mockResolvedValue([{ id: 'recipe-1' }]);
+  });
   afterEach(() => vi.unstubAllGlobals());
 
   it('normalizes and saves a ComfyUI connection', async () => {
@@ -311,6 +317,7 @@ describe('generation routes', () => {
       connection: { enabled: true },
     };
     (prisma.generationRecipe.findFirst as any).mockResolvedValue(recipe);
+    (prisma.generationRun.count as any).mockResolvedValue(0);
     (prisma.generationRun.createMany as any).mockResolvedValue({ count: 2 });
     (prisma.generationRun.findMany as any).mockImplementation(({ where }: any) =>
       where.id.in.map((id: string) => ({
@@ -347,6 +354,34 @@ describe('generation routes', () => {
     });
     expect(queueGenerationRunNonFatal).toHaveBeenCalledTimes(2);
     expect(response.status).toHaveBeenCalledWith(202);
+  });
+
+  it('does not queue another manual batch while the generator is active', async () => {
+    const recipe = {
+      id: '22222222-2222-4222-8222-222222222222',
+      userId: 'user-1',
+      workflow,
+      workflowHash: 'a'.repeat(64),
+      workflowVersion: 3,
+      outputPolicy: 'manual_review',
+      connection: { enabled: true },
+    };
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue(recipe);
+    (prisma.generationRun.count as any).mockResolvedValue(1);
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: recipe.id },
+      body: { quantity: 1 },
+    });
+    const response = createMockResponse();
+
+    await expect(callRoute('POST', '/recipes/:id/run', request, response)).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'This generator already has queued or running work',
+    });
+
+    expect(prisma.generationRun.createMany).not.toHaveBeenCalled();
+    expect(queueGenerationRunNonFatal).not.toHaveBeenCalled();
   });
 
   it('paginates completed run history without loading the full table', async () => {

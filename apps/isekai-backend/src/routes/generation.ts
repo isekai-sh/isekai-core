@@ -223,19 +223,38 @@ async function createRuns(
   const ids = Array.from({ length: quantity }, () => randomUUID());
   const outputKeys = ids.map((id) => `${id}:0`);
 
-  await prisma.generationRun.createMany({
-    data: ids.map((id, index) => ({
-      id,
-      userId: recipe.userId,
-      recipeId: recipe.id,
-      outputKey: outputKeys[index],
-      trigger,
-      workflow: recipe.workflow as Prisma.InputJsonValue,
-      workflowHash: recipe.workflowHash,
-      workflowVersion: recipe.workflowVersion,
-      outputPolicy: recipe.outputPolicy,
-    })),
+  const created = await prisma.$transaction(async (tx) => {
+    // Serialize every enqueue path for this generator. The scheduler and API
+    // can otherwise both observe an empty queue and create overlapping batches.
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "generation_recipes"
+      WHERE "id" = ${recipe.id}
+      FOR UPDATE
+    `;
+
+    const activeRuns = await tx.generationRun.count({
+      where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
+    });
+    if (activeRuns > 0) return false;
+
+    await tx.generationRun.createMany({
+      data: ids.map((id, index) => ({
+        id,
+        userId: recipe.userId,
+        recipeId: recipe.id,
+        outputKey: outputKeys[index],
+        trigger,
+        workflow: recipe.workflow as Prisma.InputJsonValue,
+        workflowHash: recipe.workflowHash,
+        workflowVersion: recipe.workflowVersion,
+        outputPolicy: recipe.outputPolicy,
+      })),
+    });
+    return true;
   });
+
+  if (!created) return null;
 
   await Promise.all(ids.map(queueGenerationRunNonFatal));
   return prisma.generationRun.findMany({
@@ -474,6 +493,7 @@ router.post('/recipes/:id/run', async (req, res) => {
   const { quantity } = z.object({ quantity: z.number().int().min(1).default(1) }).parse(req.body);
 
   const runs = await createRuns(recipe, quantity, 'manual');
+  if (!runs) throw new AppError(409, 'This generator already has queued or running work');
   res.status(202).json({ runs: runs.map(serializeRun) });
 });
 

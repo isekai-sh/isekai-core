@@ -93,7 +93,21 @@ async function createRuns(
   trigger: 'inventory' | 'scheduled'
 ): Promise<void> {
   const ids = Array.from({ length: quantity }, () => randomUUID());
-  await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
+    // The API and scheduler share this row lock, so only one trigger batch can
+    // be active for a generator even when their checks happen concurrently.
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "generation_recipes"
+      WHERE "id" = ${recipe.id}
+      FOR UPDATE
+    `;
+
+    const activeRuns = await tx.generationRun.count({
+      where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
+    });
+    if (activeRuns > 0) return false;
+
     await tx.generationRun.createMany({
       data: ids.map((id) => ({
         id,
@@ -111,8 +125,10 @@ async function createRuns(
       where: { id: recipe.id },
       data: { lastTriggeredAt: now },
     });
+    return true;
   });
 
+  if (!created) return;
   for (const id of ids) await queueGenerationRun(id);
   console.log(`[Generation] ${recipe.name} queued ${quantity} workflow run(s)`);
 }
