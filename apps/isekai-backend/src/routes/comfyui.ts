@@ -51,16 +51,27 @@ router.use(apiKeyAuthMiddleware);
 router.use(comfyUIUploadLimiter);
 
 // Validation schema for metadata
-const uploadMetadataSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
-  description: z.string().optional(),
-  tags: z.string().optional(), // JSON string array
-  isMature: z.string().optional(), // "true" or "false"
-  matureLevel: z.enum(['moderate', 'strict']).optional(),
-  isAiGenerated: z.string().optional(), // "true" or "false"
-  reviewPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
-  status: z.never().optional(), // Status must be selected through reviewPolicy.
-});
+const uploadMetadataSchema = z
+  .object({
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().optional(),
+    tags: z.string().optional(), // JSON string array
+    isMature: z.string().optional(), // "true" or "false"
+    matureLevel: z.enum(['moderate', 'strict']).optional(),
+    isAiGenerated: z.string().optional(), // "true" or "false"
+    reviewPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
+    generationRunId: z.string().uuid().optional(),
+    generationOutputKey: z.string().min(1).max(200).optional(),
+    status: z.never().optional(), // Status must be selected through reviewPolicy.
+  })
+  .superRefine((data, context) => {
+    if (Boolean(data.generationRunId) !== Boolean(data.generationOutputKey)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'generationRunId and generationOutputKey must be provided together',
+      });
+    }
+  });
 
 // ComfyUI Upload Endpoint
 router.post('/upload', upload.single('file'), async (req, res) => {
@@ -88,7 +99,42 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   }
   const metadata = metadataResult.data;
 
-  if (metadata.reviewPolicy === 'direct_to_draft' && !env.COMFYUI_ALLOW_DIRECT_TO_DRAFT) {
+  const generationRun = metadata.generationRunId
+    ? await prisma.generationRun.findFirst({
+        where: { id: metadata.generationRunId, userId: user.id },
+      })
+    : null;
+
+  if (metadata.generationRunId && !generationRun) {
+    throw new AppError(404, 'Generation run not found');
+  }
+  if (generationRun && generationRun.outputKey !== metadata.generationOutputKey) {
+    throw new AppError(409, 'Generation output key does not match this run');
+  }
+  if (generationRun?.status === 'cancelled') {
+    throw new AppError(409, 'Generation run was cancelled');
+  }
+
+  if (metadata.generationOutputKey) {
+    const existingDeviation = await prisma.deviation.findUnique({
+      where: { generationOutputKey: metadata.generationOutputKey },
+    });
+    if (existingDeviation?.userId === user.id) {
+      return res.status(200).json({
+        success: true,
+        deviationId: existingDeviation.id,
+        generationRunId: generationRun?.id,
+        status: existingDeviation.status,
+        message: 'Upload already received for this generation run.',
+      });
+    }
+    if (existingDeviation) {
+      throw new AppError(409, 'Generation output key is already in use');
+    }
+  }
+
+  const reviewPolicy = generationRun?.outputPolicy ?? metadata.reviewPolicy;
+  if (reviewPolicy === 'direct_to_draft' && !env.COMFYUI_ALLOW_DIRECT_TO_DRAFT) {
     throw new AppError(403, 'Direct-to-draft uploads are disabled');
   }
 
@@ -122,7 +168,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   await uploadToStorage(storageKey, file.buffer, file.mimetype);
   const storageUrl = getPublicUrl(storageKey);
 
-  const requestedStatus = metadata.reviewPolicy === 'direct_to_draft' ? 'draft' : 'review';
+  const requestedStatus = reviewPolicy === 'direct_to_draft' ? 'draft' : 'review';
 
   // Keep the deviation and its uploaded file record in a single database transaction.
   // If persistence fails, compensate for the already-completed object storage upload.
@@ -133,8 +179,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
           data: {
             userId: user.id,
             status: requestedStatus,
-            ingestSource: metadata.reviewPolicy,
-            curationStatus: metadata.reviewPolicy === 'direct_to_draft' ? 'uncurated' : 'curated',
+            ingestSource: reviewPolicy,
+            curationStatus: reviewPolicy === 'direct_to_draft' ? 'uncurated' : 'curated',
             // Direct-to-draft is the only new-ingest path that enters Curation.
             // Manual review becomes curated when a person approves it.
             curatedAt: null,
@@ -145,6 +191,12 @@ router.post('/upload', upload.single('file'), async (req, res) => {
             matureLevel: metadata.matureLevel,
             isAiGenerated: metadata.isAiGenerated !== 'false', // Default true for ComfyUI
             uploadMode: 'single',
+            ...(generationRun
+              ? {
+                  generationRunId: generationRun.id,
+                  generationOutputKey: generationRun.outputKey,
+                }
+              : {}),
           },
         });
 
@@ -165,6 +217,24 @@ router.post('/upload', upload.single('file'), async (req, res) => {
             thumbnailUpdatedAt: isThumbnailMimeType(file.mimetype) ? null : new Date(),
           },
         });
+
+        if (generationRun) {
+          const completed = await tx.generationRun.updateMany({
+            where: {
+              id: generationRun.id,
+              userId: user.id,
+              status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+            },
+            data: {
+              status: 'completed',
+              completedAt: new Date(),
+              errorMessage: null,
+            },
+          });
+          if (completed.count === 0) {
+            throw new AppError(409, 'Generation run can no longer accept an output');
+          }
+        }
 
         return { deviation: createdDeviation, deviationFile: createdFile };
       });
@@ -190,6 +260,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   res.status(201).json({
     success: true,
     deviationId: deviation.id,
+    ...(generationRun ? { generationRunId: generationRun.id } : {}),
     status: deviation.status,
     message,
   });

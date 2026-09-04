@@ -1,0 +1,67 @@
+/*
+ * Copyright (C) 2025 Isekai
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ */
+
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+process.env.REDIS_URL = 'redis://localhost:6379';
+
+vi.mock('bullmq', () => ({
+  Queue: class MockQueue {
+    getJob = vi.fn().mockResolvedValue(null);
+    add = vi.fn();
+  },
+  Worker: class MockWorker {
+    on = vi.fn();
+  },
+}));
+
+vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
+vi.mock('../db/index.js', () => ({ prisma: {} }));
+
+let injectGenerationContext: typeof import('./generation.js').injectGenerationContext;
+
+beforeAll(async () => {
+  ({ injectGenerationContext } = await import('./generation.js'));
+});
+
+describe('injectGenerationContext', () => {
+  it('injects correlation and the centrally configured output policy', () => {
+    const workflow = {
+      '1': { class_type: 'IsekaiUpload', inputs: { title: 'Artwork', api_key: '' } },
+    };
+
+    const result = injectGenerationContext(workflow, 'run-1', 'run-1:0', 'direct_to_draft');
+
+    expect(result['1'].inputs).toMatchObject({
+      generation_run_id: 'run-1',
+      generation_output_key: 'run-1:0',
+      submission_policy: 'Direct to draft',
+    });
+    expect(workflow['1'].inputs).not.toHaveProperty('generation_run_id');
+  });
+
+  it('rejects ambiguous workflows with more than one upload node', () => {
+    expect(() =>
+      injectGenerationContext(
+        {
+          '1': { class_type: 'IsekaiUpload', inputs: {} },
+          '2': { class_type: 'IsekaiUpload', inputs: {} },
+        },
+        'run-1',
+        'run-1:0',
+        'manual_review'
+      )
+    ).toThrow('exactly one');
+  });
+});

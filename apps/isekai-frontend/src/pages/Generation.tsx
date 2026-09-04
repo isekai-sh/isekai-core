@@ -1,0 +1,647 @@
+/*
+ * Copyright (C) 2025 Isekai
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  generation,
+  type ComfyConnection,
+  type GenerationRecipe,
+  type GenerationRecipeInput,
+  type GenerationRun,
+  type GenerationRunStatus,
+} from '@/lib/api';
+import {
+  ComfyConnectionDialog,
+  type ComfyConnectionInput,
+} from '@/components/ComfyConnectionDialog';
+import { GenerationRecipeDialog } from '@/components/GenerationRecipeDialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useToast } from '@/hooks/use-toast';
+import {
+  Activity,
+  CircleAlert,
+  Clock3,
+  Edit3,
+  FileImage,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  Server,
+  Sparkles,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+
+function messageFrom(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unexpected error';
+}
+
+function recipeInput(recipe: GenerationRecipe, enabled = recipe.enabled): GenerationRecipeInput {
+  return {
+    name: recipe.name,
+    description: recipe.description,
+    connectionId: recipe.connectionId,
+    enabled,
+    workflow: recipe.workflow,
+    triggerMode: recipe.triggerMode,
+    outputPolicy: recipe.outputPolicy,
+    lowWatermark: recipe.lowWatermark,
+    targetStock: recipe.targetStock,
+    scheduledQuantity: recipe.scheduledQuantity,
+    scheduleTime: recipe.scheduleTime,
+    daysOfWeek: recipe.daysOfWeek,
+    maxPerRun: recipe.maxPerRun,
+    maxPerDay: recipe.maxPerDay,
+    cooldownMinutes: recipe.cooldownMinutes,
+    timeoutMinutes: recipe.timeoutMinutes,
+  };
+}
+
+function policyLabel(recipe: GenerationRecipe): string {
+  if (recipe.triggerMode === 'inventory') {
+    return `Refill ${recipe.lowWatermark} → ${recipe.targetStock}`;
+  }
+  if (recipe.triggerMode === 'scheduled_inventory') {
+    return `${recipe.scheduleTime} · refill ${recipe.lowWatermark} → ${recipe.targetStock}`;
+  }
+  if (recipe.triggerMode === 'scheduled_batch') {
+    return `${recipe.scheduleTime} · ${recipe.scheduledQuantity} per run`;
+  }
+  return 'Manual only';
+}
+
+const STATUS_VARIANTS: Record<
+  GenerationRunStatus,
+  'default' | 'secondary' | 'destructive' | 'outline'
+> = {
+  queued: 'secondary',
+  submitted: 'default',
+  completed: 'outline',
+  failed: 'destructive',
+  timed_out: 'destructive',
+  cancelled: 'secondary',
+};
+
+export function Generation() {
+  const { toast } = useToast();
+  const [connections, setConnections] = useState<ComfyConnection[]>([]);
+  const [recipes, setRecipes] = useState<GenerationRecipe[]>([]);
+  const [runs, setRuns] = useState<GenerationRun[]>([]);
+  const [availableStock, setAvailableStock] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [recipeDialogOpen, setRecipeDialogOpen] = useState(false);
+  const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
+  const [editingRecipe, setEditingRecipe] = useState<GenerationRecipe | null>(null);
+  const [editingConnection, setEditingConnection] = useState<ComfyConnection | null>(null);
+
+  const load = useCallback(
+    async (showSpinner = false) => {
+      if (showSpinner) setLoading(true);
+      try {
+        const [connectionResponse, recipeResponse, runResponse] = await Promise.all([
+          generation.listConnections(),
+          generation.listRecipes(),
+          generation.listRuns(),
+        ]);
+        setConnections(connectionResponse.connections);
+        setRecipes(recipeResponse.recipes);
+        setAvailableStock(recipeResponse.availableStock);
+        setRuns(runResponse.runs);
+      } catch (error) {
+        toast({
+          title: 'Could not load Generation',
+          description: messageFrom(error),
+          variant: 'destructive',
+        });
+      } finally {
+        if (showSpinner) setLoading(false);
+      }
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    void load(true);
+    const interval = window.setInterval(() => void load(false), 15_000);
+    return () => window.clearInterval(interval);
+  }, [load]);
+
+  const activeRuns = useMemo(
+    () => runs.filter((run) => run.status === 'queued' || run.status === 'submitted').length,
+    [runs]
+  );
+
+  async function saveConnection(value: ComfyConnectionInput) {
+    setSaving(true);
+    try {
+      if (editingConnection) await generation.updateConnection(editingConnection.id, value);
+      else await generation.createConnection(value);
+      setConnectionDialogOpen(false);
+      setEditingConnection(null);
+      toast({ title: 'Connection saved' });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not save connection',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveRecipe(value: GenerationRecipeInput) {
+    setSaving(true);
+    try {
+      if (editingRecipe) await generation.updateRecipe(editingRecipe.id, value);
+      else await generation.createRecipe(value);
+      setRecipeDialogOpen(false);
+      setEditingRecipe(null);
+      toast({ title: 'Generator saved', description: 'The API workflow is now stored in Core.' });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not save generator',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleRecipe(recipe: GenerationRecipe) {
+    setBusyId(recipe.id);
+    try {
+      await generation.updateRecipe(recipe.id, recipeInput(recipe, !recipe.enabled));
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not update generator',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function runRecipe(recipe: GenerationRecipe) {
+    setBusyId(recipe.id);
+    try {
+      await generation.runRecipe(recipe.id);
+      toast({
+        title: 'Generation queued',
+        description: `${recipe.name} was sent to the generation worker.`,
+      });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not queue generation',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeRecipe(recipe: GenerationRecipe) {
+    if (!window.confirm(`Delete “${recipe.name}” and its run history?`)) return;
+    setBusyId(recipe.id);
+    try {
+      await generation.deleteRecipe(recipe.id);
+      toast({ title: 'Generator deleted' });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not delete generator',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function testConnection(connection: ComfyConnection) {
+    setBusyId(connection.id);
+    try {
+      const result = await generation.testConnection(connection.id);
+      toast({ title: 'ComfyUI is reachable', description: `${result.latencyMs} ms from Core.` });
+    } catch (error) {
+      toast({
+        title: 'Connection failed',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeConnection(connection: ComfyConnection) {
+    if (!window.confirm(`Delete the “${connection.name}” connection?`)) return;
+    setBusyId(connection.id);
+    try {
+      await generation.deleteConnection(connection.id);
+      toast({ title: 'Connection deleted' });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not delete connection',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function retryRun(run: GenerationRun) {
+    setBusyId(run.id);
+    try {
+      await generation.retryRun(run.id);
+      toast({ title: 'Run queued again' });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not retry run',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex min-h-80 items-center justify-center">
+        <Loader2 className="h-7 w-7 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="mb-2 text-4xl font-bold">
+            <span className="text-gradient">Generation</span>
+          </h1>
+          <p className="text-lg text-muted-foreground">
+            Keep Core supplied from a remote ComfyUI machine.
+          </p>
+        </div>
+        <Button
+          onClick={() => {
+            setEditingRecipe(null);
+            setRecipeDialogOpen(true);
+          }}
+          disabled={connections.length === 0}
+        >
+          <Plus className="mr-2 h-4 w-4" /> New Generator
+        </Button>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <MetricCard icon={FileImage} label="Available drafts" value={availableStock} />
+        <MetricCard icon={Activity} label="Active runs" value={activeRuns} />
+        <MetricCard
+          icon={Server}
+          label="ComfyUI servers"
+          value={connections.filter((item) => item.enabled).length}
+        />
+      </div>
+
+      <Tabs defaultValue="generators" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="generators">Generators</TabsTrigger>
+          <TabsTrigger value="connections">Connections</TabsTrigger>
+          <TabsTrigger value="runs">Run history</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="generators" className="space-y-4">
+          {connections.length === 0 ? (
+            <EmptyState
+              icon={Server}
+              title="Connect ComfyUI first"
+              description="Add the private URL of the Ubuntu machine that will execute your workflows."
+              action="Add connection"
+              onAction={() => setConnectionDialogOpen(true)}
+            />
+          ) : recipes.length === 0 ? (
+            <EmptyState
+              icon={Sparkles}
+              title="No generators yet"
+              description="Import a ComfyUI API workflow and choose a manual, scheduled, or draft-stock trigger."
+              action="Create generator"
+              onAction={() => setRecipeDialogOpen(true)}
+            />
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {recipes.map((recipe) => (
+                <Card key={recipe.id} className="border-border/60">
+                  <CardHeader className="pb-3">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex gap-3">
+                        <div className="rounded-lg bg-primary/10 p-2">
+                          <Sparkles className="h-5 w-5 text-primary" />
+                        </div>
+                        <div>
+                          <CardTitle className="text-lg">{recipe.name}</CardTitle>
+                          <CardDescription>
+                            {recipe.description || recipe.connection.name}
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={recipe.enabled}
+                        disabled={busyId === recipe.id}
+                        onCheckedChange={() => void toggleRecipe(recipe)}
+                      />
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <Badge variant={recipe.enabled ? 'default' : 'secondary'}>
+                        {recipe.enabled ? 'Enabled' : 'Disabled'}
+                      </Badge>
+                      <Badge variant="outline">{policyLabel(recipe)}</Badge>
+                      <Badge variant="outline">
+                        {recipe.outputPolicy === 'direct_to_draft'
+                          ? 'Direct to draft'
+                          : 'Review queue'}
+                      </Badge>
+                      <Badge variant="outline">Workflow v{recipe.workflowVersion}</Badge>
+                    </div>
+                    <div className="flex items-center justify-between text-sm text-muted-foreground">
+                      <span>
+                        {recipe.activeRunCount} active · max {recipe.maxPerDay}/day
+                      </span>
+                      <span>{recipe.connection.name}</span>
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditingRecipe(recipe);
+                          setRecipeDialogOpen(true);
+                        }}
+                      >
+                        <Edit3 className="mr-2 h-4 w-4" /> Edit
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => void removeRecipe(recipe)}>
+                        <Trash2 className="mr-2 h-4 w-4" /> Delete
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={busyId === recipe.id || !recipe.connection.enabled}
+                        onClick={() => void runRecipe(recipe)}
+                      >
+                        {busyId === recipe.id ? (
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        ) : (
+                          <Play className="mr-2 h-4 w-4" />
+                        )}{' '}
+                        Generate now
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="connections" className="space-y-4">
+          <div className="flex justify-end">
+            <Button
+              onClick={() => {
+                setEditingConnection(null);
+                setConnectionDialogOpen(true);
+              }}
+            >
+              <Plus className="mr-2 h-4 w-4" /> Add Connection
+            </Button>
+          </div>
+          {connections.length === 0 ? (
+            <EmptyState
+              icon={Server}
+              title="No ComfyUI connections"
+              description="Connect Core to ComfyUI through a private network or authenticated proxy."
+            />
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {connections.map((connection) => (
+                <Card key={connection.id}>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2 text-lg">
+                      <Wifi className="h-5 w-5 text-primary" /> {connection.name}
+                    </CardTitle>
+                    <CardDescription className="break-all font-mono">
+                      {connection.baseUrl}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex items-center justify-between gap-4">
+                    <div className="text-sm text-muted-foreground">
+                      {connection._count?.recipes ?? 0} generator(s) ·{' '}
+                      {connection.enabled ? 'enabled' : 'disabled'}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busyId === connection.id}
+                        onClick={() => void testConnection(connection)}
+                      >
+                        {busyId === connection.id ? (
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        ) : (
+                          <RefreshCw className="mr-2 h-4 w-4" />
+                        )}{' '}
+                        Test
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditingConnection(connection);
+                          setConnectionDialogOpen(true);
+                        }}
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void removeConnection(connection)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="runs">
+          <RunHistory runs={runs} busyId={busyId} onRetry={retryRun} />
+        </TabsContent>
+      </Tabs>
+
+      <GenerationRecipeDialog
+        open={recipeDialogOpen}
+        recipe={editingRecipe}
+        connections={connections}
+        saving={saving}
+        onOpenChange={setRecipeDialogOpen}
+        onSave={saveRecipe}
+      />
+      <ComfyConnectionDialog
+        open={connectionDialogOpen}
+        connection={editingConnection}
+        saving={saving}
+        onOpenChange={setConnectionDialogOpen}
+        onSave={saveConnection}
+      />
+    </div>
+  );
+}
+
+function MetricCard({
+  icon: Icon,
+  label,
+  value,
+}: {
+  icon: typeof Sparkles;
+  label: string;
+  value: number;
+}) {
+  return (
+    <Card>
+      <CardContent className="flex items-center gap-4 p-5">
+        <div className="rounded-lg bg-primary/10 p-2">
+          <Icon className="h-5 w-5 text-primary" />
+        </div>
+        <div>
+          <p className="text-2xl font-semibold">{value}</p>
+          <p className="text-sm text-muted-foreground">{label}</p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function EmptyState({
+  icon: Icon,
+  title,
+  description,
+  action,
+  onAction,
+}: {
+  icon: typeof Sparkles;
+  title: string;
+  description: string;
+  action?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <Card>
+      <CardContent className="py-16 text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-primary/10">
+          <Icon className="h-7 w-7 text-primary" />
+        </div>
+        <h3 className="mb-2 text-lg font-semibold">{title}</h3>
+        <p className="mx-auto mb-5 max-w-md text-sm text-muted-foreground">{description}</p>
+        {action && onAction && <Button onClick={onAction}>{action}</Button>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function RunHistory({
+  runs,
+  busyId,
+  onRetry,
+}: {
+  runs: GenerationRun[];
+  busyId: string | null;
+  onRetry: (run: GenerationRun) => Promise<void>;
+}) {
+  if (runs.length === 0)
+    return (
+      <EmptyState
+        icon={Clock3}
+        title="No generation runs"
+        description="Run history will appear after Core queues your first workflow."
+      />
+    );
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Recent runs</CardTitle>
+        <CardDescription>Core-to-ComfyUI dispatch and upload results.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {runs.map((run) => (
+          <div
+            key={run.id}
+            className="flex flex-col justify-between gap-3 rounded-lg border p-3 sm:flex-row sm:items-center"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{run.recipe?.name ?? 'Generator'}</span>
+                <Badge variant={STATUS_VARIANTS[run.status]}>{run.status.replace('_', ' ')}</Badge>
+                <span className="text-xs text-muted-foreground">
+                  v{run.workflowVersion} · {run.trigger}
+                </span>
+              </div>
+              <p className="mt-1 truncate text-xs text-muted-foreground">
+                {run.errorMessage || run.deviation?.title || run.comfyPromptId || run.id}
+              </p>
+            </div>
+            {(run.status === 'failed' || run.status === 'timed_out') && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyId === run.id}
+                onClick={() => void onRetry(run)}
+              >
+                {busyId === run.id ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <CircleAlert className="mr-2 h-4 w-4" />
+                )}{' '}
+                Retry
+              </Button>
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}

@@ -44,6 +44,7 @@ import { Review } from '@/pages/Review';
 import { AutomationList } from '@/pages/AutomationList';
 import { AutomationDetail } from '@/pages/AutomationDetail';
 import { ExclusivesQueue } from '@/pages/ExclusivesQueue';
+import { Generation } from '@/pages/Generation';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuthStore();
@@ -61,6 +62,11 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>;
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const isAdmin = useAuthStore((state) => state.isAdmin);
+  return isAdmin ? <>{children}</> : <Navigate to="/dashboard" replace />;
 }
 
 function App() {
@@ -101,6 +107,14 @@ function App() {
           <Route path="/inspiration" element={<Inspiration />} />
           <Route path="/automation" element={<AutomationList />} />
           <Route path="/automation/:id" element={<AutomationDetail />} />
+          <Route
+            path="/generation"
+            element={
+              <AdminRoute>
+                <Generation />
+              </AdminRoute>
+            }
+          />
           <Route path="/deviations/:id" element={<EditDeviation />} />
           {/* Templates page */}
           <Route path="/templates" element={<Templates />} />

@@ -46,6 +46,7 @@ import {
 import { useWhitelabelStore } from '@/stores/whitelabel';
 import { useReviewCount } from '@/hooks/useReviewCount';
 import { TopLoadingBar } from '@/components/TopLoadingBar';
+import { useAuthStore } from '@/stores/auth';
 
 interface NavItem {
   path: string;
@@ -64,6 +65,7 @@ const deviationItems: NavItem[] = [
 
 // Gallery item (shown after separator in Deviation dropdown)
 const galleryItem: NavItem = { path: '/galleries', label: 'Gallery', icon: FolderOpen };
+const generationItem: NavItem = { path: '/generation', label: 'Generation', icon: Sparkles };
 
 // Automation items (grouped in dropdown)
 const automationItems: NavItem[] = [
@@ -72,16 +74,15 @@ const automationItems: NavItem[] = [
   { path: '/templates', label: 'Templates', icon: Copy },
 ];
 
-// All nav items for mobile
-const allNavItems: NavItem[] = [
-  { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  ...deviationItems,
-  ...automationItems,
-  { path: '/inspiration', label: 'Inspiration', icon: Compass },
-];
-
-const mobileNavItems = allNavItems.slice(0, 4);
-const moreItems = [...allNavItems.slice(4), galleryItem];
+function getAllNavItems(isAdmin: boolean): NavItem[] {
+  return [
+    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    ...deviationItems,
+    ...automationItems,
+    ...(isAdmin ? [generationItem] : []),
+    { path: '/inspiration', label: 'Inspiration', icon: Compass },
+  ];
+}
 
 /**
  * FixedLayout - For pages that manage their own internal scrolling
@@ -92,6 +93,10 @@ export function FixedLayout() {
   const location = useLocation();
   const { config: whitelabelConfig } = useWhitelabelStore();
   const { count: reviewCount } = useReviewCount();
+  const isAdmin = useAuthStore((state) => state.isAdmin);
+  const allNavItems = getAllNavItems(isAdmin);
+  const mobileNavItems = allNavItems.slice(0, 4);
+  const moreItems = [...allNavItems.slice(4), galleryItem];
 
   const productName = whitelabelConfig?.productName || 'Isekai';
   const logoUrl = whitelabelConfig?.logoUrl || '/isekai-logo.svg';
@@ -161,6 +166,7 @@ export function FixedLayout() {
                   isActive={isAutomationActive}
                   location={location}
                 />
+                {isAdmin && <NavLink item={generationItem} location={location} />}
                 <NavLink
                   item={{ path: '/api-keys', label: 'API Keys', icon: Key }}
                   location={location}

@@ -815,6 +815,136 @@ export const automationDefaultValues = {
   delete: (id: string) => request<void>(`/automation-default-values/${id}`, { method: 'DELETE' }),
 };
 
+export type GenerationTriggerMode =
+  | 'manual'
+  | 'inventory'
+  | 'scheduled_inventory'
+  | 'scheduled_batch';
+export type GenerationOutputPolicy = 'manual_review' | 'direct_to_draft';
+export type GenerationRunStatus =
+  | 'queued'
+  | 'submitted'
+  | 'completed'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled';
+
+export interface ComfyConnection {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  _count?: { recipes: number };
+}
+
+export interface GenerationRun {
+  id: string;
+  recipeId: string;
+  outputKey: string;
+  status: GenerationRunStatus;
+  trigger: 'manual' | 'inventory' | 'scheduled';
+  workflowVersion: number;
+  comfyPromptId: string | null;
+  errorMessage: string | null;
+  submittedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  recipe?: { name: string };
+  deviation?: { id: string; title: string; status: string } | null;
+}
+
+export interface GenerationRecipe {
+  id: string;
+  name: string;
+  description: string | null;
+  connectionId: string;
+  enabled: boolean;
+  workflow: Record<string, unknown>;
+  workflowHash: string;
+  workflowVersion: number;
+  triggerMode: GenerationTriggerMode;
+  outputPolicy: GenerationOutputPolicy;
+  lowWatermark: number;
+  targetStock: number;
+  scheduledQuantity: number;
+  scheduleTime: string | null;
+  daysOfWeek: string[];
+  maxPerRun: number;
+  maxPerDay: number;
+  cooldownMinutes: number;
+  timeoutMinutes: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  connection: ComfyConnection;
+  runs: GenerationRun[];
+  activeRunCount: number;
+}
+
+export interface GenerationRecipeInput {
+  name: string;
+  description?: string | null;
+  connectionId: string;
+  enabled: boolean;
+  workflow: Record<string, unknown>;
+  triggerMode: GenerationTriggerMode;
+  outputPolicy: GenerationOutputPolicy;
+  lowWatermark: number;
+  targetStock: number;
+  scheduledQuantity: number;
+  scheduleTime?: string | null;
+  daysOfWeek: string[];
+  maxPerRun: number;
+  maxPerDay: number;
+  cooldownMinutes: number;
+  timeoutMinutes: number;
+}
+
+export const generation = {
+  listConnections: () => request<{ connections: ComfyConnection[] }>('/generation/connections'),
+  createConnection: (data: { name: string; baseUrl: string; enabled: boolean }) =>
+    request<{ connection: ComfyConnection }>('/generation/connections', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateConnection: (id: string, data: { name: string; baseUrl: string; enabled: boolean }) =>
+    request<{ connection: ComfyConnection }>(`/generation/connections/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteConnection: (id: string) =>
+    request<void>(`/generation/connections/${id}`, { method: 'DELETE' }),
+  testConnection: (id: string) =>
+    request<{ ok: boolean; latencyMs: number; details: unknown }>(
+      `/generation/connections/${id}/test`,
+      { method: 'POST' }
+    ),
+  listRecipes: () =>
+    request<{ recipes: GenerationRecipe[]; availableStock: number }>('/generation/recipes'),
+  createRecipe: (data: GenerationRecipeInput) =>
+    request<{ recipe: GenerationRecipe }>('/generation/recipes', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateRecipe: (id: string, data: GenerationRecipeInput) =>
+    request<{ recipe: GenerationRecipe }>(`/generation/recipes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteRecipe: (id: string) => request<void>(`/generation/recipes/${id}`, { method: 'DELETE' }),
+  runRecipe: (id: string, quantity = 1) =>
+    request<{ runs: GenerationRun[] }>(`/generation/recipes/${id}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ quantity }),
+    }),
+  listRuns: (limit = 30) => request<{ runs: GenerationRun[] }>(`/generation/runs?limit=${limit}`),
+  retryRun: (id: string) =>
+    request<{ run: GenerationRun }>(`/generation/runs/${id}/retry`, { method: 'POST' }),
+};
+
 // Admin API
 export interface InstanceUser {
   id: string;

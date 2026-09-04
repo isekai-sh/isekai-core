@@ -21,12 +21,14 @@ import { deviationPublisherWorker } from './queues/deviation-publisher.js';
 import { tokenMaintenanceWorker, scheduleTokenMaintenance } from './queues/token-maintenance.js';
 import { storageCleanupWorker } from './queues/storage-cleanup.js';
 import { trashPurgeWorker } from './queues/trash-purge.js';
+import { generationWorker } from './queues/generation.js';
 import { RedisClientManager } from './lib/redis-client.js';
 import { startStuckJobRecovery } from './jobs/stuck-job-recovery.js';
 import { startPastDueRecovery } from './jobs/past-due-recovery.js';
 import { startLockCleanup } from './jobs/lock-cleanup.js';
 import { startAutoScheduler } from './jobs/auto-scheduler.js';
 import { startTrashSweeper } from './jobs/trash-sweeper.js';
+import { startGenerationScheduler } from './jobs/generation-scheduler.js';
 import { env } from './lib/env.js';
 
 const HEALTH_CHECK_PORT = env.HEALTH_CHECK_PORT;
@@ -68,7 +70,8 @@ async function startHealthCheckServer() {
       const isRunning = deviationPublisherWorker.isRunning();
       const cleanupRunning = storageCleanupWorker.isRunning();
       const trashPurgeRunning = trashPurgeWorker.isRunning();
-      if (!isRunning || !cleanupRunning || !trashPurgeRunning) {
+      const generationRunning = generationWorker.isRunning();
+      if (!isRunning || !cleanupRunning || !trashPurgeRunning || !generationRunning) {
         throw new Error('Worker not running');
       }
 
@@ -82,6 +85,7 @@ async function startHealthCheckServer() {
           running: isRunning,
           cleanupRunning,
           trashPurgeRunning,
+          generationRunning,
           activeJobs: activeJobsCount,
         },
         redis: {
@@ -139,6 +143,7 @@ async function gracefulShutdown(signal: string) {
     await tokenMaintenanceWorker.pause();
     await storageCleanupWorker.pause();
     await trashPurgeWorker.pause();
+    await generationWorker.pause();
 
     // Wait for active jobs to complete (with timeout)
     console.log('[Publisher] Waiting for active jobs to complete (max 30s)...');
@@ -150,6 +155,7 @@ async function gracefulShutdown(signal: string) {
     await tokenMaintenanceWorker.close();
     await storageCleanupWorker.close();
     await trashPurgeWorker.close();
+    await generationWorker.close();
 
     // Close Redis connection
     console.log('[Publisher] Closing Redis connection...');
@@ -207,6 +213,7 @@ async function startPublisher() {
     startLockCleanup();
     startAutoScheduler();
     startTrashSweeper();
+    startGenerationScheduler();
 
     console.log(`Publisher ready (${env.NODE_ENV})`);
   } catch (error) {

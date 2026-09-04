@@ -1,0 +1,464 @@
+/*
+ * Copyright (C) 2025 Isekai
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from '../db/index.js';
+import type { Prisma } from '../db/index.js';
+import { env } from '../lib/env.js';
+import { AppError } from '../middleware/error.js';
+import { normalizeComfyBaseUrl, validateGenerationWorkflow } from '../lib/generation-workflow.js';
+import { queueGenerationRunNonFatal } from '../queues/generation.js';
+
+const router = Router();
+const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
+const DAYS = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+] as const;
+
+const connectionSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  baseUrl: z.string().trim().url().max(500),
+  enabled: z.boolean().default(true),
+});
+
+const recipeSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(500).optional().nullable(),
+    connectionId: z.string().uuid(),
+    enabled: z.boolean().default(false),
+    workflow: z.unknown(),
+    triggerMode: z
+      .enum(['manual', 'inventory', 'scheduled_inventory', 'scheduled_batch'])
+      .default('manual'),
+    outputPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
+    lowWatermark: z.number().int().min(0).max(10000).default(5),
+    targetStock: z.number().int().min(1).max(10000).default(10),
+    scheduledQuantity: z.number().int().min(1).max(100).default(1),
+    scheduleTime: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+      .optional()
+      .nullable(),
+    daysOfWeek: z
+      .array(z.enum(DAYS))
+      .min(1)
+      .max(7)
+      .default([...DAYS]),
+    maxPerRun: z.number().int().min(1).max(100).default(5),
+    maxPerDay: z.number().int().min(1).max(1000).default(20),
+    cooldownMinutes: z.number().int().min(1).max(10080).default(30),
+    timeoutMinutes: z.number().int().min(5).max(10080).default(180),
+  })
+  .superRefine((data, context) => {
+    if (data.lowWatermark >= data.targetStock) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['targetStock'],
+        message: 'Target stock must be greater than the low watermark',
+      });
+    }
+    if (data.maxPerDay < data.maxPerRun) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxPerDay'],
+        message: 'Daily limit cannot be lower than the per-run limit',
+      });
+    }
+    if (data.triggerMode.startsWith('scheduled_') && !data.scheduleTime) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scheduleTime'],
+        message: 'Scheduled generators require a time of day',
+      });
+    }
+    if (
+      (data.triggerMode === 'inventory' || data.triggerMode === 'scheduled_inventory') &&
+      data.outputPolicy !== 'direct_to_draft'
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['outputPolicy'],
+        message: 'Draft stock replenishment requires Direct to draft output',
+      });
+    }
+  });
+
+function serializeConnection<T extends { createdAt: Date; updatedAt: Date }>(connection: T) {
+  return {
+    ...connection,
+    createdAt: connection.createdAt.toISOString(),
+    updatedAt: connection.updatedAt.toISOString(),
+  };
+}
+
+function serializeRun<
+  T extends {
+    createdAt: Date;
+    updatedAt: Date;
+    submittedAt: Date | null;
+    completedAt: Date | null;
+  },
+>(run: T) {
+  return {
+    ...run,
+    createdAt: run.createdAt.toISOString(),
+    updatedAt: run.updatedAt.toISOString(),
+    submittedAt: run.submittedAt?.toISOString() ?? null,
+    completedAt: run.completedAt?.toISOString() ?? null,
+  };
+}
+
+function serializeRecipe<
+  T extends {
+    createdAt: Date;
+    updatedAt: Date;
+    lastTriggeredAt: Date | null;
+    lastEvaluationLock: Date | null;
+  },
+>(recipe: T) {
+  return {
+    ...recipe,
+    createdAt: recipe.createdAt.toISOString(),
+    updatedAt: recipe.updatedAt.toISOString(),
+    lastTriggeredAt: recipe.lastTriggeredAt?.toISOString() ?? null,
+    lastEvaluationLock: recipe.lastEvaluationLock?.toISOString() ?? null,
+  };
+}
+
+async function requireOwnedConnection(id: string, userId: string) {
+  const connection = await prisma.comfyConnection.findFirst({ where: { id, userId } });
+  if (!connection) throw new AppError(404, 'ComfyUI connection not found');
+  return connection;
+}
+
+async function requireOwnedRecipe(id: string, userId: string) {
+  const recipe = await prisma.generationRecipe.findFirst({
+    where: { id, userId },
+    include: { connection: true },
+  });
+  if (!recipe) throw new AppError(404, 'Generation recipe not found');
+  return recipe;
+}
+
+async function assertRecipeCanBeSaved(userId: string, data: z.infer<typeof recipeSchema>) {
+  await requireOwnedConnection(data.connectionId, userId);
+  if (data.outputPolicy === 'direct_to_draft' && !env.COMFYUI_ALLOW_DIRECT_TO_DRAFT) {
+    throw new AppError(409, 'Direct-to-draft uploads are disabled on this Core instance');
+  }
+}
+
+async function createRuns(
+  recipe: Awaited<ReturnType<typeof requireOwnedRecipe>>,
+  quantity: number,
+  trigger: 'manual' | 'inventory' | 'scheduled'
+) {
+  const ids = Array.from({ length: quantity }, () => randomUUID());
+  const outputKeys = ids.map((id) => `${id}:0`);
+
+  await prisma.generationRun.createMany({
+    data: ids.map((id, index) => ({
+      id,
+      userId: recipe.userId,
+      recipeId: recipe.id,
+      outputKey: outputKeys[index],
+      trigger,
+      workflow: recipe.workflow as Prisma.InputJsonValue,
+      workflowHash: recipe.workflowHash,
+      workflowVersion: recipe.workflowVersion,
+      outputPolicy: recipe.outputPolicy,
+    })),
+  });
+
+  await Promise.all(ids.map(queueGenerationRunNonFatal));
+  return prisma.generationRun.findMany({
+    where: { id: { in: ids } },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
+router.get('/connections', async (req, res) => {
+  const connections = await prisma.comfyConnection.findMany({
+    where: { userId: req.user!.id },
+    include: { _count: { select: { recipes: true } } },
+    orderBy: [{ name: 'asc' }, { createdAt: 'asc' }],
+  });
+  res.json({ connections: connections.map(serializeConnection) });
+});
+
+router.post('/connections', async (req, res) => {
+  const data = connectionSchema.parse(req.body);
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeComfyBaseUrl(data.baseUrl);
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid ComfyUI URL');
+  }
+
+  const connection = await prisma.comfyConnection.create({
+    data: { name: data.name, enabled: data.enabled, baseUrl, userId: req.user!.id },
+  });
+  res.status(201).json({ connection: serializeConnection(connection) });
+});
+
+router.put('/connections/:id', async (req, res) => {
+  const userId = req.user!.id;
+  await requireOwnedConnection(req.params.id, userId);
+  const data = connectionSchema.parse(req.body);
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeComfyBaseUrl(data.baseUrl);
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid ComfyUI URL');
+  }
+
+  const connection = await prisma.comfyConnection.update({
+    where: { id: req.params.id },
+    data: { ...data, baseUrl },
+  });
+  res.json({ connection: serializeConnection(connection) });
+});
+
+router.delete('/connections/:id', async (req, res) => {
+  const userId = req.user!.id;
+  await requireOwnedConnection(req.params.id, userId);
+  const recipeCount = await prisma.generationRecipe.count({
+    where: { connectionId: req.params.id },
+  });
+  if (recipeCount > 0) {
+    throw new AppError(409, 'Delete or move this connection’s generation recipes first');
+  }
+
+  await prisma.comfyConnection.delete({ where: { id: req.params.id } });
+  res.status(204).send();
+});
+
+router.post('/connections/:id/test', async (req, res) => {
+  const connection = await requireOwnedConnection(req.params.id, req.user!.id);
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(`${connection.baseUrl}/system_stats`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error(`ComfyUI returned HTTP ${response.status}`);
+    const details = (await response.json()) as unknown;
+    res.json({ ok: true, latencyMs: Date.now() - startedAt, details });
+  } catch (error) {
+    throw new AppError(
+      502,
+      error instanceof Error
+        ? `Could not reach ComfyUI: ${error.message}`
+        : 'Could not reach ComfyUI'
+    );
+  }
+});
+
+router.get('/recipes', async (req, res) => {
+  const userId = req.user!.id;
+  const [recipes, availableStock] = await Promise.all([
+    prisma.generationRecipe.findMany({
+      where: { userId },
+      include: {
+        connection: true,
+        runs: { orderBy: { createdAt: 'desc' }, take: 5 },
+        _count: { select: { runs: { where: { status: { in: [...ACTIVE_RUN_STATUSES] } } } } },
+      },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    }),
+    prisma.deviation.count({
+      where: {
+        userId,
+        status: 'draft',
+        scheduledAt: null,
+        executionLockId: null,
+        stashItemId: null,
+        files: { some: {} },
+      },
+    }),
+  ]);
+
+  res.json({
+    availableStock,
+    recipes: recipes.map((recipe) => ({
+      ...serializeRecipe(recipe),
+      connection: serializeConnection(recipe.connection),
+      runs: recipe.runs.map(serializeRun),
+      activeRunCount: recipe._count.runs,
+    })),
+  });
+});
+
+router.post('/recipes', async (req, res) => {
+  const userId = req.user!.id;
+  const data = recipeSchema.parse(req.body);
+  await assertRecipeCanBeSaved(userId, data);
+
+  let validatedWorkflow: ReturnType<typeof validateGenerationWorkflow>;
+  try {
+    validatedWorkflow = validateGenerationWorkflow(data.workflow);
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid workflow');
+  }
+
+  const maxOrder = await prisma.generationRecipe.findFirst({
+    where: { userId },
+    select: { sortOrder: true },
+    orderBy: { sortOrder: 'desc' },
+  });
+
+  const recipe = await prisma.generationRecipe.create({
+    data: {
+      name: data.name,
+      description: data.description || null,
+      connectionId: data.connectionId,
+      enabled: data.enabled,
+      scheduleTime: data.scheduleTime || null,
+      daysOfWeek: data.daysOfWeek,
+      triggerMode: data.triggerMode,
+      outputPolicy: data.outputPolicy,
+      lowWatermark: data.lowWatermark,
+      targetStock: data.targetStock,
+      scheduledQuantity: data.scheduledQuantity,
+      maxPerRun: data.maxPerRun,
+      maxPerDay: data.maxPerDay,
+      cooldownMinutes: data.cooldownMinutes,
+      timeoutMinutes: data.timeoutMinutes,
+      workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
+      workflowHash: validatedWorkflow.workflowHash,
+      userId,
+      sortOrder: (maxOrder?.sortOrder ?? -1) + 1,
+    },
+    include: { connection: true },
+  });
+
+  res.status(201).json({ recipe: serializeRecipe(recipe) });
+});
+
+router.put('/recipes/:id', async (req, res) => {
+  const userId = req.user!.id;
+  const existing = await requireOwnedRecipe(req.params.id, userId);
+  const data = recipeSchema.parse(req.body);
+  await assertRecipeCanBeSaved(userId, data);
+
+  let validatedWorkflow: ReturnType<typeof validateGenerationWorkflow>;
+  try {
+    validatedWorkflow = validateGenerationWorkflow(data.workflow);
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid workflow');
+  }
+
+  const workflowChanged = validatedWorkflow.workflowHash !== existing.workflowHash;
+  const recipe = await prisma.generationRecipe.update({
+    where: { id: existing.id },
+    data: {
+      name: data.name,
+      description: data.description || null,
+      connectionId: data.connectionId,
+      enabled: data.enabled,
+      scheduleTime: data.scheduleTime || null,
+      daysOfWeek: data.daysOfWeek,
+      triggerMode: data.triggerMode,
+      outputPolicy: data.outputPolicy,
+      lowWatermark: data.lowWatermark,
+      targetStock: data.targetStock,
+      scheduledQuantity: data.scheduledQuantity,
+      maxPerRun: data.maxPerRun,
+      maxPerDay: data.maxPerDay,
+      cooldownMinutes: data.cooldownMinutes,
+      timeoutMinutes: data.timeoutMinutes,
+      workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
+      workflowHash: validatedWorkflow.workflowHash,
+      workflowVersion: workflowChanged ? { increment: 1 } : undefined,
+    },
+    include: { connection: true },
+  });
+
+  res.json({ recipe: serializeRecipe(recipe) });
+});
+
+router.delete('/recipes/:id', async (req, res) => {
+  const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
+  const activeRuns = await prisma.generationRun.count({
+    where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
+  });
+  if (activeRuns > 0) throw new AppError(409, 'Wait for active generation runs to finish');
+
+  await prisma.generationRecipe.delete({ where: { id: recipe.id } });
+  res.status(204).send();
+});
+
+router.post('/recipes/:id/run', async (req, res) => {
+  const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
+  if (!recipe.connection.enabled) throw new AppError(409, 'The ComfyUI connection is disabled');
+
+  const { quantity } = z
+    .object({ quantity: z.number().int().min(1).max(100).default(1) })
+    .parse(req.body);
+  if (quantity > recipe.maxPerRun) {
+    throw new AppError(
+      400,
+      `Quantity exceeds this generator’s per-run limit of ${recipe.maxPerRun}`
+    );
+  }
+
+  const runs = await createRuns(recipe, quantity, 'manual');
+  res.status(202).json({ runs: runs.map(serializeRun) });
+});
+
+router.get('/runs', async (req, res) => {
+  const userId = req.user!.id;
+  const { recipeId, limit } = z
+    .object({
+      recipeId: z.string().uuid().optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+    })
+    .parse(req.query);
+  const runs = await prisma.generationRun.findMany({
+    where: { userId, ...(recipeId ? { recipeId } : {}) },
+    include: {
+      recipe: { select: { name: true } },
+      deviation: { select: { id: true, title: true, status: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  });
+  res.json({ runs: runs.map(serializeRun) });
+});
+
+router.post('/runs/:id/retry', async (req, res) => {
+  const run = await prisma.generationRun.findFirst({
+    where: { id: req.params.id, userId: req.user!.id },
+  });
+  if (!run) throw new AppError(404, 'Generation run not found');
+  if (run.status !== 'failed' && run.status !== 'timed_out') {
+    throw new AppError(409, 'Only failed or timed-out runs can be retried');
+  }
+
+  const updated = await prisma.generationRun.update({
+    where: { id: run.id },
+    data: { status: 'queued', errorMessage: null, submittedAt: null, completedAt: null },
+  });
+  await queueGenerationRunNonFatal(run.id);
+  res.status(202).json({ run: serializeRun(updated) });
+});
+
+export { router as generationRouter };

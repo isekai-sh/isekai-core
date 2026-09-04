@@ -88,6 +88,33 @@ enum InstanceUserRole {
   member
 }
 
+enum GenerationTriggerMode {
+  manual
+  inventory
+  scheduled_inventory
+  scheduled_batch
+}
+
+enum GenerationOutputPolicy {
+  manual_review
+  direct_to_draft
+}
+
+enum GenerationRunTrigger {
+  manual
+  inventory
+  scheduled
+}
+
+enum GenerationRunStatus {
+  queued
+  submitted
+  completed
+  failed
+  timed_out
+  cancelled
+}
+
 // ============================================================================
 // MODELS
 // ============================================================================
@@ -113,18 +140,21 @@ model User {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  deviations     Deviation[]
-  noteFolders    NoteFolder[]
-  noteLabels     NoteLabel[]
-  noteTemplates  NoteTemplate[]
-  templates      Template[]
-  apiKeys        ApiKey[]
-  galleriesCache GalleryCache[]
-  browseCache    BrowseCache[]
-  adminRoles     AdminRole[]
-  pricePresets   PricePreset[]
-  saleQueues     SaleQueue[]
-  automations    Automation[]
+  deviations        Deviation[]
+  noteFolders       NoteFolder[]
+  noteLabels        NoteLabel[]
+  noteTemplates     NoteTemplate[]
+  templates         Template[]
+  apiKeys           ApiKey[]
+  galleriesCache    GalleryCache[]
+  browseCache       BrowseCache[]
+  adminRoles        AdminRole[]
+  pricePresets      PricePreset[]
+  saleQueues        SaleQueue[]
+  automations       Automation[]
+  comfyConnections  ComfyConnection[]
+  generationRecipes GenerationRecipe[]
+  generationRuns    GenerationRun[]
 
   @@map("users")
 }
@@ -144,12 +174,14 @@ model Deviation {
   purgeStartedAt DateTime?              @map("purge_started_at")
 
   // Metadata
-  title        String
-  description  String?
-  tags         String[]
-  categoryPath String?  @map("category_path")
-  galleryIds   String[] @map("gallery_ids")
-  automationId String?  @map("automation_id") // Track which automation scheduled this deviation
+  title               String
+  description         String?
+  tags                String[]
+  categoryPath        String?  @map("category_path")
+  galleryIds          String[] @map("gallery_ids")
+  automationId        String?  @map("automation_id") // Track which automation scheduled this deviation
+  generationRunId     String?  @unique @map("generation_run_id")
+  generationOutputKey String?  @unique @map("generation_output_key")
 
   // Settings
   isMature          Boolean      @default(false) @map("is_mature")
@@ -193,10 +225,11 @@ model Deviation {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user       User            @relation(fields: [userId], references: [id])
-  automation Automation?     @relation(fields: [automationId], references: [id], onDelete: SetNull)
-  files      DeviationFile[]
-  saleQueue  SaleQueue?
+  user          User            @relation(fields: [userId], references: [id])
+  automation    Automation?     @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  files         DeviationFile[]
+  saleQueue     SaleQueue?
+  generationRun GenerationRun?  @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
 
   @@unique([deviationId], name: "unique_published_deviation") // Prevent duplicate DeviantArt IDs
   // Indexes for performance
@@ -509,6 +542,101 @@ model SaleQueue {
   @@index([userId, status])
   @@index([status, createdAt])
   @@map("sale_queue")
+}
+
+model ComfyConnection {
+  id     String @id @default(uuid())
+  userId String @map("user_id")
+
+  name    String
+  baseUrl String  @map("base_url")
+  enabled Boolean @default(true)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  user    User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recipes GenerationRecipe[]
+
+  @@unique([userId, name])
+  @@index([userId, enabled])
+  @@map("comfy_connections")
+}
+
+model GenerationRecipe {
+  id           String @id @default(uuid())
+  userId       String @map("user_id")
+  connectionId String @map("connection_id")
+
+  name        String
+  description String?
+  enabled     Boolean @default(false)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  workflow        Json
+  workflowHash    String @map("workflow_hash")
+  workflowVersion Int    @default(1) @map("workflow_version")
+
+  triggerMode  GenerationTriggerMode  @default(manual) @map("trigger_mode")
+  outputPolicy GenerationOutputPolicy @default(manual_review) @map("output_policy")
+
+  lowWatermark      Int     @default(5) @map("low_watermark")
+  targetStock       Int     @default(10) @map("target_stock")
+  scheduledQuantity Int     @default(1) @map("scheduled_quantity")
+  scheduleTime      String? @map("schedule_time")
+  daysOfWeek        Json?   @map("days_of_week")
+
+  maxPerRun       Int @default(5) @map("max_per_run")
+  maxPerDay       Int @default(20) @map("max_per_day")
+  cooldownMinutes Int @default(30) @map("cooldown_minutes")
+  timeoutMinutes  Int @default(180) @map("timeout_minutes")
+
+  lastTriggeredAt    DateTime? @map("last_triggered_at")
+  isEvaluating       Boolean   @default(false) @map("is_evaluating")
+  lastEvaluationLock DateTime? @map("last_evaluation_lock")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connection ComfyConnection @relation(fields: [connectionId], references: [id], onDelete: Restrict)
+  runs       GenerationRun[]
+
+  @@unique([userId, name])
+  @@index([userId, enabled])
+  @@index([connectionId])
+  @@map("generation_recipes")
+}
+
+model GenerationRun {
+  id        String @id @default(uuid())
+  userId    String @map("user_id")
+  recipeId  String @map("recipe_id")
+  outputKey String @unique @map("output_key")
+
+  status  GenerationRunStatus  @default(queued)
+  trigger GenerationRunTrigger
+
+  workflow        Json
+  workflowHash    String                 @map("workflow_hash")
+  workflowVersion Int                    @map("workflow_version")
+  outputPolicy    GenerationOutputPolicy @map("output_policy")
+
+  comfyPromptId String?   @unique @map("comfy_prompt_id")
+  errorMessage  String?   @map("error_message")
+  submittedAt   DateTime? @map("submitted_at")
+  completedAt   DateTime? @map("completed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recipe    GenerationRecipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  deviation Deviation?
+
+  @@index([userId, status, createdAt])
+  @@index([recipeId, status, createdAt])
+  @@map("generation_runs")
 }
 
 model Automation {

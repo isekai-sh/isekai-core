@@ -25,9 +25,14 @@ vi.mock('../db/index.js', () => ({
     $transaction: vi.fn(),
     deviation: {
       create: vi.fn(),
+      findUnique: vi.fn(),
     },
     deviationFile: {
       create: vi.fn(),
+    },
+    generationRun: {
+      findFirst: vi.fn(),
+      updateMany: vi.fn(),
     },
   },
 }));
@@ -120,6 +125,8 @@ describe('comfyui routes', () => {
     (env as any).COMFYUI_ALLOW_DIRECT_TO_DRAFT = false;
     (prisma.$transaction as any).mockImplementation(async (callback: any) => callback(prisma));
     (deleteFromStorage as any).mockResolvedValue(undefined);
+    (prisma.deviation.findUnique as any).mockResolvedValue(null);
+    (prisma.generationRun.updateMany as any).mockResolvedValue({ count: 1 });
   });
 
   async function callUploadRoute(req: any, res: any) {
@@ -707,6 +714,143 @@ describe('comfyui routes', () => {
         status: 'draft',
         message: 'Upload successful. Deviation saved as draft.',
       });
+    });
+
+    it('should apply the saved run policy and complete the correlated generation run', async () => {
+      const generationRunId = '11111111-1111-4111-8111-111111111111';
+      const req = createMockRequest({
+        user: mockUser,
+        file: {
+          originalname: 'generated.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('image'),
+        },
+        body: {
+          reviewPolicy: 'manual_review',
+          generationRunId,
+          generationOutputKey: 'output-key-123',
+        },
+      });
+      const res = createMockResponse();
+      (env as any).COMFYUI_ALLOW_DIRECT_TO_DRAFT = true;
+      (prisma.generationRun.findFirst as any).mockResolvedValue({
+        id: generationRunId,
+        userId: mockUser.id,
+        outputKey: 'output-key-123',
+        outputPolicy: 'direct_to_draft',
+        status: 'submitted',
+      });
+      mockSuccessfulUpload({ ...mockDeviation, status: 'draft' });
+
+      await callUploadRoute(req, res);
+
+      expect(prisma.deviation.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          status: 'draft',
+          generationRunId,
+          generationOutputKey: 'output-key-123',
+        }),
+      });
+      expect(prisma.generationRun.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: generationRunId,
+          userId: mockUser.id,
+          status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+        },
+        data: {
+          status: 'completed',
+          completedAt: expect.any(Date),
+          errorMessage: null,
+        },
+      });
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        deviationId: 'deviation-123',
+        generationRunId,
+        status: 'draft',
+        message: 'Upload successful. Deviation saved as draft.',
+      });
+    });
+
+    it('should return the existing deviation for a repeated correlated upload', async () => {
+      const generationRunId = '11111111-1111-4111-8111-111111111111';
+      const req = createMockRequest({
+        user: mockUser,
+        file: {
+          originalname: 'generated.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('image'),
+        },
+        body: {
+          generationRunId,
+          generationOutputKey: 'output-key-123',
+        },
+      });
+      const res = createMockResponse();
+      (validateFileType as any).mockReturnValue(true);
+      (validateFileSize as any).mockReturnValue(true);
+      (prisma.generationRun.findFirst as any).mockResolvedValue({
+        id: generationRunId,
+        userId: mockUser.id,
+        outputKey: 'output-key-123',
+        outputPolicy: 'manual_review',
+        status: 'completed',
+      });
+      (prisma.deviation.findUnique as any).mockResolvedValue({
+        ...mockDeviation,
+        generationRunId,
+        generationOutputKey: 'output-key-123',
+      });
+
+      await callUploadRoute(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        deviationId: 'deviation-123',
+        generationRunId,
+        status: 'review',
+        message: 'Upload already received for this generation run.',
+      });
+      expect(generateStorageKey).not.toHaveBeenCalled();
+      expect(uploadToStorage).not.toHaveBeenCalled();
+    });
+
+    it('should reject a mismatched generation output key before storage upload', async () => {
+      const generationRunId = '11111111-1111-4111-8111-111111111111';
+      const req = createMockRequest({
+        user: mockUser,
+        file: {
+          originalname: 'generated.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('image'),
+        },
+        body: {
+          generationRunId,
+          generationOutputKey: 'wrong-key',
+        },
+      });
+      const res = createMockResponse();
+      (validateFileType as any).mockReturnValue(true);
+      (validateFileSize as any).mockReturnValue(true);
+      (prisma.generationRun.findFirst as any).mockResolvedValue({
+        id: generationRunId,
+        userId: mockUser.id,
+        outputKey: 'expected-key',
+        outputPolicy: 'manual_review',
+        status: 'submitted',
+      });
+
+      await expect(callUploadRoute(req, res)).rejects.toMatchObject({
+        statusCode: 409,
+        message: 'Generation output key does not match this run',
+      });
+      expect(generateStorageKey).not.toHaveBeenCalled();
+      expect(uploadToStorage).not.toHaveBeenCalled();
     });
 
     it('should reject direct_to_draft before storage upload when the policy is disabled', async () => {

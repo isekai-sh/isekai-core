@@ -1,0 +1,223 @@
+/*
+ * Copyright (C) 2025 Isekai
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMockRequest, createMockResponse } from '../test-helpers/express-mock.js';
+
+const { queueGenerationRunNonFatal } = vi.hoisted(() => ({
+  queueGenerationRunNonFatal: vi.fn(),
+}));
+
+vi.mock('../queues/generation.js', () => ({ queueGenerationRunNonFatal }));
+vi.mock('../lib/env.js', () => ({ env: { COMFYUI_ALLOW_DIRECT_TO_DRAFT: false } }));
+vi.mock('../db/index.js', () => ({
+  prisma: {
+    comfyConnection: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    },
+    generationRecipe: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      count: vi.fn(),
+    },
+    generationRun: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      createMany: vi.fn(),
+      update: vi.fn(),
+      count: vi.fn(),
+    },
+    deviation: { count: vi.fn() },
+  },
+}));
+
+import { prisma } from '../db/index.js';
+import { generationRouter } from './generation.js';
+
+async function callRoute(method: string, path: string, request: unknown, response: unknown) {
+  const route = (generationRouter as any).stack.find(
+    (item: any) => item.route?.path === path && item.route?.methods?.[method.toLowerCase()]
+  );
+  if (!route) throw new Error(`Route ${method} ${path} not found`);
+  await route.route.stack[0].handle(request, response);
+}
+
+const workflow = {
+  '1': { class_type: 'KSampler', inputs: { seed: 1 } },
+  '2': { class_type: 'IsekaiUpload', inputs: { image: ['1', 0], title: 'Artwork', api_key: '' } },
+};
+
+const baseRecipeInput = {
+  name: 'Draft refill',
+  description: 'Keeps drafts stocked',
+  connectionId: '11111111-1111-4111-8111-111111111111',
+  enabled: false,
+  workflow,
+  triggerMode: 'manual',
+  outputPolicy: 'manual_review',
+  lowWatermark: 5,
+  targetStock: 10,
+  scheduledQuantity: 1,
+  scheduleTime: null,
+  daysOfWeek: ['monday'],
+  maxPerRun: 5,
+  maxPerDay: 20,
+  cooldownMinutes: 30,
+  timeoutMinutes: 180,
+};
+
+describe('generation routes', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('normalizes and saves a ComfyUI connection', async () => {
+    const now = new Date();
+    (prisma.comfyConnection.create as any).mockImplementation(({ data }: any) => ({
+      id: 'connection-1',
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      body: { name: 'GPU', baseUrl: 'http://10.0.0.5:8188/', enabled: true },
+    });
+    const response = createMockResponse();
+
+    await callRoute('POST', '/connections', request, response);
+
+    expect(prisma.comfyConnection.create).toHaveBeenCalledWith({
+      data: {
+        name: 'GPU',
+        baseUrl: 'http://10.0.0.5:8188',
+        enabled: true,
+        userId: 'user-1',
+      },
+    });
+    expect(response.status).toHaveBeenCalledWith(201);
+  });
+
+  it('stores a validated workflow and its hash', async () => {
+    const now = new Date();
+    (prisma.comfyConnection.findFirst as any).mockResolvedValue({
+      id: baseRecipeInput.connectionId,
+    });
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue(null);
+    (prisma.generationRecipe.create as any).mockImplementation(({ data }: any) => ({
+      id: 'recipe-1',
+      ...data,
+      workflowVersion: 1,
+      lastTriggeredAt: null,
+      lastEvaluationLock: null,
+      createdAt: now,
+      updatedAt: now,
+      connection: {
+        id: baseRecipeInput.connectionId,
+        userId: 'user-1',
+        name: 'GPU',
+        baseUrl: 'http://10.0.0.5:8188',
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    }));
+    const request = createMockRequest({ user: { id: 'user-1' } as any, body: baseRecipeInput });
+    const response = createMockResponse();
+
+    await callRoute('POST', '/recipes', request, response);
+
+    const createData = (prisma.generationRecipe.create as any).mock.calls[0][0].data;
+    expect(createData.workflowHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(createData.workflow).toEqual(workflow);
+    expect(response.status).toHaveBeenCalledWith(201);
+  });
+
+  it('rejects workflows that contain credentials', async () => {
+    (prisma.comfyConnection.findFirst as any).mockResolvedValue({
+      id: baseRecipeInput.connectionId,
+    });
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      body: {
+        ...baseRecipeInput,
+        workflow: {
+          ...workflow,
+          '2': { ...workflow['2'], inputs: { ...workflow['2'].inputs, api_key: 'isk_secret' } },
+        },
+      },
+    });
+
+    await expect(callRoute('POST', '/recipes', request, createMockResponse())).rejects.toThrow(
+      'configure credentials on the ComfyUI server'
+    );
+    expect(prisma.generationRecipe.create).not.toHaveBeenCalled();
+  });
+
+  it('creates immutable run snapshots for manual generation', async () => {
+    const now = new Date();
+    const recipe = {
+      id: '22222222-2222-4222-8222-222222222222',
+      userId: 'user-1',
+      maxPerRun: 5,
+      workflow,
+      workflowHash: 'a'.repeat(64),
+      workflowVersion: 3,
+      outputPolicy: 'manual_review',
+      connection: { enabled: true },
+    };
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue(recipe);
+    (prisma.generationRun.createMany as any).mockResolvedValue({ count: 2 });
+    (prisma.generationRun.findMany as any).mockImplementation(({ where }: any) =>
+      where.id.in.map((id: string) => ({
+        id,
+        recipeId: recipe.id,
+        outputKey: `${id}:0`,
+        status: 'queued',
+        trigger: 'manual',
+        workflowVersion: 3,
+        comfyPromptId: null,
+        errorMessage: null,
+        submittedAt: null,
+        completedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      }))
+    );
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: recipe.id },
+      body: { quantity: 2 },
+    });
+    const response = createMockResponse();
+
+    await callRoute('POST', '/recipes/:id/run', request, response);
+
+    const rows = (prisma.generationRun.createMany as any).mock.calls[0][0].data;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      recipeId: recipe.id,
+      workflowVersion: 3,
+      trigger: 'manual',
+      outputPolicy: 'manual_review',
+    });
+    expect(queueGenerationRunNonFatal).toHaveBeenCalledTimes(2);
+    expect(response.status).toHaveBeenCalledWith(202);
+  });
+});
