@@ -84,7 +84,7 @@ export function GenerationRecipeDialog({
     if (!open) return;
     setName(recipe?.name ?? '');
     setDescription(recipe?.description ?? '');
-    setConnectionId(recipe?.connectionId ?? connections[0]?.id ?? '');
+    setConnectionId(recipe?.connectionId ?? '');
     setEnabled(recipe?.enabled ?? false);
     setWorkflowText(recipe ? JSON.stringify(recipe.workflow, null, 2) : EMPTY_WORKFLOW);
     setTriggerMode(recipe?.triggerMode ?? 'manual');
@@ -98,7 +98,13 @@ export function GenerationRecipeDialog({
     setCooldownMinutes(recipe?.cooldownMinutes ?? 30);
     setTimeoutMinutes(recipe?.timeoutMinutes ?? 180);
     setFormError(null);
-  }, [connections, open, recipe]);
+  }, [open, recipe]);
+
+  useEffect(() => {
+    if (open && !recipe && !connectionId && connections[0]) {
+      setConnectionId(connections[0].id);
+    }
+  }, [connectionId, connections, open, recipe]);
 
   function changeTrigger(value: GenerationTriggerMode) {
     setTriggerMode(value);
