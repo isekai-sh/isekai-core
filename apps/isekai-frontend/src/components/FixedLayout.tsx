@@ -25,7 +25,6 @@ import {
   History,
   Zap,
   Sparkles,
-  Compass,
   FolderOpen,
   MoreHorizontal,
   ChevronDown,
@@ -80,7 +79,6 @@ function getAllNavItems(isAdmin: boolean): NavItem[] {
     ...deviationItems,
     ...automationItems,
     ...(isAdmin ? [generationItem] : []),
-    { path: '/inspiration', label: 'Inspiration', icon: Compass },
   ];
 }
 
@@ -169,10 +167,6 @@ export function FixedLayout() {
                 {isAdmin && <NavLink item={generationItem} location={location} />}
                 <NavLink
                   item={{ path: '/api-keys', label: 'API Keys', icon: Key }}
-                  location={location}
-                />
-                <NavLink
-                  item={{ path: '/inspiration', label: 'Inspiration', icon: Compass }}
                   location={location}
                 />
               </div>

@@ -36,7 +36,6 @@ import { Scheduled } from '@/pages/Scheduled';
 import { Published } from '@/pages/Published';
 import { Templates } from '@/pages/Templates';
 import { Settings } from '@/pages/Settings';
-import { Inspiration } from '@/pages/Inspiration';
 import { Galleries } from '@/pages/Galleries';
 import { GalleryDetail } from '@/pages/GalleryDetail';
 import { ApiKeys } from '@/pages/ApiKeys';
@@ -104,7 +103,6 @@ function App() {
           }
         >
           <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/inspiration" element={<Inspiration />} />
           <Route path="/automation" element={<AutomationList />} />
           <Route path="/automation/:id" element={<AutomationDetail />} />
           <Route
@@ -134,7 +132,6 @@ function App() {
           <Route path="/galleries" element={<Galleries />} />
           <Route path="/galleries/:id" element={<GalleryDetail />} />
           {/* Redirect old routes */}
-          <Route path="/browse" element={<Navigate to="/inspiration" replace />} />
           <Route path="/schedule" element={<Navigate to="/draft" replace />} />
           <Route path="/queue" element={<Navigate to="/scheduled" replace />} />
           <Route path="/history" element={<Navigate to="/published" replace />} />

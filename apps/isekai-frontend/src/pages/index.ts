@@ -18,7 +18,6 @@
 export { Login } from './Login';
 export { Callback } from './Callback';
 export { Dashboard } from './Dashboard';
-export { Inspiration } from './Inspiration';
 export { Schedule } from './Schedule';
 export { EditDeviation } from './EditDeviation';
 export { Settings } from './Settings';
