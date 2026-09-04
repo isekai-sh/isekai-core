@@ -126,7 +126,10 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
     const baseUrl = run.recipe.connection.baseUrl;
     const result = await prisma.$transaction(
       async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(${poolLockKey(baseUrl)})`;
+        // PostgreSQL's advisory-lock function returns `void`, which Prisma cannot
+        // deserialize. Casting it preserves the blocking lock call and returns a
+        // harmless scalar value to the client.
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(${poolLockKey(baseUrl)})::text AS lock_acquired`;
 
         const current = await tx.generationRun.findUnique({
           where: { id: run.id },

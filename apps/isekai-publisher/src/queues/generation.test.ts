@@ -137,7 +137,7 @@ describe('ComfyUI server pool', () => {
     const submitted = Object.hasOwn(options, 'submitted') ? options.submitted : null;
     const oldest = Object.hasOwn(options, 'oldest') ? options.oldest : { id: run.id };
     const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([{ pg_advisory_xact_lock: null }]),
+      $queryRaw: vi.fn().mockResolvedValue([{ lock_acquired: '' }]),
       generationRun: {
         findUnique: vi.fn().mockResolvedValue({ status: 'queued' }),
         findFirst: vi.fn().mockResolvedValueOnce(submitted).mockResolvedValueOnce(oldest),
