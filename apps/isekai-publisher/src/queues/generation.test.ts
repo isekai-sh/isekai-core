@@ -12,11 +12,12 @@
  * GNU Affero General Public License for more details.
  */
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 process.env.REDIS_URL = 'redis://localhost:6379';
 
 vi.mock('bullmq', () => ({
+  DelayedError: class MockDelayedError extends Error {},
   Queue: class MockQueue {
     getJob = vi.fn().mockResolvedValue(null);
     add = vi.fn();
@@ -27,12 +28,29 @@ vi.mock('bullmq', () => ({
 }));
 
 vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
-vi.mock('../db/index.js', () => ({ prisma: {} }));
+vi.mock('../db/index.js', () => ({
+  prisma: {
+    generationRun: {
+      findUnique: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    $transaction: vi.fn(),
+  },
+}));
 
+import { prisma } from '../db/index.js';
+
+let dispatchRun: typeof import('./generation.js').dispatchRun;
 let injectGenerationContext: typeof import('./generation.js').injectGenerationContext;
+let isComfyQueueBusy: typeof import('./generation.js').isComfyQueueBusy;
 
 beforeAll(async () => {
-  ({ injectGenerationContext } = await import('./generation.js'));
+  ({ dispatchRun, injectGenerationContext, isComfyQueueBusy } = await import('./generation.js'));
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('injectGenerationContext', () => {
@@ -93,5 +111,135 @@ describe('injectGenerationContext', () => {
       generation_run_id: '',
       generation_output_key: '',
     });
+  });
+});
+
+describe('ComfyUI server pool', () => {
+  const run = {
+    id: 'run-1',
+    userId: 'user-1',
+    status: 'queued',
+    outputKey: 'run-1:0',
+    outputPolicy: 'direct_to_draft' as const,
+    workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } },
+    recipe: {
+      connection: {
+        enabled: true,
+        baseUrl: 'http://gpu.local:8188',
+      },
+    },
+  };
+
+  function mockTransaction(options: {
+    submitted?: { id: string } | null;
+    oldest?: { id: string } | null;
+  }) {
+    const submitted = Object.hasOwn(options, 'submitted') ? options.submitted : null;
+    const oldest = Object.hasOwn(options, 'oldest') ? options.oldest : { id: run.id };
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ pg_advisory_xact_lock: null }]),
+      generationRun: {
+        findUnique: vi.fn().mockResolvedValue({ status: 'queued' }),
+        findFirst: vi.fn().mockResolvedValueOnce(submitted).mockResolvedValueOnce(oldest),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    vi.mocked(prisma.$transaction).mockImplementation(async (callback: any) => callback(tx) as any);
+    return tx;
+  }
+
+  function mockJob() {
+    return {
+      data: { runId: run.id },
+      token: 'worker-token',
+      moveToDelayed: vi.fn().mockResolvedValue(undefined),
+    } as any;
+  }
+
+  it('keeps a run queued while another account owns the same ComfyUI URL', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue(run as any);
+    const tx = mockTransaction({ submitted: { id: 'other-account-run' } });
+    const job = mockJob();
+
+    await expect(dispatchRun(job)).rejects.toThrow('Waiting for ComfyUI pool');
+
+    expect(tx.generationRun.findFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          status: 'submitted',
+          recipe: { connection: { baseUrl: 'http://gpu.local:8188' } },
+        },
+      })
+    );
+    expect(job.moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'worker-token');
+    expect(prisma.generationRun.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('dispatches only the oldest queued run when the server is idle', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue(run as any);
+    const tx = mockTransaction({ submitted: null, oldest: { id: run.id } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ queue_running: [], queue_pending: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ prompt_id: run.id }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(dispatchRun(mockJob())).resolves.toEqual({
+      kind: 'dispatched',
+      promptId: run.id,
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://gpu.local:8188/prompt',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(tx.generationRun.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'submitted' }) })
+    );
+  });
+
+  it('does not bypass an older queued run from another account', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue(run as any);
+    mockTransaction({ submitted: null, oldest: { id: 'older-run' } });
+    const job = mockJob();
+
+    await expect(dispatchRun(job)).rejects.toThrow('Waiting for ComfyUI pool');
+    expect(job.moveToDelayed).toHaveBeenCalled();
+  });
+
+  it('stays queued when ComfyUI already has work from outside Core', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue(run as any);
+    mockTransaction({ submitted: null, oldest: { id: run.id } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ queue_running: [['external']], queue_pending: [] }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const job = mockJob();
+
+    await expect(dispatchRun(job)).rejects.toThrow('ComfyUI is busy');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalledWith('http://gpu.local:8188/prompt', expect.anything());
+    expect(prisma.generationRun.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('recognizes both running and pending ComfyUI work as busy', () => {
+    expect(isComfyQueueBusy({ queue_running: [['run']], queue_pending: [] })).toBe(true);
+    expect(isComfyQueueBusy({ queue_running: [], queue_pending: [['pending']] })).toBe(true);
+    expect(isComfyQueueBusy({ queue_running: [], queue_pending: [] })).toBe(false);
+    expect(isComfyQueueBusy({ unexpected: true })).toBe(true);
+    expect(isComfyQueueBusy(null)).toBe(true);
   });
 });

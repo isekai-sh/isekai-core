@@ -16,6 +16,7 @@
  */
 
 import { formatDistanceToNow } from 'date-fns';
+import { useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -43,6 +44,7 @@ import type {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ComfyServerLog } from '@/components/ComfyServerLog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { dashboard } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -166,6 +168,22 @@ function ActiveRunRow({ run }: { run: DashboardGenerationRunSummary }) {
 }
 
 function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse['generation'] }) {
+  const activeConnectionIds = new Set(generation.activeRuns.map((run) => run.connection.id));
+  const busyConnections = generation.connections.filter(
+    (connection) => activeConnectionIds.has(connection.id) || connection.runningRunCount > 0
+  );
+  const logConnections =
+    busyConnections.length > 0
+      ? busyConnections
+      : generation.generatorCount > 0
+        ? generation.connections.filter((connection) => connection.enabled)
+        : [];
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+  const selectedConnection =
+    logConnections.find((connection) => connection.id === selectedConnectionId) ??
+    logConnections[0];
+  const hasPoolActivity = generation.pooledRunningCount > 0;
+
   return (
     <Card className="flex h-full min-h-[22rem] flex-col">
       <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
@@ -184,17 +202,51 @@ function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse[
         </Badge>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col px-4 pb-4">
-        {generation.activeRuns.length > 0 ? (
+        {generation.activeRuns.length > 0 || hasPoolActivity || selectedConnection ? (
           <>
             <div className="space-y-2">
-              {generation.activeRuns.map((run) => (
+              {generation.activeRuns.slice(0, 3).map((run) => (
                 <ActiveRunRow key={run.id} run={run} />
               ))}
+              {generation.activeRuns.length === 0 && hasPoolActivity && (
+                <div className="rounded-lg border border-border/60 p-3 text-sm text-muted-foreground">
+                  A shared Core account is currently using this ComfyUI pool.
+                </div>
+              )}
+              {generation.activeRuns.length === 0 && !hasPoolActivity && selectedConnection && (
+                <div className="rounded-lg border border-border/60 p-3 text-sm text-muted-foreground">
+                  No Core runs are active. The server log remains live.
+                </div>
+              )}
             </div>
-            <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-              {generation.activeRunCount > generation.activeRuns.length ? (
+            {logConnections.length > 1 && (
+              <div className="flex flex-wrap gap-2 pt-3">
+                {logConnections.map((connection) => (
+                  <Button
+                    key={connection.id}
+                    type="button"
+                    variant={selectedConnection?.id === connection.id ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={() => setSelectedConnectionId(connection.id)}
+                  >
+                    {connection.name}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {selectedConnection && (
+              <div className="pt-3">
+                <ComfyServerLog
+                  connectionId={selectedConnection.id}
+                  connectionName={selectedConnection.name}
+                  heightClassName="h-52"
+                />
+              </div>
+            )}
+            <div className="mt-auto flex items-center justify-between gap-3 pt-3">
+              {generation.activeRunCount > 3 ? (
                 <p className="text-xs text-muted-foreground">
-                  +{generation.activeRunCount - generation.activeRuns.length} more active
+                  +{generation.activeRunCount - 3} more queued or running
                 </p>
               ) : (
                 <span />
@@ -234,7 +286,10 @@ function ConnectionRow({ connection }: { connection: DashboardComfyConnectionSum
         <span>
           {connection.enabledGeneratorCount}/{connection.generatorCount} generators enabled
         </span>
-        <span>{connection.activeRunCount} active runs</span>
+        <span>{connection.activeRunCount} yours queued/running</span>
+        {connection.runningRunCount > 0 && (
+          <span>{connection.runningRunCount} running in pool</span>
+        )}
       </div>
     </div>
   );

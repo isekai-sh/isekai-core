@@ -115,6 +115,58 @@ describe('generation routes', () => {
     expect(response.status).toHaveBeenCalledWith(201);
   });
 
+  it('returns a sanitized live report for an owned ComfyUI connection', async () => {
+    (prisma.comfyConnection.findFirst as any).mockResolvedValue({
+      id: 'connection-1',
+      userId: 'user-1',
+      name: 'GPU',
+      baseUrl: 'http://10.0.0.5:8188',
+      enabled: true,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ queue_running: [['item']], queue_pending: [['one'], ['two']] }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { t: '2026-09-04T16:00:00', m: 'Executing workflow\n' },
+              { t: '2026-09-04T16:00:01', m: 'api_key=isk_do-not-expose-1234567890\n' },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: 'connection-1' },
+    });
+    const response = createMockResponse();
+    (response as any).set = vi.fn();
+
+    await callRoute('GET', '/connections/:id/report', request, response);
+
+    expect(prisma.comfyConnection.findFirst).toHaveBeenCalledWith({
+      where: { id: 'connection-1', userId: 'user-1' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const body = (response.json as any).mock.calls[0][0];
+    expect(body.report).toMatchObject({
+      connectionId: 'connection-1',
+      connectionName: 'GPU',
+      queue: { available: true, running: 1, pending: 2 },
+      logs: { available: true },
+    });
+    expect(JSON.stringify(body)).not.toContain('do-not-expose');
+    expect(response.set).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+  });
+
   it('stores a validated workflow and its hash', async () => {
     const now = new Date();
     (prisma.comfyConnection.findFirst as any).mockResolvedValue({

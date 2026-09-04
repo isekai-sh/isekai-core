@@ -7,12 +7,13 @@
  * (at your option) any later version.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { generation, type GenerationRun, type GenerationRunReport } from '@/lib/api';
+import { useMemo } from 'react';
+import type { GenerationRun } from '@/lib/api';
+import { ComfyServerLog } from '@/components/ComfyServerLog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Activity, Loader2, Server, Terminal } from 'lucide-react';
+import { Activity, Server, Terminal } from 'lucide-react';
 
 interface ActiveRunGroup {
   id: string;
@@ -36,10 +37,6 @@ function groupByConnection(runs: GenerationRun[]): ActiveRunGroup[] {
   return [...groups.values()];
 }
 
-function messageFrom(error: unknown): string {
-  return error instanceof Error ? error.message : 'Could not read ComfyUI logs';
-}
-
 function ServerRunCard({
   group,
   onViewDetails,
@@ -47,51 +44,6 @@ function ServerRunCard({
   group: ActiveRunGroup;
   onViewDetails: (run: GenerationRun) => void;
 }) {
-  const representativeRun = group.runs[0];
-  const [report, setReport] = useState<GenerationRunReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const terminalRef = useRef<HTMLPreElement>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const response = await generation.getRunReport(representativeRun.id);
-      setReport(response.report);
-      setError(null);
-    } catch (loadError) {
-      setError(messageFrom(loadError));
-    }
-  }, [representativeRun.id]);
-
-  useEffect(() => {
-    let stopped = false;
-    let timer: number | undefined;
-    const poll = async () => {
-      await load();
-      if (!stopped) timer = window.setTimeout(() => void poll(), 1_000);
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      if (timer) window.clearTimeout(timer);
-    };
-  }, [load]);
-
-  const terminalText = useMemo(
-    () =>
-      report?.logs.entries
-        .slice(-100)
-        .map((entry) => {
-          const time = entry.timestamp?.slice(11, 19) ?? '--:--:--';
-          return `[${time}] ${entry.message.replace(/\n+$/g, '')}`;
-        })
-        .join('\n') ?? '',
-    [report?.logs.entries]
-  );
-
-  useEffect(() => {
-    if (terminalRef.current) terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
-  }, [terminalText]);
-
   const visibleRuns = group.runs.slice(0, 5);
 
   return (
@@ -144,37 +96,11 @@ function ServerRunCard({
           )}
         </div>
 
-        <section className="overflow-hidden rounded-lg border bg-black/60">
-          <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-white/80">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-              </span>
-              Live ComfyUI server log
-            </div>
-            <span className="text-xs text-white/40">refreshes every second</span>
-          </div>
-          {error ? (
-            <div className="p-4 text-sm text-red-300">{error}</div>
-          ) : !report ? (
-            <div className="flex h-48 items-center justify-center text-sm text-white/60">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Connecting to log stream…
-            </div>
-          ) : report.logs.available ? (
-            <pre
-              ref={terminalRef}
-              className="h-80 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-5 text-emerald-100/80"
-            >
-              {terminalText || 'Waiting for ComfyUI log output…'}
-            </pre>
-          ) : (
-            <div className="p-4 text-sm text-white/60">
-              ComfyUI log stream unavailable
-              {report.logs.errorMessage ? `: ${report.logs.errorMessage}` : '.'}
-            </div>
-          )}
-        </section>
+        <ComfyServerLog
+          connectionId={group.id}
+          connectionName={group.name}
+          heightClassName="h-80"
+        />
       </CardContent>
     </Card>
   );

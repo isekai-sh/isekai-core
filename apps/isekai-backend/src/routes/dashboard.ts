@@ -129,6 +129,25 @@ router.get('/overview', async (req, res) => {
     }),
   ]);
 
+  const ownedBaseUrls = [...new Set(connections.map((connection) => connection.baseUrl))];
+  const pooledSubmittedRuns =
+    ownedBaseUrls.length === 0
+      ? []
+      : await prisma.generationRun.findMany({
+          where: {
+            status: 'submitted',
+            recipe: { connection: { baseUrl: { in: ownedBaseUrls } } },
+          },
+          select: {
+            recipe: { select: { connection: { select: { baseUrl: true } } } },
+          },
+        });
+  const runningByBaseUrl = new Map<string, number>();
+  for (const run of pooledSubmittedRuns) {
+    const baseUrl = run.recipe.connection.baseUrl;
+    runningByBaseUrl.set(baseUrl, (runningByBaseUrl.get(baseUrl) ?? 0) + 1);
+  }
+
   const countDeviationStatus = (status: 'review' | 'scheduled') =>
     deviationStatusCounts.find((entry) => entry.status === status)?._count._all ?? 0;
   const countSaleStatus = (status: 'pending' | 'processing') =>
@@ -144,6 +163,7 @@ router.get('/overview', async (req, res) => {
     generatorCount: connection.recipes.length,
     enabledGeneratorCount: connection.recipes.filter((recipe) => recipe.enabled).length,
     activeRunCount: connection.recipes.reduce((total, recipe) => total + recipe._count.runs, 0),
+    runningRunCount: runningByBaseUrl.get(connection.baseUrl) ?? 0,
   }));
 
   const response: DashboardOverviewResponse = {
@@ -187,6 +207,7 @@ router.get('/overview', async (req, res) => {
         (total, connection) => total + connection.activeRunCount,
         0
       ),
+      pooledRunningCount: [...runningByBaseUrl.values()].reduce((total, count) => total + count, 0),
     },
     oldestPendingSaleAt: oldestPendingSale?.createdAt.toISOString() ?? null,
     generatedAt: now.toISOString(),

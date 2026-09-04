@@ -172,6 +172,42 @@ async function readComfyLogs(baseUrl: string) {
   }
 }
 
+function queueLength(value: unknown, key: 'queue_running' | 'queue_pending'): number {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 0;
+  const entries = (value as Record<string, unknown>)[key];
+  return Array.isArray(entries) ? entries.length : 0;
+}
+
+async function readComfyQueue(baseUrl: string) {
+  try {
+    const response = await fetch(`${baseUrl}/queue`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      return {
+        available: false,
+        errorMessage: `ComfyUI returned HTTP ${response.status}`,
+        running: 0,
+        pending: 0,
+      };
+    }
+    const queue = await response.json();
+    return {
+      available: true,
+      errorMessage: null,
+      running: queueLength(queue, 'queue_running'),
+      pending: queueLength(queue, 'queue_pending'),
+    };
+  } catch (error) {
+    return {
+      available: false,
+      errorMessage: error instanceof Error ? error.message : 'Could not read ComfyUI queue',
+      running: 0,
+      pending: 0,
+    };
+  }
+}
+
 async function assertRecipeCanBeSaved(userId: string, data: z.infer<typeof recipeSchema>) {
   await requireOwnedConnection(data.connectionId, userId);
   if (data.outputPolicy === 'direct_to_draft' && !env.COMFYUI_ALLOW_DIRECT_TO_DRAFT) {
@@ -282,6 +318,25 @@ router.post('/connections/:id/test', async (req, res) => {
         : 'Could not reach ComfyUI'
     );
   }
+});
+
+router.get('/connections/:id/report', async (req, res) => {
+  const connection = await requireOwnedConnection(req.params.id, req.user!.id);
+  const [queue, logs] = await Promise.all([
+    readComfyQueue(connection.baseUrl),
+    readComfyLogs(connection.baseUrl),
+  ]);
+
+  res.set('Cache-Control', 'private, no-store');
+  res.json({
+    report: {
+      connectionId: connection.id,
+      connectionName: connection.name,
+      fetchedAt: new Date().toISOString(),
+      queue,
+      logs,
+    },
+  });
 });
 
 router.get('/recipes', async (req, res) => {

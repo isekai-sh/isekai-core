@@ -493,6 +493,7 @@ export interface DashboardComfyConnectionSummary {
   generatorCount: number;
   enabledGeneratorCount: number;
   activeRunCount: number;
+  runningRunCount: number;
 }
 
 export interface DashboardGenerationRunSummary {
@@ -518,6 +519,7 @@ export interface DashboardOverviewResponse {
     generatorCount: number;
     enabledGeneratorCount: number;
     activeRunCount: number;
+    pooledRunningCount: number;
   };
   oldestPendingSaleAt: string | null;
   generatedAt: string;

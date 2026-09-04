@@ -22,6 +22,12 @@ const api = vi.hoisted(() => ({ overview: vi.fn() }));
 
 vi.mock('@/lib/api', () => ({ dashboard: { overview: api.overview } }));
 
+vi.mock('@/components/ComfyServerLog', () => ({
+  ComfyServerLog: ({ connectionName }: { connectionName: string }) => (
+    <div>{connectionName} live log</div>
+  ),
+}));
+
 vi.mock('date-fns', () => ({
   formatDistanceToNow: () => '2 hours ago',
 }));
@@ -48,6 +54,7 @@ function makeOverview(): DashboardOverviewResponse {
       generatorCount: 2,
       enabledGeneratorCount: 1,
       activeRunCount: 1,
+      pooledRunningCount: 1,
       connections: [
         {
           id: 'connection-1',
@@ -57,6 +64,7 @@ function makeOverview(): DashboardOverviewResponse {
           generatorCount: 2,
           enabledGeneratorCount: 1,
           activeRunCount: 1,
+          runningRunCount: 1,
         },
       ],
       activeRuns: [
@@ -110,6 +118,7 @@ describe('Dashboard', () => {
       generatorCount: 0,
       enabledGeneratorCount: 0,
       activeRunCount: 0,
+      pooledRunningCount: 0,
     };
     api.overview.mockResolvedValue(overview);
 
@@ -124,11 +133,13 @@ describe('Dashboard', () => {
     const overview = makeOverview();
     overview.generation.activeRuns = [];
     overview.generation.activeRunCount = 0;
+    overview.generation.pooledRunningCount = 0;
     overview.generation.generatorCount = 0;
     overview.generation.enabledGeneratorCount = 0;
     overview.generation.connections[0].generatorCount = 0;
     overview.generation.connections[0].enabledGeneratorCount = 0;
     overview.generation.connections[0].activeRunCount = 0;
+    overview.generation.connections[0].runningRunCount = 0;
     api.overview.mockResolvedValue(overview);
 
     render(<Dashboard />);

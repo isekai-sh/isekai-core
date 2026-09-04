@@ -151,19 +151,25 @@ describe('GET /api/dashboard/overview', () => {
         recipes: [{ enabled: true, _count: { runs: 2 } }],
       },
     ] as never);
-    mockGenerationRunFindMany.mockResolvedValue([
-      {
-        id: 'run-1',
-        status: 'submitted',
-        createdAt: new Date('2026-09-04T07:55:00.000Z'),
-        submittedAt: new Date('2026-09-04T07:56:00.000Z'),
-        recipe: {
-          id: 'recipe-1',
-          name: 'Draft Fill',
-          connection: { id: 'connection-1', name: 'Workstation' },
+    mockGenerationRunFindMany
+      .mockResolvedValueOnce([
+        {
+          id: 'run-1',
+          status: 'submitted',
+          createdAt: new Date('2026-09-04T07:55:00.000Z'),
+          submittedAt: new Date('2026-09-04T07:56:00.000Z'),
+          recipe: {
+            id: 'recipe-1',
+            name: 'Draft Fill',
+            connection: { id: 'connection-1', name: 'Workstation' },
+          },
         },
-      },
-    ] as never);
+      ] as never)
+      .mockResolvedValueOnce([
+        {
+          recipe: { connection: { baseUrl: 'http://10.10.10.24:8188' } },
+        },
+      ] as never);
 
     const body = await callOverview();
 
@@ -177,6 +183,7 @@ describe('GET /api/dashboard/overview', () => {
           generatorCount: 2,
           enabledGeneratorCount: 1,
           activeRunCount: 1,
+          runningRunCount: 1,
         },
         {
           id: 'connection-2',
@@ -186,6 +193,7 @@ describe('GET /api/dashboard/overview', () => {
           generatorCount: 1,
           enabledGeneratorCount: 1,
           activeRunCount: 2,
+          runningRunCount: 0,
         },
       ],
       activeRuns: [
@@ -203,6 +211,7 @@ describe('GET /api/dashboard/overview', () => {
       generatorCount: 3,
       enabledGeneratorCount: 2,
       activeRunCount: 3,
+      pooledRunningCount: 1,
     });
     expect(mockConnectionFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -218,12 +227,28 @@ describe('GET /api/dashboard/overview', () => {
         }),
       })
     );
-    expect(mockGenerationRunFindMany).toHaveBeenCalledWith(
+    expect(mockGenerationRunFindMany).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         where: { userId: USER_ID, status: { in: ['queued', 'submitted'] } },
         take: 6,
       })
     );
+    expect(mockGenerationRunFindMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        status: 'submitted',
+        recipe: {
+          connection: {
+            baseUrl: {
+              in: ['http://10.10.10.24:8188', 'http://10.10.10.25:8188'],
+            },
+          },
+        },
+      },
+      select: {
+        recipe: { select: { connection: { select: { baseUrl: true } } } },
+      },
+    });
   });
 
   it('scopes every dashboard query to the authenticated user', async () => {

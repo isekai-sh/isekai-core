@@ -883,6 +883,23 @@ export interface GenerationRunReport {
   events: GenerationRunEvent[];
 }
 
+export interface ComfyConnectionReport {
+  connectionId: string;
+  connectionName: string;
+  fetchedAt: string;
+  queue: {
+    available: boolean;
+    errorMessage: string | null;
+    running: number;
+    pending: number;
+  };
+  logs: {
+    available: boolean;
+    errorMessage: string | null;
+    entries: Array<{ timestamp: string | null; message: string }>;
+  };
+}
+
 export interface GenerationRecipe {
   id: string;
   name: string;
@@ -947,6 +964,8 @@ export const generation = {
       `/generation/connections/${id}/test`,
       { method: 'POST' }
     ),
+  getConnectionReport: (id: string) =>
+    request<{ report: ComfyConnectionReport }>(`/generation/connections/${id}/report`),
   listRecipes: () =>
     request<{ recipes: GenerationRecipe[]; availableStock: number }>('/generation/recipes'),
   createRecipe: (data: GenerationRecipeInput) =>

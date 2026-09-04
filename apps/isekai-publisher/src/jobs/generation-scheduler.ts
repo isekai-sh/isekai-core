@@ -16,7 +16,10 @@ import { randomUUID } from 'node:crypto';
 import * as dateFnsTz from 'date-fns-tz';
 import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
+import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 import { queueGenerationRun } from '../queues/generation.js';
+
+export { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
 const DAY_NAMES = [
@@ -33,42 +36,6 @@ type ScheduledRecipe = GenerationRecipe & {
   connection: { enabled: boolean };
   user: { timezone: string };
 };
-
-type ComfyHistoryOutcome = { status: 'completed' } | { status: 'failed'; errorMessage: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-export function readComfyHistoryOutcome(
-  value: unknown,
-  promptId: string
-): ComfyHistoryOutcome | null {
-  if (!isRecord(value) || !isRecord(value[promptId])) return null;
-  const entry = value[promptId];
-  if (!isRecord(entry.status)) return null;
-
-  if (entry.status.status_str === 'success' && entry.status.completed === true) {
-    return { status: 'completed' };
-  }
-
-  if (entry.status.status_str !== 'error') return null;
-
-  const messages = Array.isArray(entry.status.messages) ? entry.status.messages : [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      Array.isArray(message) &&
-      message[0] === 'execution_error' &&
-      isRecord(message[1]) &&
-      typeof message[1].exception_message === 'string'
-    ) {
-      return { status: 'failed', errorMessage: message[1].exception_message.slice(0, 1000) };
-    }
-  }
-
-  return { status: 'failed', errorMessage: 'ComfyUI workflow execution failed' };
-}
 
 export function calculateInventoryRequest(
   availableDrafts: number,
@@ -285,9 +252,6 @@ async function reconcileSubmittedRuns(now: Date): Promise<void> {
 }
 
 export async function runGenerationScheduler(now = new Date()): Promise<void> {
-  await recoverQueuedRuns();
-  await reconcileSubmittedRuns(now);
-
   const recipes = await prisma.generationRecipe.findMany({
     where: {
       enabled: true,
@@ -310,19 +274,37 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
   }
 }
 
+export async function runGenerationMonitor(now = new Date()): Promise<void> {
+  await recoverQueuedRuns();
+  await reconcileSubmittedRuns(now);
+}
+
 export function startGenerationScheduler(): void {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
+  let schedulerRunning = false;
+  let monitorRunning = false;
+  const schedulerTick = async () => {
+    if (schedulerRunning) return;
+    schedulerRunning = true;
     try {
       await runGenerationScheduler();
     } finally {
-      running = false;
+      schedulerRunning = false;
+    }
+  };
+  const monitorTick = async () => {
+    if (monitorRunning) return;
+    monitorRunning = true;
+    try {
+      await runGenerationMonitor();
+    } finally {
+      monitorRunning = false;
     }
   };
 
-  setTimeout(() => void tick(), 1_000);
-  setInterval(() => void tick(), 60_000);
-  console.log('[Generation] Scheduler started (runs every minute)');
+  setTimeout(() => void schedulerTick(), 1_000);
+  setTimeout(() => void monitorTick(), 1_000);
+  setInterval(() => void schedulerTick(), 60_000);
+  setInterval(() => void monitorTick(), 5_000);
+  console.log('[Generation] Scheduler started (evaluates rules every minute)');
+  console.log('[Generation] Monitor started (reconciles server queues every 5 seconds)');
 }
