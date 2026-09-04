@@ -26,6 +26,7 @@ import {
   type ComfyConnectionInput,
 } from '@/components/ComfyConnectionDialog';
 import { GenerationRecipeDialog } from '@/components/GenerationRecipeDialog';
+import { GenerationRunLogDialog } from '@/components/GenerationRunLogDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -44,6 +45,7 @@ import {
   RefreshCw,
   Server,
   Sparkles,
+  Terminal,
   Trash2,
   Wifi,
 } from 'lucide-react';
@@ -111,6 +113,7 @@ export function Generation() {
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
   const [editingRecipe, setEditingRecipe] = useState<GenerationRecipe | null>(null);
   const [editingConnection, setEditingConnection] = useState<ComfyConnection | null>(null);
+  const [logRun, setLogRun] = useState<GenerationRun | null>(null);
 
   const load = useCallback(
     async (showSpinner = false) => {
@@ -509,7 +512,7 @@ export function Generation() {
         </TabsContent>
 
         <TabsContent value="runs">
-          <RunHistory runs={runs} busyId={busyId} onRetry={retryRun} />
+          <RunHistory runs={runs} busyId={busyId} onRetry={retryRun} onViewLog={setLogRun} />
         </TabsContent>
       </Tabs>
 
@@ -527,6 +530,13 @@ export function Generation() {
         saving={saving}
         onOpenChange={setConnectionDialogOpen}
         onSave={saveConnection}
+      />
+      <GenerationRunLogDialog
+        run={logRun}
+        open={logRun !== null}
+        onOpenChange={(open) => {
+          if (!open) setLogRun(null);
+        }}
       />
     </div>
   );
@@ -587,10 +597,12 @@ function RunHistory({
   runs,
   busyId,
   onRetry,
+  onViewLog,
 }: {
   runs: GenerationRun[];
   busyId: string | null;
   onRetry: (run: GenerationRun) => Promise<void>;
+  onViewLog: (run: GenerationRun) => void;
 }) {
   if (runs.length === 0)
     return (
@@ -624,21 +636,26 @@ function RunHistory({
                 {run.errorMessage || run.deviation?.title || run.comfyPromptId || run.id}
               </p>
             </div>
-            {(run.status === 'failed' || run.status === 'timed_out') && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busyId === run.id}
-                onClick={() => void onRetry(run)}
-              >
-                {busyId === run.id ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <CircleAlert className="mr-2 h-4 w-4" />
-                )}{' '}
-                Retry
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => onViewLog(run)}>
+                <Terminal className="mr-2 h-4 w-4" /> Logs
               </Button>
-            )}
+              {(run.status === 'failed' || run.status === 'timed_out') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyId === run.id}
+                  onClick={() => void onRetry(run)}
+                >
+                  {busyId === run.id ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <CircleAlert className="mr-2 h-4 w-4" />
+                  )}{' '}
+                  Retry
+                </Button>
+              )}
+            </div>
           </div>
         ))}
       </CardContent>

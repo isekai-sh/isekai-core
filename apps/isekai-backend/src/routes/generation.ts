@@ -17,6 +17,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
+import { buildComfyRunReport } from '../lib/comfy-run-report.js';
 import { env } from '../lib/env.js';
 import { AppError } from '../middleware/error.js';
 import { normalizeComfyBaseUrl, validateGenerationWorkflow } from '../lib/generation-workflow.js';
@@ -442,6 +443,104 @@ router.get('/runs', async (req, res) => {
     take: limit,
   });
   res.json({ runs: runs.map(serializeRun) });
+});
+
+router.get('/runs/:id/report', async (req, res) => {
+  const run = await prisma.generationRun.findFirst({
+    where: { id: req.params.id, userId: req.user!.id },
+    select: {
+      id: true,
+      status: true,
+      workflow: true,
+      comfyPromptId: true,
+      errorMessage: true,
+      createdAt: true,
+      completedAt: true,
+      recipe: {
+        select: {
+          connection: { select: { name: true, baseUrl: true } },
+        },
+      },
+    },
+  });
+  if (!run) throw new AppError(404, 'Generation run not found');
+
+  const fetchedAt = new Date().toISOString();
+  if (!run.comfyPromptId) {
+    res.json({
+      report: {
+        runId: run.id,
+        promptId: null,
+        connectionName: run.recipe.connection.name,
+        coreStatus: run.status,
+        state: 'not_submitted',
+        queuePosition: null,
+        fetchedAt,
+        events: [
+          {
+            type: 'queued',
+            timestamp: run.createdAt.toISOString(),
+            message:
+              run.status === 'queued'
+                ? 'Waiting for Core to submit the workflow to ComfyUI'
+                : 'This run was not submitted to ComfyUI',
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  try {
+    const promptId = encodeURIComponent(run.comfyPromptId);
+    const [historyResponse, queueResponse] = await Promise.all([
+      fetch(`${run.recipe.connection.baseUrl}/history/${promptId}`, {
+        signal: AbortSignal.timeout(5000),
+      }),
+      fetch(`${run.recipe.connection.baseUrl}/queue`, {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ]);
+    if (!historyResponse.ok || !queueResponse.ok) {
+      throw new Error(
+        `ComfyUI returned HTTP ${!historyResponse.ok ? historyResponse.status : queueResponse.status}`
+      );
+    }
+
+    const comfyReport = buildComfyRunReport(
+      await historyResponse.json(),
+      await queueResponse.json(),
+      run.comfyPromptId,
+      run.workflow
+    );
+    const report =
+      comfyReport.state === 'not_found' && run.errorMessage
+        ? {
+            state: 'failed' as const,
+            queuePosition: null,
+            events: [
+              {
+                type: 'failed' as const,
+                timestamp: run.completedAt?.toISOString() ?? null,
+                message: run.errorMessage,
+              },
+            ],
+          }
+        : comfyReport;
+    res.json({
+      report: {
+        runId: run.id,
+        promptId: run.comfyPromptId,
+        connectionName: run.recipe.connection.name,
+        coreStatus: run.status,
+        fetchedAt,
+        ...report,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown ComfyUI connection error';
+    throw new AppError(502, `Could not read this run from ComfyUI: ${message}`);
+  }
 });
 
 router.post('/runs/:id/retry', async (req, res) => {

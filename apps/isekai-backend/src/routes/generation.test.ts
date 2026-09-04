@@ -12,7 +12,7 @@
  * GNU Affero General Public License for more details.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockRequest, createMockResponse } from '../test-helpers/express-mock.js';
 
 const { queueGenerationRunNonFatal } = vi.hoisted(() => ({
@@ -86,6 +86,7 @@ const baseRecipeInput = {
 
 describe('generation routes', () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
 
   it('normalizes and saves a ComfyUI connection', async () => {
     const now = new Date();
@@ -247,5 +248,107 @@ describe('generation routes', () => {
     });
     expect(queueGenerationRunNonFatal).toHaveBeenCalledTimes(2);
     expect(response.status).toHaveBeenCalledWith(202);
+  });
+
+  it('returns a sanitized report for an owned ComfyUI run', async () => {
+    const promptId = '33333333-3333-4333-8333-333333333333';
+    (prisma.generationRun.findFirst as any).mockResolvedValue({
+      id: 'run-1',
+      status: 'failed',
+      comfyPromptId: promptId,
+      workflow: {
+        '8': { class_type: 'IsekaiUpload', _meta: { title: 'Account upload' }, inputs: {} },
+      },
+      createdAt: new Date('2026-09-04T08:00:00.000Z'),
+      recipe: { connection: { name: 'GPU', baseUrl: 'http://10.0.0.5:8188' } },
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            [promptId]: {
+              status: {
+                status_str: 'error',
+                messages: [
+                  [
+                    'execution_error',
+                    {
+                      timestamp: 1_788_514_586_515,
+                      node_id: '8',
+                      node_type: 'IsekaiUpload',
+                      exception_message: 'Upload failed',
+                      current_inputs: { api_key: ['do-not-expose'] },
+                    },
+                  ],
+                ],
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: 'run-1' },
+    });
+    const response = createMockResponse();
+
+    await callRoute('GET', '/runs/:id/report', request, response);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `http://10.0.0.5:8188/history/${promptId}`,
+      expect.any(Object)
+    );
+    const body = (response.json as any).mock.calls[0][0];
+    expect(body.report).toMatchObject({
+      runId: 'run-1',
+      promptId,
+      connectionName: 'GPU',
+      state: 'failed',
+    });
+    expect(body.report.events[0].message).toBe('Account upload: Upload failed');
+    expect(JSON.stringify(body)).not.toContain('do-not-expose');
+  });
+
+  it('keeps the Core error visible after ComfyUI history is cleared', async () => {
+    const promptId = '44444444-4444-4444-8444-444444444444';
+    (prisma.generationRun.findFirst as any).mockResolvedValue({
+      id: 'run-2',
+      status: 'failed',
+      comfyPromptId: promptId,
+      errorMessage: 'Upload node rejected an input',
+      workflow: {},
+      createdAt: new Date('2026-09-04T08:00:00.000Z'),
+      completedAt: new Date('2026-09-04T08:02:00.000Z'),
+      recipe: { connection: { name: 'GPU', baseUrl: 'http://10.0.0.5:8188' } },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
+        )
+    );
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: 'run-2' },
+    });
+    const response = createMockResponse();
+
+    await callRoute('GET', '/runs/:id/report', request, response);
+
+    expect((response.json as any).mock.calls[0][0].report).toMatchObject({
+      state: 'failed',
+      events: [{ type: 'failed', message: 'Upload node rejected an input' }],
+    });
   });
 });

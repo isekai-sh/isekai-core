@@ -856,6 +856,28 @@ export interface GenerationRun {
   deviation?: { id: string; title: string; status: string } | null;
 }
 
+export interface GenerationRunEvent {
+  type: 'queued' | 'started' | 'cached' | 'completed' | 'failed' | 'interrupted';
+  timestamp: string | null;
+  message: string;
+  nodeId?: string;
+  nodeType?: string;
+  nodeTitle?: string;
+  exceptionType?: string;
+  traceback?: string[];
+}
+
+export interface GenerationRunReport {
+  runId: string;
+  promptId: string | null;
+  connectionName: string;
+  coreStatus: GenerationRunStatus;
+  state: 'not_submitted' | 'pending' | 'running' | 'completed' | 'failed' | 'not_found';
+  queuePosition: number | null;
+  fetchedAt: string;
+  events: GenerationRunEvent[];
+}
+
 export interface GenerationRecipe {
   id: string;
   name: string;
@@ -941,6 +963,8 @@ export const generation = {
       body: JSON.stringify({ quantity }),
     }),
   listRuns: (limit = 30) => request<{ runs: GenerationRun[] }>(`/generation/runs?limit=${limit}`),
+  getRunReport: (id: string) =>
+    request<{ report: GenerationRunReport }>(`/generation/runs/${id}/report`),
   retryRun: (id: string) =>
     request<{ run: GenerationRun }>(`/generation/runs/${id}/retry`, { method: 'POST' }),
 };
