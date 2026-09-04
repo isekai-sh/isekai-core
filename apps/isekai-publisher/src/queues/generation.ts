@@ -12,6 +12,7 @@
  * GNU Affero General Public License for more details.
  */
 
+import { createHash } from 'node:crypto';
 import { Job, Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { prisma } from '../db/index.js';
@@ -29,6 +30,13 @@ interface WorkflowNode {
 }
 
 type Workflow = Record<string, WorkflowNode>;
+
+const COMFY_SEED_RANGE = 1_125_899_906_842_625n;
+
+function seedForRun(runId: string, nodeId: string): number {
+  const digest = createHash('sha256').update(`${runId}:${nodeId}:seed`).digest('hex');
+  return Number(BigInt(`0x${digest.slice(0, 16)}`) % COMFY_SEED_RANGE);
+}
 
 const redisUrl = process.env.REDIS_URL!;
 const connection = new Redis(redisUrl, {
@@ -52,6 +60,12 @@ export function injectGenerationContext(
   outputPolicy: 'manual_review' | 'direct_to_draft'
 ): Workflow {
   const workflow = structuredClone(workflowValue) as Workflow;
+  for (const [nodeId, node] of Object.entries(workflow)) {
+    if (node?.inputs && typeof node.inputs.seed === 'number') {
+      node.inputs.seed = seedForRun(runId, nodeId);
+    }
+  }
+
   const uploadNodes = Object.values(workflow).filter(
     (node) => node?.class_type === 'IsekaiUpload' && node.inputs
   );

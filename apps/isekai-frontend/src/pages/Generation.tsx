@@ -325,7 +325,12 @@ export function Generation() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <MetricCard icon={FileImage} label="Available drafts" value={availableStock} />
+        <MetricCard
+          icon={FileImage}
+          label="Publishable drafts"
+          value={availableStock}
+          detail="Excludes scheduled, locked, Sta.sh-reserved, and fileless drafts"
+        />
         <MetricCard icon={Activity} label="Active runs" value={activeRuns} />
         <MetricCard
           icon={Server}
@@ -365,8 +370,8 @@ export function Generation() {
                   <CardHeader className="pb-3">
                     <div className="flex items-start justify-between gap-4">
                       <div className="flex gap-3">
-                        <div className="rounded-lg bg-primary/10 p-2">
-                          <Sparkles className="h-5 w-5 text-primary" />
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+                          <Sparkles className="h-6 w-6 text-primary" />
                         </div>
                         <div>
                           <CardTitle className="text-lg">{recipe.name}</CardTitle>
@@ -384,9 +389,6 @@ export function Generation() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="flex flex-wrap gap-2 text-xs">
-                      <Badge variant={recipe.enabled ? 'default' : 'secondary'}>
-                        {recipe.enabled ? 'Enabled' : 'Disabled'}
-                      </Badge>
                       <Badge variant="outline">{policyLabel(recipe)}</Badge>
                       <Badge variant="outline">
                         {recipe.outputPolicy === 'direct_to_draft'
@@ -434,76 +436,71 @@ export function Generation() {
         </TabsContent>
 
         <TabsContent value="connections" className="space-y-4">
-          <div className="flex justify-end">
-            <Button
+          <div className="grid items-stretch gap-4 lg:grid-cols-2">
+            {connections.map((connection) => (
+              <Card key={connection.id} className="flex min-h-56 flex-col">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <Wifi className="h-5 w-5 text-primary" /> {connection.name}
+                  </CardTitle>
+                  <CardDescription className="break-all font-mono">
+                    {connection.baseUrl}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="mt-auto flex items-center justify-between gap-4">
+                  <div className="text-sm text-muted-foreground">
+                    {connection._count?.recipes ?? 0} generator(s) ·{' '}
+                    {connection.enabled ? 'enabled' : 'disabled'}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busyId === connection.id}
+                      onClick={() => void testConnection(connection)}
+                    >
+                      {busyId === connection.id ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                      )}{' '}
+                      Test
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setEditingConnection(connection);
+                        setConnectionDialogOpen(true);
+                      }}
+                    >
+                      <Edit3 className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void removeConnection(connection)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+            <button
+              type="button"
+              className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border bg-card/30 text-muted-foreground transition-colors hover:border-primary/60 hover:bg-primary/5 hover:text-primary"
               onClick={() => {
                 setEditingConnection(null);
                 setConnectionDialogOpen(true);
               }}
             >
-              <Plus className="mr-2 h-4 w-4" /> Add Connection
-            </Button>
+              <span className="flex h-12 w-12 items-center justify-center rounded-full border border-dashed">
+                <Plus className="h-5 w-5" />
+              </span>
+              <span className="font-medium">Add connection</span>
+            </button>
           </div>
-          {connections.length === 0 ? (
-            <EmptyState
-              icon={Server}
-              title="No ComfyUI connections"
-              description="Connect Core to ComfyUI through a private network or authenticated proxy."
-            />
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {connections.map((connection) => (
-                <Card key={connection.id}>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-lg">
-                      <Wifi className="h-5 w-5 text-primary" /> {connection.name}
-                    </CardTitle>
-                    <CardDescription className="break-all font-mono">
-                      {connection.baseUrl}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex items-center justify-between gap-4">
-                    <div className="text-sm text-muted-foreground">
-                      {connection._count?.recipes ?? 0} generator(s) ·{' '}
-                      {connection.enabled ? 'enabled' : 'disabled'}
-                    </div>
-                    <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busyId === connection.id}
-                        onClick={() => void testConnection(connection)}
-                      >
-                        {busyId === connection.id ? (
-                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        ) : (
-                          <RefreshCw className="mr-2 h-4 w-4" />
-                        )}{' '}
-                        Test
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setEditingConnection(connection);
-                          setConnectionDialogOpen(true);
-                        }}
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => void removeConnection(connection)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
         </TabsContent>
 
         <TabsContent value="runs">
@@ -541,10 +538,12 @@ function MetricCard({
   icon: Icon,
   label,
   value,
+  detail,
 }: {
   icon: typeof Sparkles;
   label: string;
   value: number;
+  detail?: string;
 }) {
   return (
     <Card>
@@ -555,6 +554,7 @@ function MetricCard({
         <div>
           <p className="text-2xl font-semibold">{value}</p>
           <p className="text-sm text-muted-foreground">{label}</p>
+          {detail && <p className="mt-1 text-xs text-muted-foreground">{detail}</p>}
         </div>
       </CardContent>
     </Card>

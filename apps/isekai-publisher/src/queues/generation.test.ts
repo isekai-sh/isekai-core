@@ -36,6 +36,25 @@ beforeAll(async () => {
 });
 
 describe('injectGenerationContext', () => {
+  it('derives stable but different numeric seeds for every generation run', () => {
+    const workflow = {
+      sampler: { class_type: 'KSampler', inputs: { seed: 123, cfg: 7 } },
+      randomizer: { class_type: 'IsekaiDynamicString', inputs: { seed: 456 } },
+      linked: { class_type: 'Example', inputs: { seed: ['seed-source', 0] } },
+      upload: { class_type: 'IsekaiUpload', inputs: {} },
+    };
+
+    const first = injectGenerationContext(workflow, 'run-1', 'run-1:0', 'direct_to_draft');
+    const firstRetry = injectGenerationContext(workflow, 'run-1', 'run-1:0', 'direct_to_draft');
+    const second = injectGenerationContext(workflow, 'run-2', 'run-2:0', 'direct_to_draft');
+
+    expect(first.sampler.inputs.seed).toBe(firstRetry.sampler.inputs.seed);
+    expect(first.sampler.inputs.seed).not.toBe(second.sampler.inputs.seed);
+    expect(first.randomizer.inputs.seed).not.toBe(second.randomizer.inputs.seed);
+    expect(first.linked.inputs.seed).toEqual(['seed-source', 0]);
+    expect(workflow.sampler.inputs.seed).toBe(123);
+  });
+
   it('injects correlation and the centrally configured output policy', () => {
     const workflow = {
       '1': { class_type: 'IsekaiUpload', inputs: { title: 'Artwork', api_key: '' } },
