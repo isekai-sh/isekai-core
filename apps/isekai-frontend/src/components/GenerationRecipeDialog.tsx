@@ -217,7 +217,8 @@ export function GenerationRecipeDialog({
               <div>
                 <Label htmlFor="generator-workflow">Workflow JSON</Label>
                 <p className="text-xs text-muted-foreground">
-                  Export with ComfyUI’s Save (API Format). Leave credentials blank.
+                  Export with ComfyUI’s Save (API Format). Multiple Isekai upload nodes are
+                  supported.
                 </p>
               </div>
               <Button type="button" variant="outline" size="sm" asChild>

@@ -17,7 +17,11 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../db/index.js', () => ({ prisma: {} }));
 vi.mock('../queues/generation.js', () => ({ queueGenerationRun: vi.fn() }));
 
-import { calculateInventoryRequest, isScheduledNow } from './generation-scheduler.js';
+import {
+  calculateInventoryRequest,
+  isScheduledNow,
+  readComfyHistoryOutcome,
+} from './generation-scheduler.js';
 
 describe('calculateInventoryRequest', () => {
   it('tops effective stock up without exceeding run or daily limits', () => {
@@ -49,5 +53,43 @@ describe('isScheduledNow', () => {
         null
       )
     ).toBe(false);
+  });
+});
+
+describe('readComfyHistoryOutcome', () => {
+  it('recognizes a completed multi-output workflow', () => {
+    expect(
+      readComfyHistoryOutcome(
+        {
+          'prompt-1': {
+            status: { status_str: 'success', completed: true, messages: [] },
+          },
+        },
+        'prompt-1'
+      )
+    ).toEqual({ status: 'completed' });
+  });
+
+  it('returns the ComfyUI execution error', () => {
+    expect(
+      readComfyHistoryOutcome(
+        {
+          'prompt-1': {
+            status: {
+              status_str: 'error',
+              completed: false,
+              messages: [
+                ['execution_error', { exception_message: 'Upload failed for the second account' }],
+              ],
+            },
+          },
+        },
+        'prompt-1'
+      )
+    ).toEqual({ status: 'failed', errorMessage: 'Upload failed for the second account' });
+  });
+
+  it('keeps waiting while ComfyUI has no history entry', () => {
+    expect(readComfyHistoryOutcome({}, 'prompt-1')).toBeNull();
   });
 });

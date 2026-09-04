@@ -149,25 +149,53 @@ describe('generation routes', () => {
     expect(response.status).toHaveBeenCalledWith(201);
   });
 
-  it('rejects workflows that contain credentials', async () => {
+  it('stores workflows that contain per-account upload credentials', async () => {
+    const now = new Date();
     (prisma.comfyConnection.findFirst as any).mockResolvedValue({
       id: baseRecipeInput.connectionId,
     });
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue(null);
+    (prisma.generationRecipe.create as any).mockImplementation(({ data }: any) => ({
+      id: 'recipe-1',
+      ...data,
+      workflowVersion: 1,
+      lastTriggeredAt: null,
+      lastEvaluationLock: null,
+      createdAt: now,
+      updatedAt: now,
+      connection: {
+        id: baseRecipeInput.connectionId,
+        userId: 'user-1',
+        name: 'GPU',
+        baseUrl: 'http://10.0.0.5:8188',
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    }));
+    const workflowWithKeys = {
+      ...workflow,
+      '2': { ...workflow['2'], inputs: { ...workflow['2'].inputs, api_key: 'account-one' } },
+      '3': {
+        class_type: 'IsekaiUpload',
+        inputs: { image: ['1', 0], title: 'Second account', api_key: 'account-two' },
+      },
+    };
     const request = createMockRequest({
       user: { id: 'user-1' } as any,
       body: {
         ...baseRecipeInput,
-        workflow: {
-          ...workflow,
-          '2': { ...workflow['2'], inputs: { ...workflow['2'].inputs, api_key: 'isk_secret' } },
-        },
+        workflow: workflowWithKeys,
       },
     });
+    const response = createMockResponse();
 
-    await expect(callRoute('POST', '/recipes', request, createMockResponse())).rejects.toThrow(
-      'configure credentials on the ComfyUI server'
+    await callRoute('POST', '/recipes', request, response);
+
+    expect((prisma.generationRecipe.create as any).mock.calls[0][0].data.workflow).toEqual(
+      workflowWithKeys
     );
-    expect(prisma.generationRecipe.create).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(201);
   });
 
   it('creates immutable run snapshots for manual generation', async () => {

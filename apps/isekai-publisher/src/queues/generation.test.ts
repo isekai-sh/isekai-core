@@ -51,17 +51,28 @@ describe('injectGenerationContext', () => {
     expect(workflow['1'].inputs).not.toHaveProperty('generation_run_id');
   });
 
-  it('rejects ambiguous workflows with more than one upload node', () => {
-    expect(() =>
-      injectGenerationContext(
-        {
-          '1': { class_type: 'IsekaiUpload', inputs: {} },
-          '2': { class_type: 'IsekaiUpload', inputs: {} },
-        },
-        'run-1',
-        'run-1:0',
-        'manual_review'
-      )
-    ).toThrow('exactly one');
+  it('applies policy to every upload without cross-account run correlation', () => {
+    const result = injectGenerationContext(
+      {
+        '1': { class_type: 'IsekaiUpload', inputs: { api_key: 'account-one' } },
+        '2': { class_type: 'IsekaiUpload', inputs: { api_key: 'account-two' } },
+      },
+      'run-1',
+      'run-1:0',
+      'manual_review'
+    );
+
+    expect(result['1'].inputs).toMatchObject({
+      api_key: 'account-one',
+      submission_policy: 'Manual review',
+      generation_run_id: '',
+      generation_output_key: '',
+    });
+    expect(result['2'].inputs).toMatchObject({
+      api_key: 'account-two',
+      submission_policy: 'Manual review',
+      generation_run_id: '',
+      generation_output_key: '',
+    });
   });
 });

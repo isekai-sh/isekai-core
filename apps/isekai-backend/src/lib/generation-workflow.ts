@@ -16,7 +16,6 @@ import { createHash } from 'node:crypto';
 
 const MAX_WORKFLOW_BYTES = 1024 * 1024;
 const ISEKAI_UPLOAD_CLASS_TYPE = 'IsekaiUpload';
-const SECRET_INPUT_PATTERN = /(^|_)(api_?key|token|password|secret)($|_)/i;
 
 export interface ComfyWorkflowNode {
   class_type: string;
@@ -46,34 +45,10 @@ function stableValue(value: unknown): unknown {
   return value;
 }
 
-function hasCredential(value: unknown, path: string[] = []): string | null {
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      const result = hasCredential(value[index], [...path, String(index)]);
-      if (result) return result;
-    }
-    return null;
-  }
-
-  if (!isRecord(value)) return null;
-
-  for (const [key, nested] of Object.entries(value)) {
-    if (SECRET_INPUT_PATTERN.test(key)) {
-      const isEmpty = nested === null || nested === undefined || nested === '';
-      if (!isEmpty) return [...path, key].join('.');
-    }
-
-    const result = hasCredential(nested, [...path, key]);
-    if (result) return result;
-  }
-
-  return null;
-}
-
 export function validateGenerationWorkflow(value: unknown): {
   workflow: ComfyWorkflow;
   workflowHash: string;
-  uploadNodeId: string;
+  uploadNodeIds: string[];
 } {
   if (!isRecord(value) || Object.keys(value).length === 0) {
     throw new Error('Workflow must be a non-empty ComfyUI API-format object');
@@ -104,22 +79,15 @@ export function validateGenerationWorkflow(value: unknown): {
     }
   }
 
-  if (uploadNodeIds.length !== 1) {
-    throw new Error('Workflow must contain exactly one Upload to Isekai node');
-  }
-
-  const credentialPath = hasCredential(value);
-  if (credentialPath) {
-    throw new Error(
-      `Workflow contains a credential at ${credentialPath}; configure credentials on the ComfyUI server instead`
-    );
+  if (uploadNodeIds.length === 0) {
+    throw new Error('Workflow must contain at least one Upload to Isekai node');
   }
 
   const stableJson = JSON.stringify(stableValue(value));
   return {
     workflow: JSON.parse(serialized) as ComfyWorkflow,
     workflowHash: createHash('sha256').update(stableJson).digest('hex'),
-    uploadNodeId: uploadNodeIds[0],
+    uploadNodeIds,
   };
 }
 

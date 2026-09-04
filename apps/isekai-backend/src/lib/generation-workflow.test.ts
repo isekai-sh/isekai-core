@@ -27,7 +27,7 @@ describe('validateGenerationWorkflow', () => {
   it('accepts API-format workflows with one Isekai upload node', () => {
     const result = validateGenerationWorkflow(workflow);
 
-    expect(result.uploadNodeId).toBe('2');
+    expect(result.uploadNodeIds).toEqual(['2']);
     expect(result.workflowHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
@@ -45,18 +45,22 @@ describe('validateGenerationWorkflow', () => {
     );
   });
 
-  it('rejects saved credentials', () => {
-    expect(() =>
-      validateGenerationWorkflow({
-        ...workflow,
-        '2': { ...workflow['2'], inputs: { ...workflow['2'].inputs, api_key: 'isk_secret' } },
-      })
-    ).toThrow('configure credentials on the ComfyUI server');
+  it('accepts multiple upload nodes with their account API keys', () => {
+    const result = validateGenerationWorkflow({
+      ...workflow,
+      '2': { ...workflow['2'], inputs: { ...workflow['2'].inputs, api_key: 'account-one' } },
+      '3': {
+        class_type: 'IsekaiUpload',
+        inputs: { image: ['1', 0], title: 'Second account', api_key: 'account-two' },
+      },
+    });
+
+    expect(result.uploadNodeIds).toEqual(['2', '3']);
   });
 
-  it('requires exactly one Isekai upload node', () => {
+  it('requires at least one Isekai upload node', () => {
     expect(() => validateGenerationWorkflow({ '1': workflow['1'] })).toThrow(
-      'exactly one Upload to Isekai node'
+      'at least one Upload to Isekai node'
     );
   });
 

@@ -35,6 +35,42 @@ type ScheduledRecipe = GenerationRecipe & {
   user: { timezone: string };
 };
 
+type ComfyHistoryOutcome = { status: 'completed' } | { status: 'failed'; errorMessage: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function readComfyHistoryOutcome(
+  value: unknown,
+  promptId: string
+): ComfyHistoryOutcome | null {
+  if (!isRecord(value) || !isRecord(value[promptId])) return null;
+  const entry = value[promptId];
+  if (!isRecord(entry.status)) return null;
+
+  if (entry.status.status_str === 'success' && entry.status.completed === true) {
+    return { status: 'completed' };
+  }
+
+  if (entry.status.status_str !== 'error') return null;
+
+  const messages = Array.isArray(entry.status.messages) ? entry.status.messages : [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      Array.isArray(message) &&
+      message[0] === 'execution_error' &&
+      isRecord(message[1]) &&
+      typeof message[1].exception_message === 'string'
+    ) {
+      return { status: 'failed', errorMessage: message[1].exception_message.slice(0, 1000) };
+    }
+  }
+
+  return { status: 'failed', errorMessage: 'ComfyUI workflow execution failed' };
+}
+
 export function calculateInventoryRequest(
   availableStock: number,
   pendingOutputs: number,
@@ -224,6 +260,43 @@ async function recoverQueuedRuns(): Promise<void> {
   }
 }
 
+async function reconcileSubmittedRuns(now: Date): Promise<void> {
+  const runs = await prisma.generationRun.findMany({
+    where: { status: 'submitted', comfyPromptId: { not: null } },
+    select: {
+      id: true,
+      comfyPromptId: true,
+      recipe: { select: { connection: { select: { baseUrl: true } } } },
+    },
+    orderBy: { submittedAt: 'asc' },
+    take: 100,
+  });
+
+  for (const run of runs) {
+    if (!run.comfyPromptId) continue;
+    try {
+      const response = await fetch(
+        `${run.recipe.connection.baseUrl}/history/${encodeURIComponent(run.comfyPromptId)}`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (!response.ok) continue;
+
+      const outcome = readComfyHistoryOutcome(await response.json(), run.comfyPromptId);
+      if (!outcome) continue;
+
+      await prisma.generationRun.updateMany({
+        where: { id: run.id, status: 'submitted' },
+        data:
+          outcome.status === 'completed'
+            ? { status: 'completed', completedAt: now, errorMessage: null }
+            : { status: 'failed', completedAt: now, errorMessage: outcome.errorMessage },
+      });
+    } catch (error) {
+      console.error(`[Generation] Could not reconcile submitted run ${run.id}:`, error);
+    }
+  }
+}
+
 async function expireTimedOutRuns(now: Date): Promise<void> {
   const runs = await prisma.generationRun.findMany({
     where: { status: 'submitted', submittedAt: { not: null } },
@@ -240,7 +313,7 @@ async function expireTimedOutRuns(now: Date): Promise<void> {
       where: { id: run.id, status: 'submitted' },
       data: {
         status: 'timed_out',
-        errorMessage: 'ComfyUI did not upload an output before the configured timeout',
+        errorMessage: 'ComfyUI did not finish the workflow before the configured timeout',
       },
     });
   }
@@ -248,6 +321,7 @@ async function expireTimedOutRuns(now: Date): Promise<void> {
 
 export async function runGenerationScheduler(now = new Date()): Promise<void> {
   await recoverQueuedRuns();
+  await reconcileSubmittedRuns(now);
   await expireTimedOutRuns(now);
 
   const recipes = await prisma.generationRecipe.findMany({

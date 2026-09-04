@@ -55,14 +55,26 @@ export function injectGenerationContext(
   const uploadNodes = Object.values(workflow).filter(
     (node) => node?.class_type === 'IsekaiUpload' && node.inputs
   );
-  if (uploadNodes.length !== 1) {
-    throw new Error('Saved workflow must contain exactly one Upload to Isekai node');
+  if (uploadNodes.length === 0) {
+    throw new Error('Saved workflow must contain at least one Upload to Isekai node');
   }
 
-  uploadNodes[0].inputs.generation_run_id = runId;
-  uploadNodes[0].inputs.generation_output_key = outputKey;
-  uploadNodes[0].inputs.submission_policy =
-    outputPolicy === 'direct_to_draft' ? 'Direct to draft' : 'Manual review';
+  for (const uploadNode of uploadNodes) {
+    uploadNode.inputs.submission_policy =
+      outputPolicy === 'direct_to_draft' ? 'Direct to draft' : 'Manual review';
+  }
+
+  // A single upload can be linked directly to its Core run. Multi-account
+  // workflows complete as a whole through ComfyUI history reconciliation.
+  if (uploadNodes.length === 1) {
+    uploadNodes[0].inputs.generation_run_id = runId;
+    uploadNodes[0].inputs.generation_output_key = outputKey;
+  } else {
+    for (const uploadNode of uploadNodes) {
+      uploadNode.inputs.generation_run_id = '';
+      uploadNode.inputs.generation_output_key = '';
+    }
+  }
   return workflow;
 }
 
