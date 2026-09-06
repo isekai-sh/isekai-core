@@ -22,6 +22,7 @@ import { queueGenerationRun } from '../queues/generation.js';
 export { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
+const ORPHANED_PROMPT_GRACE_MS = 30_000;
 const DAY_NAMES = [
   'sunday',
   'monday',
@@ -36,6 +37,24 @@ type ScheduledRecipe = GenerationRecipe & {
   connection: { enabled: boolean };
   user: { timezone: string };
 };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function findPromptInComfyQueue(value: unknown, promptId: string): boolean | null {
+  if (!isRecord(value)) return null;
+  if (!Array.isArray(value.queue_running) || !Array.isArray(value.queue_pending)) return null;
+  return [...value.queue_running, ...value.queue_pending].some(
+    (entry) => Array.isArray(entry) && entry[1] === promptId
+  );
+}
+
+export function countIsekaiUploadNodes(value: unknown): number {
+  if (!isRecord(value)) return 0;
+  return Object.values(value).filter((node) => isRecord(node) && node.class_type === 'IsekaiUpload')
+    .length;
+}
 
 export function calculateInventoryRequest(
   availableDrafts: number,
@@ -230,12 +249,14 @@ async function recoverQueuedRuns(): Promise<void> {
   }
 }
 
-async function reconcileSubmittedRuns(now: Date): Promise<void> {
+export async function reconcileSubmittedRuns(now: Date): Promise<void> {
   const runs = await prisma.generationRun.findMany({
     where: { status: 'submitted', comfyPromptId: { not: null } },
     select: {
       id: true,
       comfyPromptId: true,
+      submittedAt: true,
+      workflow: true,
       recipe: { select: { connection: { select: { baseUrl: true } } } },
     },
     orderBy: { submittedAt: 'asc' },
@@ -245,14 +266,57 @@ async function reconcileSubmittedRuns(now: Date): Promise<void> {
   for (const run of runs) {
     if (!run.comfyPromptId) continue;
     try {
-      const response = await fetch(
-        `${run.recipe.connection.baseUrl}/history/${encodeURIComponent(run.comfyPromptId)}`,
-        { signal: AbortSignal.timeout(5000) }
-      );
-      if (!response.ok) continue;
+      const [historyResponse, queueResponse] = await Promise.all([
+        fetch(`${run.recipe.connection.baseUrl}/history/${encodeURIComponent(run.comfyPromptId)}`, {
+          signal: AbortSignal.timeout(5000),
+        }),
+        fetch(`${run.recipe.connection.baseUrl}/queue`, {
+          signal: AbortSignal.timeout(5000),
+        }),
+      ]);
+      if (!historyResponse.ok || !queueResponse.ok) continue;
 
-      const outcome = readComfyHistoryOutcome(await response.json(), run.comfyPromptId);
-      if (!outcome) continue;
+      const [history, queue] = await Promise.all([historyResponse.json(), queueResponse.json()]);
+      const outcome = readComfyHistoryOutcome(history, run.comfyPromptId);
+      if (!outcome) {
+        const isPastGracePeriod =
+          run.submittedAt !== null &&
+          now.getTime() - run.submittedAt.getTime() >= ORPHANED_PROMPT_GRACE_MS;
+        if (!isPastGracePeriod || findPromptInComfyQueue(queue, run.comfyPromptId) !== false) {
+          continue;
+        }
+
+        const canRetryIdempotently = countIsekaiUploadNodes(run.workflow) === 1;
+        const updated = await prisma.generationRun.updateMany({
+          where: { id: run.id, status: 'submitted', comfyPromptId: run.comfyPromptId },
+          data: canRetryIdempotently
+            ? {
+                status: 'queued',
+                comfyPromptId: null,
+                submittedAt: null,
+                completedAt: null,
+                errorMessage: null,
+              }
+            : {
+                status: 'failed',
+                completedAt: now,
+                errorMessage:
+                  'ComfyUI restarted before completion; retry manually after checking for partial uploads.',
+              },
+        });
+
+        if (updated.count > 0) {
+          if (canRetryIdempotently) {
+            await queueGenerationRun(run.id);
+            console.warn(`[Generation] Retrying orphaned prompt ${run.id} after ComfyUI restart`);
+          } else {
+            console.error(
+              `[Generation] Failed orphaned multi-upload prompt ${run.id} after ComfyUI restart`
+            );
+          }
+        }
+        continue;
+      }
 
       await prisma.generationRun.updateMany({
         where: { id: run.id, status: 'submitted' },

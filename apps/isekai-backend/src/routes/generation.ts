@@ -289,13 +289,29 @@ router.post('/connections', async (req, res) => {
 
 router.put('/connections/:id', async (req, res) => {
   const userId = req.user!.id;
-  await requireOwnedConnection(req.params.id, userId);
+  const currentConnection = await requireOwnedConnection(req.params.id, userId);
   const data = connectionSchema.parse(req.body);
   let baseUrl: string;
   try {
     baseUrl = normalizeComfyBaseUrl(data.baseUrl);
   } catch (error) {
     throw new AppError(400, error instanceof Error ? error.message : 'Invalid ComfyUI URL');
+  }
+
+  if (baseUrl !== currentConnection.baseUrl) {
+    const activeRun = await prisma.generationRun.findFirst({
+      where: {
+        status: { in: [...ACTIVE_RUN_STATUSES] },
+        recipe: { connectionId: req.params.id },
+      },
+      select: { id: true },
+    });
+    if (activeRun) {
+      throw new AppError(
+        409,
+        'Wait for queued and submitted runs to finish before changing the ComfyUI URL'
+      );
+    }
   }
 
   const connection = await prisma.comfyConnection.update({

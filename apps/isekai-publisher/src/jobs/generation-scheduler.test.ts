@@ -12,17 +12,142 @@
  * GNU Affero General Public License for more details.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../db/index.js', () => ({ prisma: {} }));
-vi.mock('../queues/generation.js', () => ({ queueGenerationRun: vi.fn() }));
+const { queueGenerationRun } = vi.hoisted(() => ({ queueGenerationRun: vi.fn() }));
 
+vi.mock('../db/index.js', () => ({
+  prisma: {
+    generationRun: {
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+    },
+  },
+}));
+vi.mock('../queues/generation.js', () => ({ queueGenerationRun }));
+
+import { prisma } from '../db/index.js';
 import {
   calculateInventoryRequest,
+  countIsekaiUploadNodes,
+  findPromptInComfyQueue,
   isInventoryCheckDue,
   isScheduledNow,
   readComfyHistoryOutcome,
+  reconcileSubmittedRuns,
 } from './generation-scheduler.js';
+
+const submittedRun = {
+  id: 'run-1',
+  comfyPromptId: 'run-1',
+  submittedAt: new Date('2026-09-06T09:00:00.000Z'),
+  workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } },
+  recipe: { connection: { baseUrl: 'http://gpu.local:8188' } },
+};
+
+describe('ComfyUI restart recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(prisma.generationRun.updateMany).mockResolvedValue({ count: 1 } as never);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('requeues an idempotent single-upload prompt missing from queue and history', async () => {
+    vi.mocked(prisma.generationRun.findMany).mockResolvedValue([submittedRun] as never);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
+        )
+    );
+
+    await reconcileSubmittedRuns(new Date('2026-09-06T09:01:00.000Z'));
+
+    expect(prisma.generationRun.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'run-1', status: 'submitted', comfyPromptId: 'run-1' },
+        data: expect.objectContaining({ status: 'queued', comfyPromptId: null, submittedAt: null }),
+      })
+    );
+    expect(queueGenerationRun).toHaveBeenCalledWith('run-1');
+  });
+
+  it('fails an orphaned multi-upload prompt instead of risking duplicate uploads', async () => {
+    vi.mocked(prisma.generationRun.findMany).mockResolvedValue([
+      {
+        ...submittedRun,
+        workflow: {
+          first: { class_type: 'IsekaiUpload', inputs: {} },
+          second: { class_type: 'IsekaiUpload', inputs: {} },
+        },
+      },
+    ] as never);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 })
+        )
+    );
+
+    await reconcileSubmittedRuns(new Date('2026-09-06T09:01:00.000Z'));
+
+    expect(prisma.generationRun.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'failed',
+          errorMessage: expect.stringContaining('retry manually'),
+        }),
+      })
+    );
+    expect(queueGenerationRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('ComfyUI restart recovery helpers', () => {
+  it('finds prompt IDs in both running and pending queues', () => {
+    expect(
+      findPromptInComfyQueue(
+        { queue_running: [[1, 'running-id']], queue_pending: [[2, 'pending-id']] },
+        'running-id'
+      )
+    ).toBe(true);
+    expect(
+      findPromptInComfyQueue(
+        { queue_running: [[1, 'running-id']], queue_pending: [[2, 'pending-id']] },
+        'pending-id'
+      )
+    ).toBe(true);
+    expect(
+      findPromptInComfyQueue(
+        { queue_running: [[1, 'running-id']], queue_pending: [[2, 'pending-id']] },
+        'missing-id'
+      )
+    ).toBe(false);
+  });
+
+  it('does not treat malformed queue responses as an absent prompt', () => {
+    expect(findPromptInComfyQueue({}, 'prompt-id')).toBeNull();
+    expect(findPromptInComfyQueue(null, 'prompt-id')).toBeNull();
+  });
+
+  it('counts upload nodes so only single-upload workflows are retried automatically', () => {
+    expect(countIsekaiUploadNodes({ one: { class_type: 'IsekaiUpload', inputs: {} } })).toBe(1);
+    expect(
+      countIsekaiUploadNodes({
+        one: { class_type: 'IsekaiUpload', inputs: {} },
+        two: { class_type: 'IsekaiUpload', inputs: {} },
+        sampler: { class_type: 'KSampler', inputs: {} },
+      })
+    ).toBe(2);
+    expect(countIsekaiUploadNodes(null)).toBe(0);
+  });
+});
 
 describe('calculateInventoryRequest', () => {
   it('requests the configured quantity when drafts are below the threshold', () => {

@@ -121,6 +121,29 @@ describe('generation routes', () => {
     expect(response.status).toHaveBeenCalledWith(201);
   });
 
+  it('rejects changing a ComfyUI URL while the connection has active runs', async () => {
+    (prisma.comfyConnection.findFirst as any).mockResolvedValue({
+      id: 'connection-1',
+      userId: 'user-1',
+      name: 'GPU',
+      baseUrl: 'http://10.0.0.5:8188',
+      enabled: true,
+    });
+    (prisma.generationRun.findFirst as any).mockResolvedValue({ id: 'active-run' });
+    const request = createMockRequest({
+      user: { id: 'user-1' } as any,
+      params: { id: 'connection-1' },
+      body: { name: 'GPU', baseUrl: 'http://10.0.0.6:8188', enabled: true },
+    });
+    const response = createMockResponse();
+
+    await expect(callRoute('PUT', '/connections/:id', request, response)).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'Wait for queued and submitted runs to finish before changing the ComfyUI URL',
+    });
+    expect(prisma.comfyConnection.update).not.toHaveBeenCalled();
+  });
+
   it('returns a sanitized live report for an owned ComfyUI connection', async () => {
     (prisma.comfyConnection.findFirst as any).mockResolvedValue({
       id: 'connection-1',
