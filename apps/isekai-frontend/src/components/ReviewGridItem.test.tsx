@@ -305,4 +305,40 @@ describe('ReviewGridItem', () => {
 
     expect(screen.queryByText(/tags?/)).not.toBeInTheDocument();
   });
+
+  it('should make a QA rejection obvious in grid and list views', () => {
+    const qaRejectedDeviation = {
+      ...mockDeviation,
+      generationQa: {
+        source: 'visual_qa' as const,
+        approved: false,
+        score: 0,
+        reasons: [{ text: 'The face is not clearly visible.' }],
+      },
+    } as Deviation;
+    const { rerender } = render(
+      <ReviewGridItem
+        deviation={qaRejectedDeviation}
+        isSelected={false}
+        isFocused={false}
+        viewMode="grid"
+        onToggleSelect={mockOnToggleSelect}
+        onFocus={mockOnFocus}
+      />
+    );
+
+    expect(screen.getByText('QA rejected')).toBeInTheDocument();
+
+    rerender(
+      <ReviewGridItem
+        deviation={qaRejectedDeviation}
+        isSelected={false}
+        isFocused={false}
+        viewMode="list"
+        onToggleSelect={mockOnToggleSelect}
+        onFocus={mockOnFocus}
+      />
+    );
+    expect(screen.getByText('The face is not clearly visible.')).toBeInTheDocument();
+  });
 });

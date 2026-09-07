@@ -41,6 +41,9 @@ export function ReviewGridItem({
   onFocus,
   selectable = true,
 }: ReviewGridItemProps) {
+  const qaRejected = deviation.generationQa?.approved === false;
+  const firstQaReason = deviation.generationQa?.reasons[0]?.text;
+
   if (viewMode === 'list') {
     return (
       <div
@@ -93,7 +96,23 @@ export function ReviewGridItem({
         {/* Title and tags */}
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium truncate">{deviation.title}</p>
-          {deviation.tags.length > 0 && (
+          {qaRejected ? (
+            <div className="mt-1 flex min-w-0 items-center gap-2">
+              <Badge variant="secondary" className="shrink-0 text-xs">
+                QA rejected
+              </Badge>
+              {firstQaReason && (
+                <p
+                  className={cn(
+                    'truncate text-xs',
+                    isSelected ? 'text-primary-foreground/80' : 'text-muted-foreground'
+                  )}
+                >
+                  {firstQaReason}
+                </p>
+              )}
+            </div>
+          ) : deviation.tags.length > 0 ? (
             <p
               className={cn(
                 'text-xs truncate',
@@ -103,7 +122,7 @@ export function ReviewGridItem({
               {deviation.tags.length} tag
               {deviation.tags.length !== 1 ? 's' : ''}
             </p>
-          )}
+          ) : null}
         </div>
       </div>
     );
@@ -161,6 +180,14 @@ export function ReviewGridItem({
         <div className="absolute top-2 right-2 z-20">
           <Badge variant="secondary" className="text-xs">
             {deviation.tags.length} tag{deviation.tags.length !== 1 ? 's' : ''}
+          </Badge>
+        </div>
+      )}
+
+      {qaRejected && (
+        <div className="absolute bottom-2 left-2 right-2 z-20">
+          <Badge variant="secondary" className="max-w-full text-xs shadow-sm">
+            QA rejected
           </Badge>
         </div>
       )}

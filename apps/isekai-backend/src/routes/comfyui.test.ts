@@ -686,6 +686,64 @@ describe('comfyui routes', () => {
       });
     });
 
+    it('should persist bounded visual QA reasons with a review upload', async () => {
+      const generationQa = {
+        source: 'visual_qa',
+        approved: false,
+        score: 0,
+        reasons: [
+          {
+            text: 'The face is not clearly visible.',
+            category: 'face_visibility',
+            location: 'face',
+          },
+        ],
+      };
+      const req = createMockRequest({
+        user: mockUser,
+        file: {
+          originalname: 'test.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('image'),
+        },
+        body: {
+          reviewPolicy: 'manual_review',
+          generationQa: JSON.stringify(generationQa),
+        },
+      });
+      const res = createMockResponse();
+      mockSuccessfulUpload();
+
+      await callUploadRoute(req, res);
+
+      expect(prisma.deviation.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ generationQa }),
+      });
+    });
+
+    it('should reject malformed visual QA context before storing the file', async () => {
+      const req = createMockRequest({
+        user: mockUser,
+        file: {
+          originalname: 'test.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('image'),
+        },
+        body: {
+          reviewPolicy: 'manual_review',
+          generationQa: '{bad json',
+        },
+      });
+      const res = createMockResponse();
+      (validateFileType as any).mockReturnValue(true);
+      (validateFileSize as any).mockReturnValue(true);
+
+      await expect(callUploadRoute(req, res)).rejects.toThrow('Invalid generation QA report');
+      expect(uploadToStorage).not.toHaveBeenCalled();
+    });
+
     it('should create a draft deviation for direct_to_draft policy', async () => {
       const req = createMockRequest({
         user: mockUser,

@@ -62,6 +62,7 @@ const uploadMetadataSchema = z
     reviewPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
     generationRunId: z.string().uuid().optional(),
     generationOutputKey: z.string().min(1).max(200).optional(),
+    generationQa: z.string().max(12_000).optional(),
     status: z.never().optional(), // Status must be selected through reviewPolicy.
   })
   .superRefine((data, context) => {
@@ -72,6 +73,34 @@ const uploadMetadataSchema = z
       });
     }
   });
+
+const generationQaSchema = z.object({
+  source: z.literal('visual_qa'),
+  approved: z.boolean(),
+  score: z.number().min(0).max(100).nullable(),
+  reasons: z
+    .array(
+      z.object({
+        text: z.string().trim().min(1).max(500),
+        category: z.string().trim().min(1).max(100).optional(),
+        location: z.string().trim().min(1).max(100).optional(),
+      })
+    )
+    .max(12),
+});
+
+function parseGenerationQa(value: string | undefined) {
+  if (!value) return null;
+
+  try {
+    const result = generationQaSchema.safeParse(JSON.parse(value));
+    if (result.success) return result.data;
+  } catch {
+    // Handled by the common invalid-report response below.
+  }
+
+  throw new AppError(400, 'Invalid generation QA report');
+}
 
 // ComfyUI Upload Endpoint
 router.post('/upload', upload.single('file'), async (req, res) => {
@@ -98,6 +127,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     throw new AppError(400, 'Invalid upload metadata');
   }
   const metadata = metadataResult.data;
+  const generationQa = parseGenerationQa(metadata.generationQa);
 
   const generationRun = metadata.generationRunId
     ? await prisma.generationRun.findFirst({
@@ -197,6 +227,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
                   generationOutputKey: generationRun.outputKey,
                 }
               : {}),
+            ...(generationQa ? { generationQa } : {}),
           },
         });
 

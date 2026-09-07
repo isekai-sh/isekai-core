@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType, KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronLeft, ChevronRight, FileImage, Info, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, FileImage, Info, Sparkles, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -345,6 +345,27 @@ export function DecisionDetailPanel({
             <p className="mb-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
               {contextMessage}
             </p>
+          )}
+          {deviation.generationQa?.approved === false && (
+            <div
+              className="mb-2 rounded-md border border-border bg-muted/40 px-3 py-2"
+              data-testid="generation-qa-review"
+            >
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <span>QA rejected this generation</span>
+                {deviation.generationQa.score !== null && (
+                  <Badge variant="outline" className="ml-auto">
+                    Score {deviation.generationQa.score}
+                  </Badge>
+                )}
+              </div>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                {deviation.generationQa.reasons.map((reason, index) => (
+                  <li key={`${reason.text}-${index}`}>{reason.text}</li>
+                ))}
+              </ul>
+            </div>
           )}
           <button
             type="button"

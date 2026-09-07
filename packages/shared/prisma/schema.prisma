@@ -182,6 +182,7 @@ model Deviation {
   automationId        String?  @map("automation_id") // Track which automation scheduled this deviation
   generationRunId     String?  @unique @map("generation_run_id")
   generationOutputKey String?  @unique @map("generation_output_key")
+  generationQa        Json?    @map("generation_qa")
 
   // Settings
   isMature          Boolean      @default(false) @map("is_mature")

@@ -65,4 +65,30 @@ describe('ReviewDetailPanel images', () => {
     expect(images[0]).toHaveAttribute('src', 'https://storage.example/1200.webp');
     expect(images[1]).toHaveAttribute('src', 'https://storage.example/original.png');
   });
+
+  it('shows the visual QA rejection reasons above the image', () => {
+    const rejectedDeviation = {
+      ...deviation,
+      generationQa: {
+        source: 'visual_qa' as const,
+        approved: false,
+        score: 0,
+        reasons: [{ text: 'The face is obscured.' }, { text: 'The hand has duplicated fingers.' }],
+      },
+    } as Deviation;
+
+    render(
+      <ReviewDetailPanel
+        deviation={rejectedDeviation}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('QA rejected this generation')).toBeInTheDocument();
+    expect(screen.getByText('The face is obscured.')).toBeInTheDocument();
+    expect(screen.getByText('The hand has duplicated fingers.')).toBeInTheDocument();
+    expect(screen.getByText('Score 0')).toBeInTheDocument();
+  });
 });

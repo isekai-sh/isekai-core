@@ -57,6 +57,19 @@ export const MatureLevel = {
 } as const;
 export type MatureLevel = (typeof MatureLevel)[keyof typeof MatureLevel];
 
+export interface GenerationQaReason {
+  text: string;
+  category?: string;
+  location?: string;
+}
+
+export interface GenerationQaReview {
+  source: 'visual_qa';
+  approved: boolean;
+  score: number | null;
+  reasons: GenerationQaReason[];
+}
+
 export const TemplateType = {
   TAG: 'tag',
   DESCRIPTION: 'description',
@@ -92,6 +105,7 @@ export interface Deviation {
   tags: string[];
   categoryPath: string | null;
   galleryIds: string[];
+  generationQa?: GenerationQaReview | null;
   isMature: boolean;
   matureLevel: MatureLevel | null;
   allowComments: boolean;
