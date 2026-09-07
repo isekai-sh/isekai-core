@@ -112,6 +112,30 @@ describe('injectGenerationContext', () => {
       generation_output_key: '',
     });
   });
+
+  it('preserves an explicit per-upload QA decision gate', () => {
+    const result = injectGenerationContext(
+      {
+        qa: {
+          class_type: 'IsekaiUpload',
+          inputs: {
+            submission_policy: 'Use QA decision',
+            qa_approved: ['visual-qa', 1],
+          },
+        },
+        defaulted: {
+          class_type: 'IsekaiUpload',
+          inputs: { submission_policy: 'Manual review' },
+        },
+      },
+      'run-1',
+      'run-1:0',
+      'direct_to_draft'
+    );
+
+    expect(result.qa.inputs.submission_policy).toBe('Use QA decision');
+    expect(result.defaulted.inputs.submission_policy).toBe('Direct to draft');
+  });
 });
 
 describe('ComfyUI server pool', () => {

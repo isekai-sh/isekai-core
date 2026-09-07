@@ -93,8 +93,12 @@ export function injectGenerationContext(
   }
 
   for (const uploadNode of uploadNodes) {
-    uploadNode.inputs.submission_policy =
-      outputPolicy === 'direct_to_draft' ? 'Direct to draft' : 'Manual review';
+    // A workflow author explicitly choosing the QA gate must keep that choice.
+    // The recipe-level destination remains the default for every other upload.
+    if (uploadNode.inputs.submission_policy !== 'Use QA decision') {
+      uploadNode.inputs.submission_policy =
+        outputPolicy === 'direct_to_draft' ? 'Direct to draft' : 'Manual review';
+    }
   }
 
   // A single upload can be linked directly to its Core run. Multi-account
