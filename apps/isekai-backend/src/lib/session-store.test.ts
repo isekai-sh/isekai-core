@@ -214,7 +214,7 @@ describe('session-store', () => {
 
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      let errorHandler: Function;
+      let errorHandler: (error: Error) => void;
       mockRedisOn.mockImplementation((event, handler) => {
         if (event === 'error') {
           errorHandler = handler;
@@ -241,7 +241,7 @@ describe('session-store', () => {
 
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      let errorHandler: Function;
+      let errorHandler: (error: Error) => void;
       mockPoolOn.mockImplementation((event, handler) => {
         if (event === 'error') {
           errorHandler = handler;

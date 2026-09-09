@@ -72,7 +72,7 @@ describe('subscription queue routes', () => {
     },
   };
 
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => vi.resetAllMocks());
 
   async function callRoute(method: string, path: string, req: any, res: any) {
     const route = (subscriptionQueueRouter as any).stack.find(
@@ -458,10 +458,17 @@ describe('subscription queue routes', () => {
     });
     const res = createMockResponse();
 
-    await callRoute('GET', '/next', createMockRequest({ user, query: { clientId: 'chrome-1' } }), res);
+    await callRoute(
+      'GET',
+      '/next',
+      createMockRequest({ user, query: { clientId: 'chrome-1' } }),
+      res
+    );
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
-        item: expect.objectContaining({ deviation: expect.objectContaining({ title: '界'.repeat(16) }) }),
+        item: expect.objectContaining({
+          deviation: expect.objectContaining({ title: '界'.repeat(16) }),
+        }),
       })
     );
   });
@@ -478,4 +485,296 @@ describe('subscription queue routes', () => {
       'lease is no longer owned'
     );
   });
+
+  it('lists only the current account with bounded pagination and thumbnail metadata', async () => {
+    vi.mocked(prisma.subscriptionQueue.findMany).mockResolvedValue([
+      {
+        ...queueItem,
+        completedAt: new Date('2026-01-01T00:00:00Z'),
+        deviation: {
+          ...queueItem.deviation,
+          files: [
+            {
+              storageUrl: 'https://example.com/original.png',
+              variants: [{ width: 400, storageUrl: 'https://example.com/thumbnail.webp' }],
+            },
+          ],
+        },
+      },
+    ] as never);
+    vi.mocked(prisma.subscriptionQueue.count).mockResolvedValue(51);
+    const res = createMockResponse();
+
+    await callRoute(
+      'GET',
+      '/',
+      createMockRequest({ user, query: { page: '2', status: 'processing' } }),
+      res
+    );
+
+    expect(prisma.subscriptionQueue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: user.id, status: 'processing' },
+        skip: 50,
+        take: 50,
+      })
+    );
+    expect(prisma.subscriptionQueue.count).toHaveBeenCalledWith({
+      where: { userId: user.id, status: 'processing' },
+    });
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        total: 51,
+        page: 2,
+        limit: 50,
+        items: [
+          expect.objectContaining({
+            completedAt: '2026-01-01T00:00:00.000Z',
+            deviation: expect.objectContaining({
+              thumbnailUrl: 'https://example.com/thumbnail.webp',
+            }),
+          }),
+        ],
+      })
+    );
+  });
+
+  it('rejects duplicate audience names before staging any draft', async () => {
+    const req = createMockRequest({
+      user,
+      body: {
+        targetTierName: 'Premium',
+        targetTierNames: ['Premium', 'premium'],
+        quantity: 1,
+      },
+    });
+    await expect(callRoute('POST', '/fill', req, createMockResponse())).rejects.toThrow(
+      'duplicate'
+    );
+    expect(prisma.deviation.findMany).not.toHaveBeenCalled();
+  });
+
+  it('does not stage fresh drafts when filling a live queue without dry-run evidence', async () => {
+    vi.mocked(prisma.deviation.findMany).mockResolvedValue([]);
+    const res = createMockResponse();
+    await callRoute(
+      'POST',
+      '/fill',
+      createMockRequest({
+        user,
+        body: {
+          targetTierName: 'Premium',
+          quantity: 1,
+          dryRun: false,
+        },
+      }),
+      res
+    );
+    expect(prisma.deviation.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.deviation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            {
+              subscriptionQueues: {
+                some: {
+                  targetTierName: 'Premium',
+                  targetTierNames: { equals: ['Premium'] },
+                  dryRun: true,
+                  status: 'completed',
+                },
+              },
+            },
+          ]),
+        }),
+      })
+    );
+    expect(publishDeviationNow).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ created: 0, dryRun: false }));
+  });
+
+  it('does not enqueue a fresh draft when another writer wins its reservation', async () => {
+    vi.mocked(prisma.deviation.findMany)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'draft-1', uploadMode: 'single' }] as never);
+    const tx = {
+      deviation: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      subscriptionQueue: { create: vi.fn() },
+    };
+    vi.mocked(prisma.$transaction).mockImplementation((callback: any) => callback(tx));
+    await callRoute(
+      'POST',
+      '/fill',
+      createMockRequest({
+        user,
+        body: {
+          targetTierName: 'Premium',
+          quantity: 1,
+        },
+      }),
+      createMockResponse()
+    );
+    expect(tx.subscriptionQueue.create).not.toHaveBeenCalled();
+    expect(publishDeviationNow).not.toHaveBeenCalled();
+  });
+
+  it("stops after bounded claim contention without returning another client's job", async () => {
+    vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue(queueItem as never);
+    vi.mocked(prisma.subscriptionQueue.updateMany).mockResolvedValue({ count: 0 });
+    const res = createMockResponse();
+    await callRoute(
+      'GET',
+      '/next',
+      createMockRequest({ user, query: { clientId: 'chrome-1' } }),
+      res
+    );
+    expect(prisma.subscriptionQueue.updateMany).toHaveBeenCalledTimes(3);
+    expect(prisma.subscriptionQueue.findUnique).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ item: null, message: 'Queue claim contention' });
+  });
+
+  it.each([0, 1])(
+    'renews a heartbeat only for its account and lease owner (updated=%i)',
+    async (count) => {
+      vi.mocked(prisma.subscriptionQueue.updateMany).mockResolvedValue({ count });
+      const req = createMockRequest({
+        user,
+        params: { id: queueItem.id },
+        body: { clientId: 'chrome-1' },
+      });
+      const res = createMockResponse();
+      const result = callRoute('POST', '/:id/heartbeat', req, res);
+      if (count) {
+        await result;
+        expect(res.status).toHaveBeenCalledWith(204);
+      } else {
+        await expect(result).rejects.toThrow('lease is no longer owned');
+      }
+      expect(prisma.subscriptionQueue.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: queueItem.id,
+          userId: user.id,
+          status: 'processing',
+          processingBy: 'chrome-1',
+        },
+        data: { lockedAt: expect.any(Date) },
+      });
+    }
+  );
+
+  it.each([
+    undefined,
+    { selectedTierNames: ['Premium'] },
+    {
+      selectedTierNames: ['Premium'],
+      submitted: true,
+      leftStash: false,
+    },
+  ])('rejects live completion without the full submission evidence', async (result) => {
+    vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue({
+      ...queueItem,
+      dryRun: false,
+    } as never);
+    const req = createMockRequest({
+      user,
+      params: { id: queueItem.id },
+      body: { clientId: 'chrome-1', result },
+    });
+    await expect(callRoute('POST', '/:id/complete', req, createMockResponse())).rejects.toThrow();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not publish when a completion loses the lease inside its transaction', async () => {
+    vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue({
+      ...queueItem,
+      dryRun: false,
+    } as never);
+    const tx = {
+      subscriptionQueue: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      deviation: { update: vi.fn() },
+    };
+    vi.mocked(prisma.$transaction).mockImplementation((callback: any) => callback(tx));
+    const req = createMockRequest({
+      user,
+      params: { id: queueItem.id },
+      body: {
+        clientId: 'chrome-1',
+        result: { selectedTierNames: ['Premium'], submitted: true, leftStash: true },
+      },
+    });
+    await expect(callRoute('POST', '/:id/complete', req, createMockResponse())).rejects.toThrow(
+      'lease was lost'
+    );
+    expect(tx.deviation.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['/complete', '/fail', '/retry'])(
+    'rejects missing or cross-account jobs for %s',
+    async (suffix) => {
+      vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue(null);
+      const req = createMockRequest({
+        user,
+        params: { id: queueItem.id },
+        body: {
+          clientId: 'chrome-1',
+          errorMessage: 'Browser unavailable',
+        },
+      });
+      await expect(callRoute('POST', `/:id${suffix}`, req, createMockResponse())).rejects.toThrow(
+        'not found'
+      );
+      expect(prisma.subscriptionQueue.findFirst).toHaveBeenCalledWith({
+        where: { id: queueItem.id, userId: user.id },
+      });
+    }
+  );
+
+  it.each(['processing', 'completed', 'pending'])('refuses to retry a %s job', async (status) => {
+    vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue({
+      ...queueItem,
+      status,
+    } as never);
+    await expect(
+      callRoute(
+        'POST',
+        '/:id/retry',
+        createMockRequest({ user, params: { id: queueItem.id } }),
+        createMockResponse()
+      )
+    ).rejects.toThrow('Only failed');
+    expect(prisma.subscriptionQueue.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'needs_attention'])(
+    'resets the lease and attempts when retrying a %s job',
+    async (status) => {
+      vi.mocked(prisma.subscriptionQueue.findFirst).mockResolvedValue({
+        ...queueItem,
+        status,
+      } as never);
+      vi.mocked(prisma.subscriptionQueue.update).mockResolvedValue({
+        ...queueItem,
+        status: 'pending',
+      } as never);
+      const res = createMockResponse();
+      await callRoute(
+        'POST',
+        '/:id/retry',
+        createMockRequest({ user, params: { id: queueItem.id } }),
+        res
+      );
+      expect(prisma.subscriptionQueue.update).toHaveBeenCalledWith({
+        where: { id: queueItem.id },
+        data: {
+          status: 'pending',
+          attempts: 0,
+          processingBy: null,
+          lockedAt: null,
+          errorMessage: null,
+          errorDetails: undefined,
+        },
+      });
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' }));
+    }
+  );
 });

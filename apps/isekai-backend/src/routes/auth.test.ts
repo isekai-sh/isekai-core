@@ -45,6 +45,8 @@ vi.mock('../middleware/auth.js', () => ({
   authMiddleware: vi.fn((req, res, next) => next()),
 }));
 
+vi.mock('../queues/deviation-publisher.js', () => ({ scheduleDeviation: vi.fn() }));
+
 vi.mock('../lib/logger.js', () => ({
   logger: {
     debug: vi.fn(),
@@ -81,6 +83,7 @@ beforeEach(() => {
 
 import { authRouter } from './auth.js';
 import { prisma } from '../db/index.js';
+import { scheduleDeviation } from '../queues/deviation-publisher.js';
 
 const mockPrisma = vi.mocked(prisma);
 const oauthState = 'test-oauth-state';
@@ -144,6 +147,29 @@ describe('Auth Routes', () => {
   });
 
   describe('GET /deviantart/callback', () => {
+    it('refuses to reconnect a different account without changing stored credentials', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({
+          access_token: 'test-access-token', refresh_token: 'test-refresh-token', expires_in: 3600,
+        }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({
+          userid: 'other-provider-id', username: 'otherartist',
+        }) });
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'other-account' } as never);
+      const req = {
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession({ oauthReauthUserId: 'original-account' }),
+      };
+      const res = { redirect: vi.fn() };
+
+      await callRoute('get', '/deviantart/callback', req, res);
+
+      expect(res.redirect).toHaveBeenCalledWith('http://localhost:5173/callback?error=wrong_account');
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(mockPrisma.user.create).not.toHaveBeenCalled();
+      expect(req.session).not.toHaveProperty('oauthReauthUserId');
+    });
+
     it('should handle OAuth error from DeviantArt', async () => {
       const req = {
         query: { error: 'access_denied' },
@@ -300,85 +326,126 @@ describe('Auth Routes', () => {
       expect(res.redirect).toHaveBeenCalledWith('http://localhost:5173/callback');
     });
 
-    it('should update existing user on successful OAuth callback', async () => {
-      const mockCode = 'test-auth-code';
-      const mockTokenData = {
-        access_token: 'new-access-token',
-        refresh_token: 'new-refresh-token',
-        expires_in: 3600,
-      };
-      const mockUserData = {
-        userid: 'da-user-123',
-        username: 'updateduser',
-        usericon: 'https://example.com/new-avatar.jpg',
-      };
-      const mockExistingUser = {
-        id: 'user-123',
-        deviantartId: 'da-user-123',
-        username: 'olduser',
-        avatarUrl: 'https://example.com/old-avatar.jpg',
-      };
+    it.each(['active', 'reauth_required'])(
+      'should update an existing %s account after OAuth',
+      async (deviantArtAuthState) => {
+        const mockCode = 'test-auth-code';
+        const mockTokenData = {
+          access_token: 'new-access-token',
+          refresh_token: 'new-refresh-token',
+          expires_in: 3600,
+        };
+        const mockUserData = {
+          userid: 'da-user-123',
+          username: 'updateduser',
+          usericon: 'https://example.com/new-avatar.jpg',
+        };
+        const mockExistingUser = {
+          id: 'user-123',
+          deviantartId: 'da-user-123',
+          username: 'olduser',
+          avatarUrl: 'https://example.com/old-avatar.jpg',
+          deviantArtAuthState,
+        };
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: vi.fn().mockResolvedValue(mockTokenData),
-        } as any)
-        .mockResolvedValueOnce({
-          ok: true,
-          json: vi.fn().mockResolvedValue(mockUserData),
+        const scheduledAt = new Date('2026-01-01T00:00:00Z');
+        mockPrisma.deviation.findMany.mockResolvedValue([
+          {
+            id: 'draft-1',
+            userId: 'user-123',
+            uploadMode: 'single',
+            scheduledAt,
+            actualPublishAt: null,
+          },
+          {
+            id: 'draft-2',
+            userId: 'user-123',
+            uploadMode: 'single',
+            scheduledAt,
+            actualPublishAt: scheduledAt,
+          },
+        ] as never);
+        vi.mocked(scheduleDeviation).mockReset();
+        vi.mocked(scheduleDeviation).mockRejectedValueOnce(new Error('Queue unavailable'));
+        vi.mocked(scheduleDeviation).mockResolvedValue(undefined);
+
+        mockFetch
+          .mockResolvedValueOnce({
+            ok: true,
+            json: vi.fn().mockResolvedValue(mockTokenData),
+          } as any)
+          .mockResolvedValueOnce({
+            ok: true,
+            json: vi.fn().mockResolvedValue(mockUserData),
+          } as any);
+
+        mockPrisma.user.findUnique.mockResolvedValue(mockExistingUser as any);
+        mockPrisma.user.update.mockResolvedValue({
+          ...mockExistingUser,
+          username: 'updateduser',
+        } as any);
+        mockPrisma.instanceUser.findUnique.mockResolvedValue({
+          id: 'instance-user-123',
+          daUserId: 'da-user-123',
+          daUsername: 'olduser',
+          role: 'admin',
+        } as any);
+        mockPrisma.instanceUser.update.mockResolvedValue({
+          id: 'instance-user-123',
+          daUserId: 'da-user-123',
+          daUsername: 'olduser',
+          role: 'admin',
         } as any);
 
-      mockPrisma.user.findUnique.mockResolvedValue(mockExistingUser as any);
-      mockPrisma.user.update.mockResolvedValue({
-        ...mockExistingUser,
-        username: 'updateduser',
-      } as any);
-      mockPrisma.instanceUser.findUnique.mockResolvedValue({
-        id: 'instance-user-123',
-        daUserId: 'da-user-123',
-        daUsername: 'olduser',
-        role: 'admin',
-      } as any);
-      mockPrisma.instanceUser.update.mockResolvedValue({
-        id: 'instance-user-123',
-        daUserId: 'da-user-123',
-        daUsername: 'olduser',
-        role: 'admin',
-      } as any);
+        const req = {
+          query: { code: mockCode, state: oauthState },
+          session: oauthSession({
+            userId: undefined,
+            instanceUserRole: undefined,
+            save: vi.fn((cb: any) => cb(null)),
+          }),
+        };
+        const res = {
+          redirect: vi.fn(),
+        };
 
-      const req = {
-        query: { code: mockCode, state: oauthState },
-        session: oauthSession({
-          userId: undefined,
-          instanceUserRole: undefined,
-          save: vi.fn((cb: any) => cb(null)),
-        }),
-      };
-      const res = {
-        redirect: vi.fn(),
-      };
+        await callRoute('get', '/deviantart/callback', req, res);
 
-      await callRoute('get', '/deviantart/callback', req, res);
+        // Verify user update
+        expect(mockPrisma.user.update).toHaveBeenCalledWith({
+          where: { id: 'user-123' },
+          data: expect.objectContaining({
+            username: 'updateduser',
+            avatarUrl: 'https://example.com/new-avatar.jpg',
+            accessToken: 'new-access-token',
+            refreshToken: 'new-refresh-token',
+            refreshTokenWarningEmailSent: false,
+            refreshTokenExpiredEmailSent: false,
+            lastRefreshTokenRefresh: null,
+          }),
+        });
 
-      // Verify user update
-      expect(mockPrisma.user.update).toHaveBeenCalledWith({
-        where: { id: 'user-123' },
-        data: expect.objectContaining({
-          username: 'updateduser',
-          avatarUrl: 'https://example.com/new-avatar.jpg',
-          accessToken: 'new-access-token',
-          refreshToken: 'new-refresh-token',
-          refreshTokenWarningEmailSent: false,
-          refreshTokenExpiredEmailSent: false,
-          lastRefreshTokenRefresh: null,
-        }),
-      });
-
-      expect(req.session.userId).toBe('user-123');
-      expect(req.session.instanceUserRole).toBe('admin');
-      expect(res.redirect).toHaveBeenCalledWith('http://localhost:5173/callback');
-    });
+        expect(req.session.userId).toBe('user-123');
+        expect(req.session.instanceUserRole).toBe('admin');
+        expect(res.redirect).toHaveBeenCalledWith('http://localhost:5173/callback');
+        if (deviantArtAuthState === 'reauth_required') {
+          expect(mockPrisma.deviation.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: { userId: 'user-123', status: 'scheduled' },
+            })
+          );
+          expect(scheduleDeviation).toHaveBeenCalledTimes(2);
+          expect(scheduleDeviation).toHaveBeenLastCalledWith(
+            'draft-2',
+            'user-123',
+            scheduledAt,
+            'single'
+          );
+        } else {
+          expect(scheduleDeviation).not.toHaveBeenCalled();
+        }
+      }
+    );
 
     it('should handle token exchange failure', async () => {
       mockFetch.mockResolvedValueOnce({

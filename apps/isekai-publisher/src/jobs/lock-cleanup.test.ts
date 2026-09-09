@@ -159,8 +159,8 @@ describe('lock-cleanup', () => {
       const error = new Error('Cron execution failed');
 
       // Capture the cron callback
-      let cronCallback: Function | undefined;
-      mockSchedule.mockImplementation((schedule: string, callback: Function) => {
+      let cronCallback: (() => Promise<void>) | undefined;
+      mockSchedule.mockImplementation((schedule: string, callback: () => Promise<void>) => {
         cronCallback = callback;
       });
 
@@ -198,8 +198,8 @@ describe('lock-cleanup', () => {
       mockUpdateMany.mockResolvedValue({ count: 2 });
 
       // Capture the cron callback
-      let cronCallback: Function | undefined;
-      mockSchedule.mockImplementation((schedule: string, callback: Function) => {
+      let cronCallback: (() => Promise<void>) | undefined;
+      mockSchedule.mockImplementation((schedule: string, callback: () => Promise<void>) => {
         cronCallback = callback;
       });
 

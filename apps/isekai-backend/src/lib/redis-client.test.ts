@@ -162,7 +162,7 @@ describe('redis-client', () => {
       process.env.REDIS_URL = 'redis://localhost:6379';
       mockRedisConnect.mockResolvedValue(undefined);
 
-      let errorHandler: Function;
+      let errorHandler: (error: Error) => void;
       mockRedisOn.mockImplementation((event, handler) => {
         if (event === 'error') {
           errorHandler = handler;
@@ -181,7 +181,7 @@ describe('redis-client', () => {
       process.env.REDIS_URL = 'redis://localhost:6379';
       mockRedisConnect.mockResolvedValue(undefined);
 
-      let reconnectHandler: Function;
+      let reconnectHandler: () => void;
       mockRedisOn.mockImplementation((event, handler) => {
         if (event === 'reconnecting') {
           reconnectHandler = handler;
@@ -200,7 +200,7 @@ describe('redis-client', () => {
       process.env.REDIS_URL = 'redis://localhost:6379';
       mockRedisConnect.mockResolvedValue(undefined);
 
-      let readyHandler: Function;
+      let readyHandler: () => void;
       mockRedisOn.mockImplementation((event, handler) => {
         if (event === 'ready') {
           readyHandler = handler;
