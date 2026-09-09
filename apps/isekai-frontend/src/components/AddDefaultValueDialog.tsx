@@ -41,6 +41,7 @@ interface AddDefaultValueDialogProps {
   onOpenChange: (open: boolean) => void;
   onSubmit: (data: { fieldName: string; value: any; applyIfEmpty: boolean }) => Promise<void>;
   existingFields: string[];
+  allowedFields?: string[];
 }
 
 const AVAILABLE_FIELDS = [
@@ -63,13 +64,16 @@ export function AddDefaultValueDialog({
   onOpenChange,
   onSubmit,
   existingFields,
+  allowedFields,
 }: AddDefaultValueDialogProps) {
   const [fieldName, setFieldName] = useState('');
   const [value, setValue] = useState<any>(null);
   const [applyIfEmpty, setApplyIfEmpty] = useState(true);
   const [loading, setLoading] = useState(false);
 
-  const availableFields = AVAILABLE_FIELDS.filter((field) => !existingFields.includes(field));
+  const availableFields = (allowedFields ?? AVAILABLE_FIELDS).filter(
+    (field) => AVAILABLE_FIELDS.includes(field) && !existingFields.includes(field)
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,10 +115,14 @@ export function AddDefaultValueDialog({
       case 'allowFreeDownload':
       case 'isAiGenerated':
       case 'noAi':
+      case 'addWatermark':
         setValue(true);
         break;
       case 'matureLevel':
         setValue('moderate');
+        break;
+      case 'displayResolution':
+        setValue(0);
         break;
       default:
         setValue(null);

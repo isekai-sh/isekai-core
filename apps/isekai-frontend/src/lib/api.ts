@@ -188,6 +188,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 export const auth = {
   getMe: () => request<User>('/auth/me'),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  getReauthorizationUrl: () => request<{ authUrl: string }>('/auth/reauth', { method: 'POST' }),
   getDeviantArtAuthUrl: () => `${API_URL}/auth/deviantart`,
 };
 
@@ -733,6 +734,57 @@ export const saleQueue = {
     }),
 };
 
+export interface SubscriptionQueueItem {
+  type: 'subscription_tier';
+  id: string;
+  attempts: number;
+  dryRun: boolean;
+  expectedUsername: string;
+  targetTier: { id?: string | null; name: string };
+  targetTiers: Array<{ id?: string | null; name: string }>;
+  deviation: {
+    id: string;
+    title: string;
+    stashItemId: string;
+    thumbnailUrl?: string;
+  };
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'needs_attention' | 'skipped';
+  createdAt: string;
+  completedAt?: string | null;
+  errorMessage?: string | null;
+  result?: Record<string, unknown> | null;
+}
+
+export const subscriptionQueue = {
+  list: (params?: { status?: string; page?: number; limit?: number }) => {
+    const searchParams = new URLSearchParams();
+    if (params?.status) searchParams.set('status', params.status);
+    if (params?.page) searchParams.set('page', String(params.page));
+    if (params?.limit) searchParams.set('limit', String(params.limit));
+    const query = searchParams.toString();
+    return request<{ items: SubscriptionQueueItem[]; total: number; page: number; limit: number }>(
+      `/subscription-queue${query ? `?${query}` : ''}`
+    );
+  },
+  fill: (data: {
+    targetTierName: string;
+    targetTierId?: string;
+    targetTierNames?: string[];
+    quantity: number;
+    selectionMethod: 'random' | 'fifo' | 'lifo';
+    dryRun: boolean;
+  }) =>
+    request<{
+      created: number;
+      requested: number;
+      available: number;
+      dryRun: boolean;
+      message: string;
+    }>('/subscription-queue/fill', { method: 'POST', body: JSON.stringify(data) }),
+  retry: (id: string) =>
+    request<SubscriptionQueueItem>(`/subscription-queue/${id}/retry`, { method: 'POST' }),
+};
+
 // Automation Workflows
 export const automations = {
   list: () => request<{ automations: any[] }>('/automations'),
@@ -1039,6 +1091,23 @@ export interface InstanceSettings {
   teamInvitesEnabled: boolean;
 }
 
+export interface AccountHealth {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  state: 'active' | 'reauth_required';
+  needsReauth: boolean;
+  accessTokenExpiresAt: string;
+  refreshTokenEstimatedExpiresAt: string;
+  lastValidatedAt: string | null;
+  lastSuccessfulRefreshAt: string | null;
+  lastRefreshAttemptAt: string | null;
+  failureCode: string | null;
+  failureAt: string | null;
+  scheduledCount: number;
+  enabledAutomationCount: number;
+}
+
 export const admin = {
   getTeam: () => request<{ users: InstanceUser[] }>('/admin/team'),
   removeTeamMember: (id: string) =>
@@ -1048,6 +1117,8 @@ export const admin = {
       cleanup: { jobsCancelled: number; filesQueued: number; cacheKeysDeleted: number } | null;
     }>(`/admin/team/${id}`, { method: 'DELETE' }),
   getInstance: () => request<InstanceInfo>('/admin/instance'),
+  getAccountHealth: () =>
+    request<{ checkedAt: string; accounts: AccountHealth[] }>('/admin/account-health'),
   getSettings: () => request<InstanceSettings>('/admin/settings'),
   updateSettings: (data: Partial<InstanceSettings>) =>
     request<InstanceSettings>('/admin/settings', {

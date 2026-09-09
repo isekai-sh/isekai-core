@@ -43,6 +43,7 @@ import { Review } from '@/pages/Review';
 import { AutomationList } from '@/pages/AutomationList';
 import { AutomationDetail } from '@/pages/AutomationDetail';
 import { ExclusivesQueue } from '@/pages/ExclusivesQueue';
+import { SubscriptionQueue } from '@/pages/SubscriptionQueue';
 import { Generation } from '@/pages/Generation';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -101,6 +102,7 @@ function App() {
           <Route path="/automation" element={<AutomationList />} />
           <Route path="/automation/:id" element={<AutomationDetail />} />
           <Route path="/generation" element={<Generation />} />
+          <Route path="/subscription-queue" element={<SubscriptionQueue />} />
           <Route path="/deviations/:id" element={<EditDeviation />} />
           {/* Templates page */}
           <Route path="/templates" element={<Templates />} />

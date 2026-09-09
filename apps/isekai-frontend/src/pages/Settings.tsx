@@ -32,7 +32,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { useAuthStore } from '@/stores/auth';
-import { admin, type InstanceUser, type InstanceInfo } from '@/lib/api';
+import { admin, type AccountHealth, type InstanceUser, type InstanceInfo } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
@@ -44,6 +44,8 @@ import {
   HardDrive,
   Settings as SettingsIcon,
   User,
+  ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -69,6 +71,7 @@ export function Settings() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [teamMembers, setTeamMembers] = useState<InstanceUser[]>([]);
   const [instanceInfo, setInstanceInfo] = useState<InstanceInfo | null>(null);
+  const [accountHealth, setAccountHealth] = useState<AccountHealth[]>([]);
   const [isLoadingTeam, setIsLoadingTeam] = useState(false);
   const [isLoadingInstance, setIsLoadingInstance] = useState(false);
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
@@ -89,6 +92,7 @@ export function Settings() {
       }
       if (tab === 'instance') {
         fetchInstanceInfo();
+        fetchAccountHealth();
         fetchSettings();
       }
     }
@@ -156,6 +160,19 @@ export function Settings() {
       });
     } finally {
       setIsLoadingInstance(false);
+    }
+  }
+
+  async function fetchAccountHealth() {
+    try {
+      const response = await admin.getAccountHealth();
+      setAccountHealth(response.accounts);
+    } catch {
+      toast({
+        title: 'Account health unavailable',
+        description: 'Failed to load DeviantArt account health',
+        variant: 'destructive',
+      });
     }
   }
 
@@ -334,6 +351,76 @@ export function Settings() {
                   ) : (
                     <p className="text-muted-foreground">Failed to load instance info</p>
                   )}
+                </CardContent>
+              </Card>
+
+              {/* Instance Settings */}
+              <Card className="rounded-lg border-border/50">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <ShieldCheck className="h-5 w-5" />
+                    DeviantArt Account Health
+                  </CardTitle>
+                  <CardDescription>
+                    Authentication and automation status for every account on this instance
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-3">
+                    {accountHealth.map((account) => (
+                      <div
+                        key={account.id}
+                        className="flex flex-col gap-3 rounded-lg border border-border/50 bg-card p-4 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="flex items-center gap-3">
+                          {account.avatarUrl ? (
+                            <img
+                              src={account.avatarUrl}
+                              alt={account.username}
+                              className="h-10 w-10 rounded-full"
+                            />
+                          ) : (
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 font-medium text-primary">
+                              {account.username[0]?.toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="font-medium">{account.username}</p>
+                              {account.needsReauth ? (
+                                <Badge variant="destructive" className="gap-1">
+                                  <ShieldAlert className="h-3 w-3" /> Reconnect required
+                                </Badge>
+                              ) : (
+                                <Badge className="gap-1 border-emerald-500/20 bg-emerald-500/10 text-emerald-500">
+                                  <ShieldCheck className="h-3 w-3" /> Active
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {account.enabledAutomationCount} enabled automation
+                              {account.enabledAutomationCount === 1 ? '' : 's'} ·{' '}
+                              {account.scheduledCount} scheduled
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-xs text-muted-foreground sm:text-right">
+                          <p>
+                            Last validated:{' '}
+                            {account.lastValidatedAt
+                              ? new Date(account.lastValidatedAt).toLocaleString()
+                              : 'Not recorded yet'}
+                          </p>
+                          {account.failureAt && (
+                            <p className="text-destructive">
+                              Failure: {account.failureCode || 'authorization error'} ·{' '}
+                              {new Date(account.failureAt).toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </CardContent>
               </Card>
 

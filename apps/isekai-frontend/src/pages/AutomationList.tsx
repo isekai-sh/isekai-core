@@ -133,10 +133,20 @@ export function AutomationList() {
       await automations.create({
         name: `${automation.name} (Copy)`,
         description: automation.description,
+        kind: automation.kind || 'publishing',
         draftSelectionMethod: automation.draftSelectionMethod,
         stashOnlyByDefault: automation.stashOnlyByDefault,
         jitterMinSeconds: automation.jitterMinSeconds,
         jitterMaxSeconds: automation.jitterMaxSeconds,
+        subscriptionTierId: automation.subscriptionTierId || undefined,
+        subscriptionTierName: automation.subscriptionTierName || undefined,
+        subscriptionTargetTierNames:
+          automation.subscriptionTargetTierNames?.length > 0
+            ? automation.subscriptionTargetTierNames
+            : automation.subscriptionTierName
+              ? [automation.subscriptionTierName]
+              : undefined,
+        subscriptionDryRun: automation.subscriptionDryRun !== false,
       });
 
       toast({
@@ -275,6 +285,12 @@ export function AutomationList() {
                           >
                             {automation.enabled ? 'Active' : 'Inactive'}
                           </Badge>
+                          {automation.kind === 'subscription' && (
+                            <Badge variant="outline" className="shrink-0">
+                              Subscription
+                              {automation.subscriptionDryRun !== false ? ' · dry run' : ''}
+                            </Badge>
+                          )}
                         </div>
                         {automation.description && (
                           <p className="text-sm text-muted-foreground truncate mb-2">

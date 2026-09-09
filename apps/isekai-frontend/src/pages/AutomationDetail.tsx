@@ -61,6 +61,11 @@ import {
 import { DefaultValuesList } from '@/components/DefaultValuesList';
 import { AddDefaultValueDialog } from '@/components/AddDefaultValueDialog';
 import {
+  SubscriptionTierTargets,
+  buildSubscriptionTargetTierNames,
+  subscriptionTierTargetError,
+} from '@/components/SubscriptionTierTargets';
+import {
   ChevronLeft,
   Plus,
   Trash2,
@@ -76,6 +81,18 @@ import {
   Pencil,
   ShieldCheck,
 } from 'lucide-react';
+
+const SUBSCRIPTION_DEFAULT_FIELDS = [
+  'description',
+  'isMature',
+  'matureLevel',
+  'categoryPath',
+  'allowComments',
+  'allowFreeDownload',
+  'isAiGenerated',
+  'addWatermark',
+  'displayResolution',
+];
 
 export function AutomationDetail() {
   const { id } = useParams<{ id: string }>();
@@ -121,6 +138,9 @@ export function AutomationDetail() {
   // Local state for jitter inputs
   const [localJitterMin, setLocalJitterMin] = useState<number | string>('');
   const [localJitterMax, setLocalJitterMax] = useState<number | string>('');
+  const [localSubscriptionTierName, setLocalSubscriptionTierName] = useState('');
+  const [localAdditionalTierNames, setLocalAdditionalTierNames] = useState<string[]>([]);
+  const [isSavingSubscriptionTiers, setIsSavingSubscriptionTiers] = useState(false);
 
   useEffect(() => {
     if (id) {
@@ -134,6 +154,22 @@ export function AutomationDetail() {
       setLocalJitterMax(automation.jitterMaxSeconds ?? 0);
     }
   }, [automation?.jitterMinSeconds, automation?.jitterMaxSeconds]);
+
+  useEffect(() => {
+    if (!automation || automation.kind !== 'subscription') return;
+    const primary = automation.subscriptionTierName || '';
+    const targets = automation.subscriptionTargetTierNames?.length
+      ? automation.subscriptionTargetTierNames
+      : primary
+        ? [primary]
+        : [];
+    setLocalSubscriptionTierName(primary);
+    setLocalAdditionalTierNames(
+      targets.filter(
+        (name: string) => name.toLocaleLowerCase('en-US') !== primary.toLocaleLowerCase('en-US')
+      )
+    );
+  }, [automation?.id, automation?.subscriptionTierName, automation?.subscriptionTargetTierNames]);
 
   // Auto-refresh logs every 30 seconds
   useEffect(() => {
@@ -252,6 +288,27 @@ export function AutomationDetail() {
     updateSettings(updates);
   }, 500);
 
+  const saveSubscriptionTiers = async () => {
+    const error = subscriptionTierTargetError(localSubscriptionTierName, localAdditionalTierNames);
+    if (error) {
+      toast({ title: 'Invalid tier audience', description: error, variant: 'destructive' });
+      return;
+    }
+
+    setIsSavingSubscriptionTiers(true);
+    try {
+      await updateSettings({
+        subscriptionTierName: localSubscriptionTierName.trim(),
+        subscriptionTargetTierNames: buildSubscriptionTargetTierNames(
+          localSubscriptionTierName,
+          localAdditionalTierNames
+        ),
+      });
+    } finally {
+      setIsSavingSubscriptionTiers(false);
+    }
+  };
+
   const startEditingName = () => {
     setEditName(automation?.name || '');
     setIsEditingName(true);
@@ -340,6 +397,7 @@ export function AutomationDetail() {
 
       if (ruleType === 'fixed_time') {
         payload.timeOfDay = ruleData.timeOfDay;
+        payload.deviationsPerInterval = ruleData.deviationsPerInterval;
       } else if (ruleType === 'fixed_interval') {
         payload.intervalMinutes = ruleData.intervalMinutes;
         payload.deviationsPerInterval = ruleData.deviationsPerInterval;
@@ -462,7 +520,7 @@ export function AutomationDetail() {
   const getRuleDescription = (rule: any) => {
     switch (rule.type) {
       case 'fixed_time':
-        return `Post at ${rule.timeOfDay} daily`;
+        return `Process ${rule.deviationsPerInterval || 1} at ${rule.timeOfDay}`;
       case 'fixed_interval':
         return `Post ${rule.deviationsPerInterval} every ${rule.intervalMinutes} minutes`;
       case 'daily_quota':
@@ -690,7 +748,9 @@ export function AutomationDetail() {
                 <div>
                   <CardTitle>Default Values</CardTitle>
                   <CardDescription>
-                    Set default values to apply to posts automatically
+                    {automation.kind === 'subscription'
+                      ? 'Apply Sta.sh-compatible metadata to fresh drafts before upload'
+                      : 'Set default values to apply to posts automatically'}
                   </CardDescription>
                 </div>
                 <Button onClick={() => setShowDefaultDialog(true)}>
@@ -718,7 +778,9 @@ export function AutomationDetail() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
-                <Label>Draft Selection</Label>
+                <Label>
+                  {automation.kind === 'subscription' ? 'Sta.sh Selection' : 'Draft Selection'}
+                </Label>
                 <Select
                   value={automation.draftSelectionMethod}
                   onValueChange={(value) => updateSettings({ draftSelectionMethod: value })}
@@ -734,16 +796,69 @@ export function AutomationDetail() {
                 </Select>
               </div>
 
-              <div className="flex items-center justify-between">
-                <div>
-                  <Label>Sta.sh Only</Label>
-                  <p className="text-xs text-muted-foreground">Only publish to Sta.sh</p>
+              {automation.kind !== 'subscription' && (
+                <div className="flex items-center justify-between">
+                  <div>
+                    <Label>Sta.sh Only</Label>
+                    <p className="text-xs text-muted-foreground">Only publish to Sta.sh</p>
+                  </div>
+                  <Switch
+                    checked={automation.stashOnlyByDefault}
+                    onCheckedChange={(checked) => updateSettings({ stashOnlyByDefault: checked })}
+                  />
                 </div>
-                <Switch
-                  checked={automation.stashOnlyByDefault}
-                  onCheckedChange={(checked) => updateSettings({ stashOnlyByDefault: checked })}
-                />
-              </div>
+              )}
+
+              {automation.kind === 'subscription' && (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="subscription-tier-name">Content tier</Label>
+                    <Input
+                      id="subscription-tier-name"
+                      value={localSubscriptionTierName}
+                      onChange={(event) => setLocalSubscriptionTierName(event.target.value)}
+                      maxLength={100}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Primary content category. It is always included in the audience.
+                    </p>
+                  </div>
+                  <SubscriptionTierTargets
+                    primaryTierName={localSubscriptionTierName}
+                    additionalTierNames={localAdditionalTierNames}
+                    onChange={setLocalAdditionalTierNames}
+                    disabled={isSavingSubscriptionTiers}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void saveSubscriptionTiers()}
+                    disabled={
+                      isSavingSubscriptionTiers ||
+                      Boolean(
+                        subscriptionTierTargetError(
+                          localSubscriptionTierName,
+                          localAdditionalTierNames
+                        )
+                      )
+                    }
+                  >
+                    {isSavingSubscriptionTiers ? 'Saving tiers…' : 'Save tier audience'}
+                  </Button>
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div>
+                      <Label>Dry run</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Stop before Save Changes. Disable only after a successful selector check.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={automation.subscriptionDryRun !== false}
+                      onCheckedChange={(checked) => updateSettings({ subscriptionDryRun: checked })}
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="space-y-2">
                 <Label>Random Delay (seconds)</Label>
@@ -805,69 +920,71 @@ export function AutomationDetail() {
           </Card>
 
           {/* Exclusive Sales */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle>Exclusive Sales</CardTitle>
-                  <CardDescription>Auto-add to sale queue after publishing</CardDescription>
+          {automation.kind !== 'subscription' && (
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle>Exclusive Sales</CardTitle>
+                    <CardDescription>Auto-add to sale queue after publishing</CardDescription>
+                  </div>
+                  <Switch
+                    checked={automation?.autoAddToSaleQueue || false}
+                    onCheckedChange={(checked) => {
+                      if (checked && !automation?.saleQueuePresetId) {
+                        toast({
+                          title: 'Price Preset Required',
+                          description: 'Please select a price preset first',
+                          variant: 'destructive',
+                        });
+                        return;
+                      }
+                      updateSettings({ autoAddToSaleQueue: checked });
+                    }}
+                  />
                 </div>
-                <Switch
-                  checked={automation?.autoAddToSaleQueue || false}
-                  onCheckedChange={(checked) => {
-                    if (checked && !automation?.saleQueuePresetId) {
-                      toast({
-                        title: 'Price Preset Required',
-                        description: 'Please select a price preset first',
-                        variant: 'destructive',
-                      });
-                      return;
-                    }
-                    updateSettings({ autoAddToSaleQueue: checked });
-                  }}
-                />
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="space-y-2">
-                <Label>Price Preset</Label>
-                <Select
-                  value={automation?.saleQueuePresetId || ''}
-                  onValueChange={(value) => updateSettings({ saleQueuePresetId: value })}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select a preset" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {pricePresetsList.map((preset) => (
-                      <SelectItem key={preset.id} value={preset.id}>
-                        {preset.name} -{' '}
-                        {preset.minPrice && preset.maxPrice
-                          ? `$${(preset.minPrice / 100).toFixed(2)} - $${(preset.maxPrice / 100).toFixed(2)}`
-                          : `$${(preset.price / 100).toFixed(2)}`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="space-y-2">
+                  <Label>Price Preset</Label>
+                  <Select
+                    value={automation?.saleQueuePresetId || ''}
+                    onValueChange={(value) => updateSettings({ saleQueuePresetId: value })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a preset" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {pricePresetsList.map((preset) => (
+                        <SelectItem key={preset.id} value={preset.id}>
+                          {preset.name} -{' '}
+                          {preset.minPrice && preset.maxPrice
+                            ? `$${(preset.minPrice / 100).toFixed(2)} - $${(preset.maxPrice / 100).toFixed(2)}`
+                            : `$${(preset.price / 100).toFixed(2)}`}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
 
-              {automation?.autoAddToSaleQueue && (
-                <div className="bg-muted/50 border rounded-lg p-3">
-                  <div className="flex gap-2">
-                    <ShieldCheck className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-                    <div className="text-xs text-muted-foreground">
-                      <p className="font-medium text-foreground mb-1">Protection enabled</p>
-                      <ul className="space-y-0.5">
-                        <li>Max resolution: 1920px</li>
-                        <li>Watermark: On</li>
-                        <li>Free download: Off</li>
-                      </ul>
+                {automation?.autoAddToSaleQueue && (
+                  <div className="bg-muted/50 border rounded-lg p-3">
+                    <div className="flex gap-2">
+                      <ShieldCheck className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                      <div className="text-xs text-muted-foreground">
+                        <p className="font-medium text-foreground mb-1">Protection enabled</p>
+                        <ul className="space-y-0.5">
+                          <li>Max resolution: 1920px</li>
+                          <li>Watermark: On</li>
+                          <li>Free download: Off</li>
+                        </ul>
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
 
@@ -892,7 +1009,7 @@ export function AutomationDetail() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="fixed_time">Post at specific time</SelectItem>
+                  <SelectItem value="fixed_time">Run at specific time</SelectItem>
                   <SelectItem value="fixed_interval">Post every X minutes</SelectItem>
                   <SelectItem value="daily_quota">Posts per day</SelectItem>
                 </SelectContent>
@@ -900,14 +1017,28 @@ export function AutomationDetail() {
             </div>
 
             {ruleType === 'fixed_time' && (
-              <div className="space-y-2">
-                <Label>Time of Day</Label>
-                <Input
-                  type="time"
-                  value={ruleData.timeOfDay}
-                  onChange={(e) => setRuleData({ ...ruleData, timeOfDay: e.target.value })}
-                />
-              </div>
+              <>
+                <div className="space-y-2">
+                  <Label>Time of Day</Label>
+                  <Input
+                    type="time"
+                    value={ruleData.timeOfDay}
+                    onChange={(e) => setRuleData({ ...ruleData, timeOfDay: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Items per run</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={ruleData.deviationsPerInterval}
+                    onChange={(e) =>
+                      setRuleData({ ...ruleData, deviationsPerInterval: parseInt(e.target.value) })
+                    }
+                  />
+                </div>
+              </>
             )}
 
             {ruleType === 'fixed_interval' && (
@@ -1004,6 +1135,7 @@ export function AutomationDetail() {
         onOpenChange={setShowDefaultDialog}
         onSubmit={createDefaultValue}
         existingFields={defaultValues.map((dv) => dv.fieldName)}
+        allowedFields={automation.kind === 'subscription' ? SUBSCRIPTION_DEFAULT_FIELDS : undefined}
       />
 
       {/* Delete Rule Confirmation */}

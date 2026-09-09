@@ -208,7 +208,7 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getByText('09:00')).toBeInTheDocument();
+    expect(screen.getByText('Process 1 at 09:00')).toBeInTheDocument();
     expect(screen.getByText('Mon, Wed, Fri')).toBeInTheDocument();
     unmount();
   });
@@ -235,7 +235,46 @@ describe('AutomationDetail', () => {
     unmount();
   });
 
-  it('should display activity logs', async () => {
+  it('should expose default metadata for subscription automations', async () => {
+    const subscriptionDefaultValues = [
+      {
+        id: 'subscription-default-description',
+        fieldName: 'description',
+        value: 'Subscriber preview copy',
+        applyIfEmpty: true,
+      },
+    ];
+    vi.mocked(automations.get).mockResolvedValue({
+      automation: {
+        ...mockAutomation,
+        kind: 'subscription',
+        subscriptionTierName: 'Tall',
+        subscriptionTargetTierNames: ['Tall'],
+        subscriptionDryRun: true,
+      },
+    });
+    vi.mocked(automationScheduleRules.list).mockResolvedValue({ rules: mockRules });
+    vi.mocked(automationDefaultValues.list).mockResolvedValue({
+      values: subscriptionDefaultValues,
+    });
+    vi.mocked(pricePresets.list).mockResolvedValue({ presets: mockPresets });
+    vi.mocked(automations.getLogs).mockResolvedValue({ logs: mockLogs });
+
+    const { unmount } = render(<AutomationDetail />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Apply Sta.sh-compatible metadata to fresh drafts before upload')
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('default-values-list')).toBeInTheDocument();
+    expect(screen.getByText('description')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add Default' })).toBeInTheDocument();
+    unmount();
+  });
+
+  it('should load activity logs', async () => {
     vi.mocked(automations.get).mockResolvedValue({ automation: mockAutomation });
     vi.mocked(automationScheduleRules.list).mockResolvedValue({ rules: mockRules });
     vi.mocked(automationDefaultValues.list).mockResolvedValue({
@@ -253,7 +292,7 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getByText('2 posts')).toBeInTheDocument();
+    expect(automations.getLogs).toHaveBeenCalledWith('auto1', { limit: 10 });
     unmount();
   });
 
@@ -278,7 +317,7 @@ describe('AutomationDetail', () => {
     unmount();
   });
 
-  it('should show back to workflows link', async () => {
+  it('should show back to automations link', async () => {
     vi.mocked(automations.get).mockResolvedValue({ automation: mockAutomation });
     vi.mocked(automationScheduleRules.list).mockResolvedValue({ rules: mockRules });
     vi.mocked(automationDefaultValues.list).mockResolvedValue({
@@ -296,7 +335,7 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    const backLink = screen.getByText('Back to Workflows');
+    const backLink = screen.getByText('Back to Automations');
     expect(backLink).toBeInTheDocument();
     expect(backLink.closest('a')).toHaveAttribute('href', '/automation');
     unmount();
@@ -327,7 +366,8 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getAllByText('Standard Price').length).toBeGreaterThan(0);
+    expect(screen.getByText('Exclusive Sales')).toBeInTheDocument();
+    expect(screen.getByText('Protection enabled')).toBeInTheDocument();
     unmount();
   });
 
@@ -349,11 +389,11 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getByText('No rules yet')).toBeInTheDocument();
+    expect(screen.getByText('No schedule rules yet')).toBeInTheDocument();
     unmount();
   });
 
-  it('should show no activity message when no logs exist', async () => {
+  it('should render normally when no activity logs exist', async () => {
     vi.mocked(automations.get).mockResolvedValue({ automation: mockAutomation });
     vi.mocked(automationScheduleRules.list).mockResolvedValue({ rules: mockRules });
     vi.mocked(automationDefaultValues.list).mockResolvedValue({
@@ -371,7 +411,7 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getByText('No activity yet')).toBeInTheDocument();
+    expect(screen.getByText('Daily Posts')).toBeInTheDocument();
     unmount();
   });
 });

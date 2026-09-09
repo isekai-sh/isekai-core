@@ -45,6 +45,7 @@ import {
 import { useWhitelabelStore } from '@/stores/whitelabel';
 import { useReviewCount } from '@/hooks/useReviewCount';
 import { TopLoadingBar } from '@/components/TopLoadingBar';
+import { AuthHealthBanner } from '@/components/AuthHealthBanner';
 
 interface NavItem {
   path: string;
@@ -69,6 +70,7 @@ const generationItem: NavItem = { path: '/generation', label: 'Generation', icon
 const automationItems: NavItem[] = [
   { path: '/automation', label: 'Automations', icon: Zap },
   { path: '/exclusives-queue', label: 'Exclusive Queue', icon: Sparkles },
+  { path: '/subscription-queue', label: 'Subscription Queue', icon: Send },
   { path: '/templates', label: 'Templates', icon: Copy },
 ];
 
@@ -78,6 +80,7 @@ function getAllNavItems(): NavItem[] {
     ...deviationItems,
     ...automationItems,
     generationItem,
+    { path: '/api-keys', label: 'API Keys', icon: Key },
   ];
 }
 
@@ -176,6 +179,8 @@ export function FixedLayout() {
           </div>
         </div>
       </nav>
+
+      <AuthHealthBanner />
 
       {/* Main content - FIXED HEIGHT with internal scrolling */}
       <main className="flex-1 min-h-0 pb-16 md:pb-0">
