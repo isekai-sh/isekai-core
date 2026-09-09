@@ -26,6 +26,7 @@ export const DeviationStatus = {
   SCHEDULED: 'scheduled',
   UPLOADING: 'uploading',
   PUBLISHING: 'publishing',
+  STASHED: 'stashed',
   PUBLISHED: 'published',
   FAILED: 'failed',
 } as const;
@@ -44,6 +45,9 @@ export const DraftCurationStatus = {
   CURATED: 'curated',
 } as const;
 export type DraftCurationStatus = (typeof DraftCurationStatus)[keyof typeof DraftCurationStatus];
+
+export * from './deviantart/index.js';
+export * from './subscriptions/tiers.js';
 
 export const UploadMode = {
   SINGLE: 'single',
@@ -88,6 +92,15 @@ export interface User {
   avatarUrl: string | null;
   email: string | null;
   createdAt: string;
+  tokenStatus?: {
+    isValid: boolean;
+    needsReauth: boolean;
+    state: 'active' | 'reauth_required';
+    expiresAt: string;
+    daysUntilExpiry: number;
+    lastValidatedAt: string | null;
+    failureCode: string | null;
+  };
 }
 
 export interface Deviation {
@@ -118,6 +131,7 @@ export interface Deviation {
   scheduledAt: string | null;
   jitterSeconds: number;
   actualPublishAt: string | null;
+  stashedAt: string | null;
   publishedAt: string | null;
   deviationId: string | null;
   deviationUrl: string | null;

@@ -20,6 +20,7 @@ enum DeviationStatus {
   scheduled
   uploading
   publishing
+  stashed
   published
   failed
 }
@@ -83,9 +84,28 @@ enum SaleQueueStatus {
   skipped
 }
 
+enum AutomationKind {
+  publishing
+  subscription
+}
+
+enum SubscriptionQueueStatus {
+  pending
+  processing
+  completed
+  failed
+  needs_attention
+  skipped
+}
+
 enum InstanceUserRole {
   admin
   member
+}
+
+enum DeviantArtAuthState {
+  active
+  reauth_required
 }
 
 enum GenerationTriggerMode {
@@ -133,6 +153,18 @@ model User {
   refreshTokenExpiredEmailSent Boolean   @default(false) @map("refresh_token_expired_email_sent")
   lastRefreshTokenRefresh      DateTime? @map("last_refresh_token_refresh")
 
+  // Provider-backed OAuth health. Refreshes are serialized per account with
+  // an expiring database lease and guarded by credentialVersion so stale
+  // workers cannot overwrite a newer refresh or interactive reauthorization.
+  deviantArtAuthState   DeviantArtAuthState @default(active) @map("deviantart_auth_state")
+  credentialVersion     Int                 @default(0) @map("credential_version")
+  lastTokenValidatedAt  DateTime?           @map("last_token_validated_at")
+  lastRefreshAttemptAt  DateTime?           @map("last_refresh_attempt_at")
+  authFailureCode       String?             @map("auth_failure_code")
+  authFailureAt         DateTime?           @map("auth_failure_at")
+  refreshLeaseOwner     String?             @map("refresh_lease_owner")
+  refreshLeaseExpiresAt DateTime?           @map("refresh_lease_expires_at")
+
   // Timezone for scheduling
   timezone String @default("UTC")
 
@@ -140,22 +172,25 @@ model User {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  deviations        Deviation[]
-  noteFolders       NoteFolder[]
-  noteLabels        NoteLabel[]
-  noteTemplates     NoteTemplate[]
-  templates         Template[]
-  apiKeys           ApiKey[]
-  galleriesCache    GalleryCache[]
-  browseCache       BrowseCache[]
-  adminRoles        AdminRole[]
-  pricePresets      PricePreset[]
-  saleQueues        SaleQueue[]
-  automations       Automation[]
-  comfyConnections  ComfyConnection[]
-  generationRecipes GenerationRecipe[]
-  generationRuns    GenerationRun[]
+  deviations         Deviation[]
+  noteFolders        NoteFolder[]
+  noteLabels         NoteLabel[]
+  noteTemplates      NoteTemplate[]
+  templates          Template[]
+  apiKeys            ApiKey[]
+  galleriesCache     GalleryCache[]
+  browseCache        BrowseCache[]
+  adminRoles         AdminRole[]
+  pricePresets       PricePreset[]
+  saleQueues         SaleQueue[]
+  subscriptionQueues SubscriptionQueue[]
+  automations        Automation[]
+  comfyConnections   ComfyConnection[]
+  generationRecipes  GenerationRecipe[]
+  generationRuns     GenerationRun[]
 
+  @@index([deviantArtAuthState])
+  @@index([tokenExpiresAt])
   @@map("users")
 }
 
@@ -202,6 +237,7 @@ model Deviation {
   scheduledAt     DateTime? @map("scheduled_at")
   jitterSeconds   Int       @default(0) @map("jitter_seconds")
   actualPublishAt DateTime? @map("actual_publish_at")
+  stashedAt       DateTime? @map("stashed_at")
   publishedAt     DateTime? @map("published_at")
 
   // Results
@@ -226,11 +262,12 @@ model Deviation {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user          User            @relation(fields: [userId], references: [id])
-  automation    Automation?     @relation(fields: [automationId], references: [id], onDelete: SetNull)
-  files         DeviationFile[]
-  saleQueue     SaleQueue?
-  generationRun GenerationRun?  @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
+  user               User                @relation(fields: [userId], references: [id])
+  automation         Automation?         @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  files              DeviationFile[]
+  saleQueue          SaleQueue?
+  subscriptionQueues SubscriptionQueue[]
+  generationRun      GenerationRun?      @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
 
   @@unique([deviationId], name: "unique_published_deviation") // Prevent duplicate DeviantArt IDs
   // Indexes for performance
@@ -654,9 +691,20 @@ model Automation {
   // Enable/disable toggle
   enabled Boolean @default(false)
 
+  // Both workflow kinds consume Core drafts. Subscription workflows first
+  // prepare a draft in Sta.sh, then enqueue the browser-only tier mutation.
+  kind AutomationKind @default(publishing)
+
   // Strategy configuration
   draftSelectionMethod String  @map("draft_selection_method") // "random", "fifo", "lifo"
   stashOnlyByDefault   Boolean @default(false) @map("stash_only_by_default")
+
+  // Subscription workflow configuration. Dry-run is intentionally the default
+  // so a newly created workflow cannot mutate DeviantArt through the browser.
+  subscriptionTierId          String?  @map("subscription_tier_id")
+  subscriptionTierName        String?  @map("subscription_tier_name")
+  subscriptionTargetTierNames String[] @default([]) @map("subscription_target_tier_names")
+  subscriptionDryRun          Boolean  @default(true) @map("subscription_dry_run")
 
   // Jitter configuration
   jitterMinSeconds Int @default(0) @map("jitter_min_seconds")
@@ -679,11 +727,49 @@ model Automation {
   executionLogs       AutomationExecutionLog[]
   saleQueuePreset     PricePreset?             @relation(fields: [saleQueuePresetId], references: [id], onDelete: SetNull)
   scheduledDeviations Deviation[]
+  subscriptionQueues  SubscriptionQueue[]
 
   @@index([userId, enabled])
   @@index([userId, sortOrder])
   @@index([saleQueuePresetId])
   @@map("automations")
+}
+
+model SubscriptionQueue {
+  id                String                  @id @default(uuid())
+  userId            String                  @map("user_id")
+  deviationId       String                  @map("deviation_id")
+  automationId      String?                 @map("automation_id")
+  targetTierId      String?                 @map("target_tier_id")
+  targetTierName    String                  @map("target_tier_name")
+  targetTierNames   String[]                @default([]) @map("target_tier_names")
+  requiresMultiTier Boolean                 @default(false) @map("requires_multi_tier")
+  dryRun            Boolean                 @default(true) @map("dry_run")
+  idempotencyKey    String                  @unique @map("idempotency_key")
+  status            SubscriptionQueueStatus @default(pending)
+
+  attempts      Int       @default(0)
+  lastAttemptAt DateTime? @map("last_attempt_at")
+  processingBy  String?   @map("processing_by")
+  lockedAt      DateTime? @map("locked_at")
+
+  completedAt   DateTime? @map("completed_at")
+  errorMessage  String?   @map("error_message")
+  errorDetails  Json?     @map("error_details")
+  result        Json?
+  screenshotKey String?   @map("screenshot_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviation  Deviation   @relation(fields: [deviationId], references: [id], onDelete: Cascade)
+  automation Automation? @relation(fields: [automationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, createdAt])
+  @@index([status, lockedAt])
+  @@index([automationId])
+  @@map("subscription_queue")
 }
 
 model AutomationScheduleRule {
@@ -713,10 +799,24 @@ model AutomationScheduleRule {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
-  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  automation  Automation                     @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  occurrences AutomationScheduleOccurrence[]
 
   @@index([automationId, enabled])
   @@map("automation_schedule_rules")
+}
+
+model AutomationScheduleOccurrence {
+  id           String   @id @default(uuid())
+  ruleId       String   @map("rule_id")
+  scheduledFor DateTime @map("scheduled_for")
+  claimedAt    DateTime @default(now()) @map("claimed_at")
+
+  rule AutomationScheduleRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, scheduledFor])
+  @@index([scheduledFor])
+  @@map("automation_schedule_occurrences")
 }
 
 model AutomationDefaultValue {
