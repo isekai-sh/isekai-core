@@ -1,285 +1,158 @@
 # Isekai Core
 
 [![CI](https://github.com/isekai-sh/isekai-core/actions/workflows/ci.yml/badge.svg)](https://github.com/isekai-sh/isekai-core/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/isekai-sh/isekai-core/graph/badge.svg)](https://codecov.io/gh/isekai-sh/isekai-core)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Node](https://img.shields.io/badge/node-20.x-green.svg)](https://nodejs.org)
-[![pnpm](https://img.shields.io/badge/pnpm-9.x-orange.svg)](https://pnpm.io)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](https://www.typescriptlang.org/)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-> Open source DeviantArt posting management platform with scheduling, draft management, ComfyUI integration, and robust publishing automation.
+Isekai Core is an open-source, self-hosted workspace for managing artwork and artist workflows on DeviantArt. It brings an account's artwork catalog, publishing rules, galleries, commercial queues, and reusable metadata into one application. Optional ComfyUI generation feeds the same catalog as manual uploads.
 
-![Isekai](/screenshots/isekai-browse.png)
+<img src="screenshots/isekai-dashboard.png" alt="Isekai Core dashboard showing attention items, artwork inventory, generation activity, connections, and automation status" width="1200" />
 
-Isekai is a modern web application that helps artists manage their DeviantArt posting workflow with features like scheduled publishing, draft organization, and AI image generation integration through ComfyUI.
+## What you can do
 
----
+| Area                        | Capabilities                                                                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Artwork workspace           | Upload images and videos; review, curate, and edit drafts; apply bulk metadata changes; schedule, reschedule, or publish; recover discarded drafts from Trash.            |
+| Automations                 | Select drafts using FIFO, LIFO, or random ordering; apply metadata defaults; configure fixed times, intervals, or daily quotas; inspect test previews and execution logs. |
+| Commercial queues           | Prepare exclusive listings with price presets and subscription posts with target tiers; track browser jobs, retry failures, and test subscription actions with dry runs.  |
+| Galleries                   | Browse DeviantArt galleries and their contents; create, edit, delete, and reorder folders.                                                                                |
+| Templates and pricing       | Reuse tags and descriptions across artwork; save fixed prices or price ranges for exclusive listings.                                                                     |
+| Generation                  | Connect ComfyUI servers, save workflow recipes, trigger manual or inventory/scheduled runs, and inspect their results.                                                    |
+| Accounts and administration | Sign in through DeviantArt OAuth, manage integration API keys, inspect authorization health, and administer team access and instance settings.                            |
+| Dashboard                   | See review and draft inventory, publication activity, failures, commercial queue status, enabled automations, and active generation runs.                                 |
 
-## 📚 Documentation
+Commercial website actions use the separate [Isekai Chrome Extension](https://github.com/isekai-sh/isekai-chrome-extension). Generation uses a ComfyUI server with [Isekai Comfy Node](https://github.com/isekai-sh/isekai-comfy-node) installed. Neither integration is required to manage manually uploaded artwork or galleries.
 
-**For comprehensive documentation, see [`.context/substrate.md`](.context/substrate.md)**
+## How it works
 
-The `.context/` directory contains complete documentation following the [Substrate Methodology](https://github.com/andrefigueira/.context):
+The React frontend calls an Express API. PostgreSQL stores artwork, account, template, automation, and run records; S3-compatible storage holds original media and thumbnails. Redis/BullMQ carries background jobs to the publisher and a separate media worker.
 
-- **[Architecture](.context/architecture/overview.md)** - System design and patterns
-- **[API Reference](.context/api/endpoints.md)** - All 19 route groups documented
-- **[Database Schema](.context/database/schema.md)** - Complete Prisma schema
-- **[Features](.context/features/)** - Automation, publishing, browse, sales
-- **[Development](.context/workflows.md)** - Setup, testing, and contribution workflow
-- **[Code Style](.context/ai-rules.md)** - Conventions and patterns
+Different actions take different paths:
 
-AI tools: See [CLAUDE.md](CLAUDE.md) for entry point.
+- Catalog and template edits update records through the API.
+- Gallery operations call DeviantArt directly through the API.
+- Publishing, generation dispatch, and maintenance run in the publisher process.
+- Subscription and exclusive jobs live in PostgreSQL and are claimed through the API by the Chrome extension.
+- ComfyUI executes models externally and uploads results into Core's Review or Draft workspace.
 
----
+See [Architecture](docs/architecture.md) for editable Mermaid capability and runtime diagrams, execution paths, and source references.
 
-## Features
+## Run with Docker
 
-- **DeviantArt Integration**: OAuth authentication and seamless posting
-- **Scheduled Publishing**: Plan and automate your DeviantArt posts
-- **Draft Management**: Organize and edit your artwork before publishing
-- **ComfyUI Integration**: Generate and manage AI artwork -- check out [Isekai Comfy Node](https://github.com/isekai-sh/isekai-comfy-node)
-- **Cloud Storage**: Cloudflare R2 for reliable file storage
-
-## Tech Stack
-
-### Frontend (React App)
-
-- **Framework**: React 18 with TypeScript
-- **Build Tool**: Vite 6
-- **Styling**: Tailwind CSS 3
-- **Routing**: React Router
-- **State Management**: React Query (TanStack Query)
-
-### Backend (API)
-
-- **Runtime**: Node.js 20+
-- **Framework**: Express.js
-- **Language**: TypeScript
-- **Database**: PostgreSQL 16 with Prisma ORM
-- **Cache/Sessions**: Redis 7
-- **Authentication**: OAuth 2.0 (DeviantArt)
-- **Storage**: Cloudflare R2 (S3-compatible)
-- **Job Queue**: BullMQ
-
-### Publisher Worker (Microservice)
-
-- **Runtime**: Node.js 20+
-- **Architecture**: Dedicated background job processor
-- **Queue**: BullMQ with Redis
-- **Features**: Fault isolation, independent scaling, graceful shutdown
-- **Monitoring**: Health check endpoints (/health, /ready, /metrics)
-
-### Prerequisites
-
-- Node.js 20+
-- pnpm 9+
-- Docker & Docker Compose
-- PostgreSQL 16 (or use Docker)
-- Redis 7 (or use Docker)
-- Prisma CLI (installed via pnpm)
-- DeviantArt Application -- register your own app at https://www.deviantart.com/developers/apps
-- Cloudflare R2 credentials, free tier is enough for testing
-
-## Quick Start
-
-### Running Docker with pre-built image
+You need Docker with Compose and a [DeviantArt OAuth application](https://www.deviantart.com/developers/apps). Both Compose configurations include PostgreSQL, Redis, and MinIO; an external storage account is optional.
 
 ```bash
-# Clone the repository
 git clone https://github.com/isekai-sh/isekai-core.git
 cd isekai-core
-
-# Copy and edit your environment variables
 cp .env.example .env
-
-# Start the Docker container
-docker compose up --build
 ```
 
-The application will be available at:
+Edit `.env` before starting:
 
-- Frontend (React): http://localhost:3000
-- Backend (API): http://localhost:4000
-- Publisher (Health): http://localhost:8000
+- Set `DEVIANTART_CLIENT_ID` and `DEVIANTART_CLIENT_SECRET`. Register `http://localhost:4000/api/auth/deviantart/callback` as the local OAuth redirect URI.
+- Replace `SESSION_SECRET` and `ENCRYPTION_KEY` with independently generated values. Use `openssl rand -base64 32` for the session secret and `openssl rand -hex 32` for the encryption key.
+- For local HTTP, set `COOKIE_SECURE=false`. Use `true` with HTTPS.
+- Keep the bundled MinIO settings for local use. `S3_ENDPOINT` is the server-facing address; `S3_PRESIGNED_ENDPOINT` and `S3_PUBLIC_URL` must be reachable by the browser.
 
-### Building Docker image locally
+Choose the configuration that matches what you want to run:
+
+| Configuration         | Command                                           | Contents                                                                                           |
+| --------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Pinned release images | `docker compose -f docker-compose.prod.yml up -d` | API, frontend, publisher, separate media worker, and data services.                                |
+| Build this checkout   | `docker compose up --build -d`                    | API, frontend, publisher, and data services. This file does not include the separate media worker. |
+
+The release configuration uses pinned image digests and does not build your checkout. Its backend applies the migrations bundled in that image at startup. The source-build backend also applies migrations at startup. For source development with thumbnail processing, use the separate media-worker command below.
+
+Default local endpoints:
+
+| Service             | Address                                                       |
+| ------------------- | ------------------------------------------------------------- |
+| Application         | [localhost:3000](http://localhost:3000)                       |
+| API health          | [localhost:4000/api/health](http://localhost:4000/api/health) |
+| Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)           |
+| MinIO console       | [localhost:9001](http://localhost:9001)                       |
+
+The first successful sign-in becomes the instance administrator. Team onboarding is controlled in Settings. For a remote deployment, configure externally reachable frontend, API, OAuth callback, and storage URLs; replace the bundled development database/storage credentials before exposing the services.
+
+Use the same Compose file for lifecycle commands:
 
 ```bash
-# Development: build locally and run
-docker-compose -f docker-compose.local.yml up --build
+docker compose -f docker-compose.prod.yml logs -f backend publisher media-worker
+docker compose -f docker-compose.prod.yml down
 ```
 
-## Project Structure
+## Develop locally
 
-```
-isekai/
-├── apps/
-│   ├── isekai-backend/     # Express backend API (port 4000)
-│   ├── isekai-frontend/    # React frontend application (port 3000)
-│   └── isekai-publisher/   # DeviantArt publishing worker (microservice)
-├── packages/
-│   └── shared/             # Shared types and database schema
-├── docker-compose.yml      # Local development services
-└── pnpm-workspace.yaml     # Monorepo configuration
+Use Node.js 22.12+ within the 22.x release line, or Node.js 24+, and pnpm 9+. The current Prisma dependency also supports Node.js 20.19+, which is more specific than the root manifest's Node 20 minimum.
+
+Start from the root `.env` copied above. For application processes running on your host, change these values:
+
+```dotenv
+DATABASE_URL=postgresql://isekai:isekai@localhost:5433/isekai
+REDIS_URL=redis://localhost:6379
+S3_ENDPOINT=http://localhost:9000
+S3_PRESIGNED_ENDPOINT=http://localhost:9000
+S3_PUBLIC_URL=http://localhost:9000/isekai-uploads
+NODE_ENV=development
+COOKIE_SECURE=false
+VITE_API_URL=http://localhost:4000
 ```
 
-## Development
+The development Vite proxy preserves `/api`, so its target is the API origin without an `/api` suffix. The Docker frontend's `VITE_API_URL` instead includes `/api`, as shown in `.env.example`.
+
+Run these commands from the repository root:
 
 ```bash
-# Install dependencies
+docker compose up -d postgres redis minio minio-init
+
+# Prisma CLI runs from packages/shared; give it the host database URL explicitly.
+export DATABASE_URL=postgresql://isekai:isekai@localhost:5433/isekai
 pnpm install
-
-# Start database and Redis with Docker
-docker-compose up -d postgres redis
-
-# Set up individual environment variables
-cp apps/isekai-backend/.env.example apps/isekai-backend/.env
-cp apps/isekai-frontend/.env.example apps/isekai-frontend/.env
-cp apps/isekai-publisher/.env.example apps/isekai-publisher/.env
-cp packages/shared/.env.example packages/shared/.env
-
-# Run database migrations
+pnpm db:generate
 pnpm db:migrate
-
-# Start development servers
+pnpm --filter @isekai/shared build
 pnpm dev
 ```
 
-### Available Scripts
+`pnpm dev` starts the frontend, API, publisher, and shared-package watcher. In another terminal, start the media worker with the same root configuration:
 
 ```bash
-# Development
-pnpm dev              # Start all apps in parallel
-pnpm dev:frontend     # Start frontend only
-pnpm dev:backend      # Start backend only
-pnpm dev:publisher    # Start publisher worker only
-pnpm dev:services     # Start API + Publisher together
-
-# Building
-pnpm build            # Build all apps
-pnpm build:frontend   # Build frontend
-pnpm build:backend    # Build backend
-pnpm build:publisher  # Build publisher worker
-
-# Database
-pnpm db:generate      # Generate database migrations
-pnpm db:migrate       # Apply database migrations
-pnpm db:studio        # Open Prisma Studio GUI
-
-# Quality
-pnpm lint             # Lint all apps
-pnpm clean            # Clean build artifacts
+DOTENV_CONFIG_PATH=../../.env pnpm --filter isekai-publisher exec tsx watch src/media-worker.ts
 ```
 
-### Docker Services
+The relative dotenv path is resolved from the publisher package's working directory. The media worker exposes health/readiness on port 8001. It is separate from `pnpm dev`; without it, image uploads can queue thumbnails but those jobs will not be processed by the publisher.
 
-```bash
-# Start all services
-docker-compose up -d
+Useful commands:
 
-# Start specific services
-docker-compose up -d postgres redis
+| Command                                                       | Purpose                                                              |
+| ------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `pnpm dev:frontend`, `pnpm dev:backend`, `pnpm dev:publisher` | Start an individual application.                                     |
+| `pnpm build`                                                  | Build the shared package and applications.                           |
+| `pnpm db:generate`                                            | Generate the Prisma client.                                          |
+| `pnpm db:migrate`                                             | Run Prisma development migrations.                                   |
+| `pnpm db:studio`                                              | Inspect the configured database with Prisma Studio.                  |
+| `pnpm test`                                                   | Run package test scripts; the frontend script currently skips tests. |
+| `pnpm --filter isekai-frontend exec vitest run`               | Run the frontend tests explicitly.                                   |
+| `pnpm lint`                                                   | Run repository ESLint checks.                                        |
+| `pnpm format:check`                                           | Check formatting.                                                    |
 
-# View logs
-docker-compose logs -f
+Keep the database URL exported when running Prisma CLI commands. Use a development database for `db:migrate`; deployed environments use `prisma migrate deploy` with their release's migrations.
 
-# Stop all services
-docker-compose down
+## Repository map
 
-# Stop and remove volumes
-docker-compose down -v
+```text
+apps/
+  isekai-frontend/    React, Vite, TanStack Query, Zustand, Tailwind
+  isekai-backend/     Express API, authentication, domain routes, job producers
+  isekai-publisher/   Publisher/schedulers and separate media-worker entry point
+packages/shared/     Prisma schema/client, types, storage, publishing and token logic
+docs/                Architecture and Mermaid diagrams
+.context/            Implementation notes and contributor workflows
 ```
 
-## Running on Low-RAM VPS (1GB)
+`packages/shared` is imported by the applications; it is not a separate service. The [Prisma schema](packages/shared/prisma/schema.prisma) and [application scripts](package.json) describe the current data model and commands. Some `.context` notes describe older releases; use the [current architecture](docs/architecture.md) and source when they differ.
 
-Isekai can run on budget VPS with 1GB RAM using memory optimization. This requires:
+## Contributing and support
 
-### Memory Configuration
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [LINTING.md](LINTING.md), and run the checks relevant to your change. Report bugs or ask questions through [GitHub Issues](https://github.com/isekai-sh/isekai-core/issues).
 
-Create a `.env` file with these optimized values:
-
-```bash
-# PostgreSQL Memory (total: ~180MB)
-MEMORY_LIMIT_POSTGRES=180M
-MEMORY_RESERVE_POSTGRES=64M
-POSTGRES_SHARED_BUFFERS=64MB
-POSTGRES_MAX_CONNECTIONS=20
-POSTGRES_WORK_MEM=2MB
-
-# Redis Memory (total: ~50MB)
-MEMORY_LIMIT_REDIS=50M
-REDIS_MAX_MEMORY=32mb
-
-# Backend Node.js (total: ~256MB)
-MEMORY_LIMIT_BACKEND=256M
-NODE_OPTIONS=--max-old-space-size=256
-DB_POOL_SIZE=4
-
-# Publisher Worker (total: ~192MB)
-MEMORY_LIMIT_PUBLISHER=192M
-PUBLISHER_CONCURRENCY=2
-
-# Frontend nginx (total: ~50MB)
-MEMORY_LIMIT_FRONTEND=50M
-```
-
-**Total memory usage**: ~730MB + OS overhead = **~850-900MB peak usage**
-
-### System Requirements for 1GB VPS
-
-1. **Add swap file** (critical to prevent OOM kills):
-
-```bash
-# Create 2GB swap file
-sudo fallocate -l 2G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-
-# Reduce swappiness (prefer RAM, use swap as safety net)
-echo 'vm.swappiness=10' | sudo tee -a /etc/sysctl.conf
-sudo sysctl -p
-```
-
-2. **Use lightweight OS**: Ubuntu Server 22.04 minimal or Alpine Linux
-
-3. **Disable unnecessary services**: Remove snapd, unattended-upgrades if not needed
-
-### Expected Performance
-
-- **Memory**: 700-850MB used, 150-300MB free (+ 2GB swap)
-- **CPU**: Low usage (~5-15% idle, peaks during publishing)
-- **Publishing**: 2 concurrent jobs (slower than 2GB+ VPS)
-- **Response time**: Acceptable for 1-3 users
-
-### When to Upgrade
-
-Upgrade to 2GB+ VPS if you experience:
-
-- Frequent OOM kills (check `dmesg | grep oom`)
-- Swap usage consistently >500MB (`free -h`)
-- Slow response times (>2s for API calls)
-- Publishing job failures due to timeouts
-
-## Documentation
-
-Complete documentation can be accessed at [Isekai Official Website](https://isekai.sh)
-
-## Contributing
-
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-### Development Workflow
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes
-4. Run tests and linting
-5. Commit your changes (`git commit -m 'feat: add amazing feature'`)
-6. Push to the branch (`git push origin feature/amazing-feature`)
-7. Open a Pull Request
-
-## Support
-
-Open an issue to report problems and questions.
+Isekai Core is licensed under [AGPL-3.0](LICENSE).
