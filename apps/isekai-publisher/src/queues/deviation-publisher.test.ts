@@ -32,10 +32,11 @@ const mockQueueGetJobs = vi.fn();
 const mockWorkerOn = vi.fn();
 const mockWorkerClose = vi.fn();
 const mockWorkerPause = vi.fn();
-let workerProcessor: Function;
+const mockWorkerRateLimit = vi.fn();
+let workerProcessor: (...args: any[]) => any;
 let queueOptions: any = {};
 let workerOptions: any = {};
-const eventHandlers: Map<string, Function> = new Map();
+const eventHandlers: Map<string, (...args: any[]) => any> = new Map();
 
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
@@ -55,16 +56,21 @@ vi.mock('bullmq', () => ({
     getJobs = mockQueueGetJobs;
   },
   Worker: class MockWorker {
-    constructor(name: string, processor: Function, options: any) {
+    static RateLimitError() {
+      return new Error('bullmq:rateLimitExceeded');
+    }
+
+    constructor(name: string, processor: (...args: any[]) => any, options: any) {
       workerProcessor = processor;
       workerOptions = options;
     }
-    on(event: string, handler: Function) {
+    on(event: string, handler: (...args: any[]) => any) {
       eventHandlers.set(event, handler);
       return mockWorkerOn(event, handler);
     }
     close = mockWorkerClose;
     pause = mockWorkerPause;
+    rateLimit = mockWorkerRateLimit;
   },
   QueueEvents: class MockQueueEvents {
     constructor(queueName: string, options: any) {}
@@ -163,6 +169,9 @@ vi.mock('../db/index.js', async () => {
   return {
     ...actual,
     prisma: {
+      user: {
+        updateMany: vi.fn(),
+      },
       deviation: {
         findFirst: vi.fn(),
         update: vi.fn(),
@@ -196,6 +205,7 @@ describe('deviation-publisher', () => {
     // Import mocked prisma
     const db = await import('../db/index.js');
     prisma = db.prisma;
+    prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
     // Import module to initialize queue and worker
     // This will call mockWorkerOn for each event handler
@@ -271,8 +281,6 @@ describe('deviation-publisher', () => {
       };
 
       prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
-      prisma.deviation.updateMany.mockResolvedValue({ count: 5 });
-
       const mockJob = {
         id: 'job-123',
         data: {
@@ -286,18 +294,11 @@ describe('deviation-publisher', () => {
 
       await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
 
-      // Verify all scheduled posts were paused
-      expect(prisma.deviation.updateMany).toHaveBeenCalledWith({
-        where: {
-          userId: 'user-123',
-          status: 'scheduled',
-        },
-        data: {
-          status: 'draft',
-          errorMessage:
-            'DeviantArt authentication expired. Please re-connect your account to schedule posts.',
-          updatedAt: expect.any(Date),
-        },
+      // Scheduled work is preserved; only the once-per-incident notification is claimed.
+      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
+        data: { refreshTokenExpiredEmailSent: true },
       });
 
       // Verify notification was sent
@@ -324,8 +325,6 @@ describe('deviation-publisher', () => {
       };
 
       prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
-      prisma.deviation.updateMany.mockResolvedValue({ count: 3 });
-
       const mockJob = {
         id: 'job-123',
         data: {
@@ -339,7 +338,8 @@ describe('deviation-publisher', () => {
 
       await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
 
-      expect(prisma.deviation.updateMany).toHaveBeenCalled();
+      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).toHaveBeenCalled();
       expect(mockSendRefreshTokenExpiredJobNotification).toHaveBeenCalled();
     });
 
@@ -364,6 +364,7 @@ describe('deviation-publisher', () => {
       await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
 
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
@@ -393,6 +394,7 @@ describe('deviation-publisher', () => {
       await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
 
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
@@ -416,7 +418,29 @@ describe('deviation-publisher', () => {
 
       expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
+    });
+
+    it('should defer rate-limited jobs without consuming their retry budget', async () => {
+      mockPublishDeviationJob.mockRejectedValue(
+        new Error('RATE_LIMITED: Wait 229ms - ADAPTIVE_DELAY')
+      );
+
+      const mockJob = {
+        id: 'job-123',
+        data: {
+          deviationId: 'dev-123',
+          userId: 'user-123',
+          uploadMode: 'single',
+        },
+        attemptsMade: 0,
+        opts: { attempts: 7 },
+      };
+
+      await expect(workerProcessor(mockJob)).rejects.toThrow('bullmq:rateLimitExceeded');
+      expect(mockWorkerRateLimit).toHaveBeenCalledWith(229);
+      expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
     });
 
     it('should pass queueStorageCleanup function to publishDeviationJob', async () => {
@@ -999,8 +1023,6 @@ describe('deviation-publisher', () => {
         },
       });
 
-      prisma.deviation.updateMany.mockResolvedValue({ count: 1 });
-
       const mockJob = {
         id: 'job-123',
         data: {
@@ -1015,8 +1037,12 @@ describe('deviation-publisher', () => {
       // Should throw after handling
       await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
 
-      // But should still have handled the error
-      expect(prisma.deviation.updateMany).toHaveBeenCalled();
+      // The schedule is preserved and the incident notification is claimed once.
+      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
+        data: { refreshTokenExpiredEmailSent: true },
+      });
     });
   });
 
@@ -1114,7 +1140,9 @@ describe('deviation-publisher', () => {
     });
 
     it('should provide working queueStorageCleanup function', async () => {
-      let capturedQueueStorageCleanup: Function | null = null;
+      let capturedQueueStorageCleanup:
+        | ((deviationId: string, userId: string) => Promise<void>)
+        | null = null;
 
       mockPublishDeviationJob.mockImplementation(async (job, deps) => {
         capturedQueueStorageCleanup = deps.queueStorageCleanup;

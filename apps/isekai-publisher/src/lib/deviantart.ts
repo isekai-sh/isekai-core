@@ -1,6 +1,7 @@
 import { prisma, User, Deviation, DeviationFile } from '../db/index.js';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { UploadMode } from '@isekai/shared';
+import { getDeviantArtAccessToken, stashUploadTitle } from '@isekai/shared';
 import { getS3Client, getStorageConfig } from '@isekai/shared/storage';
 
 // DeviantArt API response types
@@ -29,79 +30,17 @@ const s3Client = getS3Client();
 const storageConfig = getStorageConfig();
 
 export async function refreshTokenIfNeeded(user: User): Promise<string> {
-  const now = new Date();
-  const fiveMinutesFromNow = new Date(Date.now() + 5 * 60 * 1000);
-
-  // Check if refresh token itself is expired
-  if (user.refreshTokenExpiresAt && user.refreshTokenExpiresAt <= now) {
-    const error: any = new Error(
-      'REFRESH_TOKEN_EXPIRED: DeviantArt refresh token has expired. User must re-authenticate.'
-    );
-    error.code = 'REFRESH_TOKEN_EXPIRED';
-    error.userId = user.id;
-    error.username = user.username;
-    throw error;
-  }
-
-  // Check if access token is still valid
-  if (user.tokenExpiresAt > fiveMinutesFromNow) {
-    return user.accessToken;
-  }
-
-  console.log(`Refreshing access token for user ${user.id}`);
-
-  const response = await fetch(DEVIANTART_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: process.env.DEVIANTART_CLIENT_ID!,
-      client_secret: process.env.DEVIANTART_CLIENT_SECRET!,
-      refresh_token: user.refreshToken,
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    console.error('Token refresh failed:', errorText);
-
-    // Check if refresh token is invalid/expired
-    if (
-      response.status === 401 ||
-      errorText.toLowerCase().includes('invalid') ||
-      errorText.toLowerCase().includes('expired')
-    ) {
-      const expiredError: any = new Error(
-        'REFRESH_TOKEN_EXPIRED: DeviantArt refresh token is invalid. User must re-authenticate.'
-      );
-      expiredError.code = 'REFRESH_TOKEN_EXPIRED';
-      expiredError.userId = user.id;
-      expiredError.username = user.username;
-      throw expiredError;
-    }
-
-    throw new Error('Failed to refresh DeviantArt token');
-  }
-
-  const data = (await response.json()) as DeviantArtTokenResponse;
-  const { access_token, refresh_token, expires_in } = data;
-  const tokenExpiresAt = new Date(Date.now() + expires_in * 1000);
-
-  // When we successfully refresh, we also get a NEW refresh token with extended expiry
-  const refreshTokenExpiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000); // 90 days
-
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      accessToken: access_token,
-      refreshToken: refresh_token,
-      tokenExpiresAt,
-      refreshTokenExpiresAt,
-      lastRefreshTokenRefresh: new Date(),
+  return getDeviantArtAccessToken(user.id, {
+    prisma,
+    clientId: process.env.DEVIANTART_CLIENT_ID!,
+    clientSecret: process.env.DEVIANTART_CLIENT_SECRET!,
+    refreshTokenExpiryDays: 90,
+    logger: {
+      info: (message, context) => console.log(message, context || {}),
+      warn: (message, context) => console.warn(message, context || {}),
+      error: (message, context) => console.error(message, context || {}),
     },
   });
-
-  return access_token;
 }
 
 export interface RefreshTokenStatus {
@@ -174,7 +113,11 @@ async function uploadSingleFileToDeviantArt(
 
     // For multi-image deviations, use the main deviation title
     // For single files in multiple mode, could use original filename
-    formData.append('title', deviation.title);
+    // DeviantArt rejects Sta.sh titles longer than 50 UTF-8 bytes (despite
+    // describing the limit as characters). Keep Core's full title, but send
+    // the longest valid Unicode prefix to Sta.sh.
+    const stashTitle = stashUploadTitle(deviation.title);
+    formData.append('title', stashTitle);
 
     if (deviation.description) {
       formData.append('artist_comments', deviation.description);

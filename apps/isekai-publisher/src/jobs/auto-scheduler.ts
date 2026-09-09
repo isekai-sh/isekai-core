@@ -1,6 +1,10 @@
 import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
 import {
+  canonicalizeSubscriptionTierNames,
+  makeSubscriptionIdempotencyKey,
+} from '@isekai/shared';
+import {
   prisma,
   Automation,
   AutomationScheduleRule,
@@ -41,12 +45,16 @@ async function runAutoScheduler(): Promise<void> {
   try {
     // 1. Find all enabled automations with active rules
     const automations = await prisma.automation.findMany({
-      where: { enabled: true },
+      where: {
+        enabled: true,
+        user: { deviantArtAuthState: 'active' },
+      },
       include: {
         user: {
           select: {
             id: true,
             timezone: true,
+            deviantArtAuthState: true,
           },
         },
         scheduleRules: {
@@ -143,6 +151,24 @@ async function processAutomation(automation: AutomationWithRelations): Promise<v
 
     console.log(`[Auto-Scheduler] Will schedule ${countToSchedule} deviation(s)`);
 
+    if (automation.kind === 'subscription') {
+      const queued = await prepareDraftsForSubscribers(automation, countToSchedule);
+      await logExecution(
+        automation.id,
+        queued,
+        queued === 0
+          ? automation.subscriptionDryRun
+            ? 'No eligible drafts available'
+            : 'No dry-run-verified Sta.sh drafts available'
+          : null,
+        rulesToExecute[0].type
+      );
+      console.log(
+        `[Auto-Scheduler] Prepared ${queued}/${countToSchedule} draft(s) for subscriber submission`
+      );
+      return;
+    }
+
     // 4. Select drafts
     const drafts = await selectDrafts(automation, countToSchedule);
 
@@ -185,6 +211,317 @@ async function processAutomation(automation: AutomationWithRelations): Promise<v
   }
 }
 
+function subscriptionIdempotencyKey(
+  deviationId: string,
+  automation: AutomationWithRelations,
+  dryRun = automation.subscriptionDryRun
+): string {
+  return makeSubscriptionIdempotencyKey({
+    deviationId,
+    targetTierId: automation.subscriptionTierId,
+    primaryTierName: automation.subscriptionTierName!,
+    targetTierNames: subscriptionTargetTierNames(automation),
+    dryRun,
+  });
+}
+
+function subscriptionTargetTierNames(automation: AutomationWithRelations): string[] {
+  if (!automation.subscriptionTierName) {
+    throw new Error('Subscription workflow has no primary tier name');
+  }
+  return canonicalizeSubscriptionTierNames(
+    automation.subscriptionTargetTierNames?.length
+      ? automation.subscriptionTargetTierNames
+      : [automation.subscriptionTierName],
+    automation.subscriptionTierName
+  );
+}
+
+async function prepareDraftsForSubscribers(
+  automation: AutomationWithRelations,
+  count: number
+): Promise<number> {
+  if (!automation.subscriptionTierName) {
+    throw new Error('Subscription workflow has no target tier name');
+  }
+  const targetTierNames = subscriptionTargetTierNames(automation);
+  const requiresMultiTier = targetTierNames.length > 1;
+
+  // Prefer drafts already uploaded to Sta.sh. A live browser mutation is only
+  // eligible after a completed dry run captured the exact Sta.sh URL.
+  const stashedCandidates = await prisma.deviation.findMany({
+    where: {
+      userId: automation.userId,
+      status: 'draft',
+      stashItemId: { not: null },
+      AND: [
+        {
+          subscriptionQueues: {
+            none: {
+              targetTierName: automation.subscriptionTierName,
+              targetTierNames: { equals: targetTierNames },
+              dryRun: automation.subscriptionDryRun,
+              status: { in: ['pending', 'processing', 'completed'] },
+            },
+          },
+        },
+        {
+          subscriptionQueues: {
+            none: {
+              targetTierName: { not: automation.subscriptionTierName },
+              status: { in: ['pending', 'processing', 'completed'] },
+            },
+          },
+        },
+        ...(automation.subscriptionDryRun
+          ? []
+          : [
+              {
+                subscriptionQueues: {
+                  some: {
+                    targetTierName: automation.subscriptionTierName,
+                    targetTierNames: { equals: targetTierNames },
+                    dryRun: true,
+                    status: 'completed' as const,
+                  },
+                },
+              },
+            ]),
+      ],
+    },
+    orderBy:
+      automation.draftSelectionMethod === 'lifo'
+        ? { stashedAt: 'desc' }
+        : automation.draftSelectionMethod === 'fifo'
+          ? { stashedAt: 'asc' }
+          : { createdAt: 'asc' },
+    take: automation.draftSelectionMethod === 'random' ? 1000 : count * 3,
+    select: { id: true },
+  });
+
+  const ordered =
+    automation.draftSelectionMethod === 'random' ? shuffle(stashedCandidates) : stashedCandidates;
+  let queued = 0;
+
+  for (const candidate of ordered) {
+    if (queued >= count) break;
+    const result = await prisma.subscriptionQueue.createMany({
+      data: [
+        {
+          userId: automation.userId,
+          deviationId: candidate.id,
+          automationId: automation.id,
+          targetTierId: automation.subscriptionTierId,
+          targetTierName: automation.subscriptionTierName,
+          targetTierNames,
+          requiresMultiTier,
+          dryRun: automation.subscriptionDryRun,
+          idempotencyKey: subscriptionIdempotencyKey(candidate.id, automation),
+        },
+      ],
+      skipDuplicates: true,
+    });
+    queued += result.count;
+  }
+
+  // A live automation first creates a dry-run validation job for any Sta.sh
+  // draft that has not been verified yet. Completing that dry run atomically
+  // promotes the item into the live queue in the backend.
+  if (queued < count && !automation.subscriptionDryRun) {
+    const validationCandidates = await prisma.deviation.findMany({
+      where: {
+        userId: automation.userId,
+        status: 'draft',
+        stashItemId: { not: null },
+        AND: [
+          {
+            subscriptionQueues: {
+              none: {
+                targetTierName: automation.subscriptionTierName,
+                targetTierNames: { equals: targetTierNames },
+                dryRun: true,
+                status: { in: ['pending', 'processing', 'completed'] },
+              },
+            },
+          },
+          {
+            subscriptionQueues: {
+              none: {
+                targetTierName: { not: automation.subscriptionTierName },
+                status: { in: ['pending', 'processing', 'completed'] },
+              },
+            },
+          },
+        ],
+      },
+      orderBy:
+        automation.draftSelectionMethod === 'lifo'
+          ? { stashedAt: 'desc' }
+          : automation.draftSelectionMethod === 'fifo'
+            ? { stashedAt: 'asc' }
+            : { createdAt: 'asc' },
+      take: automation.draftSelectionMethod === 'random' ? 1000 : (count - queued) * 3,
+      select: { id: true },
+    });
+    const orderedValidations =
+      automation.draftSelectionMethod === 'random'
+        ? shuffle(validationCandidates)
+        : validationCandidates;
+
+    for (const candidate of orderedValidations) {
+      if (queued >= count) break;
+      const result = await prisma.subscriptionQueue.createMany({
+        data: [
+          {
+            userId: automation.userId,
+            deviationId: candidate.id,
+            automationId: automation.id,
+            targetTierId: automation.subscriptionTierId,
+            targetTierName: automation.subscriptionTierName,
+            targetTierNames,
+            requiresMultiTier,
+            dryRun: true,
+            idempotencyKey: subscriptionIdempotencyKey(candidate.id, automation, true),
+          },
+        ],
+        skipDuplicates: true,
+      });
+      queued += result.count;
+    }
+  }
+
+  // Fresh drafts always enter through Sta.sh and the browser dry-run gate.
+  // For live automations, the completion route creates the live queue item.
+  if (queued < count) {
+    const drafts = await selectDrafts(automation, count - queued);
+    for (const draft of drafts) {
+      try {
+        await stageDraftForSubscription(draft, automation);
+        queued++;
+      } catch (error) {
+        console.error(
+          `[Auto-Scheduler] Failed to stage draft ${draft.id} for subscription:`,
+          error
+        );
+        await prisma.deviation.updateMany({
+          where: { id: draft.id, status: 'draft', stashItemId: null },
+          data: { scheduledAt: null },
+        });
+      }
+    }
+  }
+
+  return queued;
+}
+
+/**
+ * Queue a controlled batch for an existing subscription automation without
+ * evaluating its recurring schedule. Intended for operator-run backfills.
+ * The automation lock and normal dry-run promotion pipeline are preserved.
+ */
+export async function runSubscriptionAutomationBatch(
+  automationId: string,
+  count: number
+): Promise<number> {
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    throw new Error('Subscription batch count must be an integer between 1 and 100');
+  }
+
+  const automation = await prisma.automation.findUnique({
+    where: { id: automationId },
+    include: {
+      user: { select: { id: true, timezone: true, deviantArtAuthState: true } },
+      scheduleRules: { where: { enabled: true }, orderBy: { priority: 'asc' } },
+      defaultValues: true,
+    },
+  });
+
+  if (!automation || automation.kind !== 'subscription') {
+    throw new Error('Subscription automation not found');
+  }
+  if (!automation.enabled) {
+    throw new Error('Subscription automation is disabled');
+  }
+  if (automation.user.deviantArtAuthState !== 'active') {
+    throw new Error('DeviantArt authorization is not active');
+  }
+
+  const lockCutoff = new Date(Date.now() - 5 * 60 * 1000);
+  const lock = await prisma.automation.updateMany({
+    where: {
+      id: automation.id,
+      OR: [
+        { isExecuting: false },
+        { lastExecutionLock: null },
+        { lastExecutionLock: { lt: lockCutoff } },
+      ],
+    },
+    data: { isExecuting: true, lastExecutionLock: new Date() },
+  });
+  if (lock.count === 0) throw new Error('Subscription automation is already executing');
+
+  try {
+    const queued = await prepareDraftsForSubscribers(automation as AutomationWithRelations, count);
+    await logExecution(
+      automation.id,
+      queued,
+      queued === 0 ? 'No eligible drafts available for manual backfill' : null,
+      'manual_backfill'
+    );
+    return queued;
+  } finally {
+    await prisma.automation.update({
+      where: { id: automation.id },
+      data: { isExecuting: false, lastExecutionLock: null },
+    });
+  }
+}
+
+async function stageDraftForSubscription(
+  draft: any,
+  automation: AutomationWithRelations
+): Promise<void> {
+  const defaultUpdates = automationDefaultUpdates(draft, automation);
+  const targetTierNames = subscriptionTargetTierNames(automation);
+  const now = new Date();
+  const jitterRange = automation.jitterMaxSeconds - automation.jitterMinSeconds;
+  const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * (jitterRange + 1));
+  const actualPublishAt = new Date(now.getTime() + jitterSeconds * 1000);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.subscriptionQueue.create({
+      data: {
+        userId: automation.userId,
+        deviationId: draft.id,
+        automationId: automation.id,
+        targetTierId: automation.subscriptionTierId,
+        targetTierName: automation.subscriptionTierName!,
+        targetTierNames,
+        requiresMultiTier: targetTierNames.length > 1,
+        dryRun: true,
+        idempotencyKey: subscriptionIdempotencyKey(draft.id, automation, true),
+      },
+    });
+
+    await tx.deviation.update({
+      where: { id: draft.id },
+      data: {
+        ...defaultUpdates,
+        status: 'scheduled',
+        stashOnly: true,
+        scheduledAt: now,
+        jitterSeconds,
+        actualPublishAt,
+        automationId: automation.id,
+      },
+    });
+  });
+
+  // If Redis is temporarily unavailable, the past-due recovery worker sees
+  // the persisted scheduled row and safely enqueues it later.
+  await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
+}
+
 /**
  * Evaluate which schedule rules should trigger based on current time
  * Uses user's timezone for time and day calculations
@@ -213,8 +550,10 @@ async function evaluateScheduleRules(
     }
 
     if (rule.type === 'fixed_time') {
-      // Check if current time matches timeOfDay (within 5-minute window, in user's timezone)
-      if (rule.timeOfDay && isTimeMatch(currentTime, rule.timeOfDay)) {
+      const scheduledFor = rule.timeOfDay
+        ? fixedTimeOccurrence(nowInUserTz, currentTime, rule.timeOfDay, userTimezone)
+        : null;
+      if (scheduledFor && (await claimFixedTimeOccurrence(rule.id, scheduledFor))) {
         triggeredRules.push(rule);
       }
     } else if (rule.type === 'fixed_interval') {
@@ -232,6 +571,28 @@ async function evaluateScheduleRules(
   }
 
   return triggeredRules;
+}
+
+function fixedTimeOccurrence(
+  nowInUserTz: Date,
+  currentTime: string,
+  targetTime: string,
+  userTimezone: string
+): Date | null {
+  if (!isTimeMatch(currentTime, targetTime)) return null;
+
+  const [targetHour, targetMinute] = targetTime.split(':').map(Number);
+  const occurrenceInUserTz = new Date(nowInUserTz);
+  occurrenceInUserTz.setHours(targetHour, targetMinute, 0, 0);
+  return dateFnsTz.fromZonedTime(occurrenceInUserTz, userTimezone);
+}
+
+async function claimFixedTimeOccurrence(ruleId: string, scheduledFor: Date): Promise<boolean> {
+  const claimed = await prisma.automationScheduleOccurrence.createMany({
+    data: [{ ruleId, scheduledFor }],
+    skipDuplicates: true,
+  });
+  return claimed.count === 1;
 }
 
 /**
@@ -322,7 +683,7 @@ function calculateScheduleCount(rules: AutomationScheduleRule[]): number {
 
   for (const rule of rules) {
     if (rule.type === 'fixed_time') {
-      count += 1; // Schedule 1 per fixed time trigger
+      count += rule.deviationsPerInterval || 1;
     } else if (rule.type === 'fixed_interval') {
       count += rule.deviationsPerInterval || 1;
     } else if (rule.type === 'daily_quota') {
@@ -436,7 +797,15 @@ async function findDraftCandidates(
     userId: automation.userId,
     status: 'draft',
     scheduledAt: null,
+    stashItemId: null,
     files: { some: {} },
+    ...(automation.kind === 'subscription'
+      ? {
+          subscriptionQueues: {
+            none: { status: { in: ['pending', 'processing', 'completed'] } },
+          },
+        }
+      : {}),
     ...effectiveCurationFilter(curationTier),
   };
 
@@ -489,24 +858,31 @@ function isEmpty(value: any): boolean {
   return false;
 }
 
+function automationDefaultUpdates(
+  draft: any,
+  automation: AutomationWithRelations
+): Record<string, any> {
+  const updates: Record<string, any> = {};
+
+  for (const defaultValue of automation.defaultValues) {
+    const fieldName = defaultValue.fieldName;
+    const shouldApply = defaultValue.applyIfEmpty ? isEmpty(draft[fieldName]) : true;
+
+    if (shouldApply) {
+      updates[fieldName] = defaultValue.value;
+    }
+  }
+
+  return updates;
+}
+
 /**
  * Schedule a single draft
  * Uses transaction to ensure atomicity - if queueing fails, deviation is not marked as scheduled
  */
 async function scheduleDraft(draft: any, automation: AutomationWithRelations): Promise<void> {
   // 1. Apply default values
-  const updates: any = {};
-
-  for (const defaultValue of automation.defaultValues) {
-    const fieldName = defaultValue.fieldName;
-    const currentValue = draft[fieldName];
-
-    const shouldApply = defaultValue.applyIfEmpty ? isEmpty(currentValue) : true;
-
-    if (shouldApply) {
-      updates[fieldName] = defaultValue.value;
-    }
-  }
+  const updates = automationDefaultUpdates(draft, automation);
 
   // Force protection defaults if sale queue is enabled
   if (automation.autoAddToSaleQueue && automation.saleQueuePresetId) {
@@ -521,9 +897,11 @@ async function scheduleDraft(draft: any, automation: AutomationWithRelations): P
     updates.allowFreeDownload = false;
   }
 
-  // Apply Sta.sh-only default if draft doesn't have explicit value
-  if (draft.stashOnly === null || draft.stashOnly === undefined) {
-    updates.stashOnly = automation.stashOnlyByDefault;
+  // An enabled Sta.sh-only workflow always targets Sta.sh. The database field
+  // is non-nullable and defaults to false, so a null-only check could never
+  // apply this automation setting to newly created drafts.
+  if (automation.stashOnlyByDefault) {
+    updates.stashOnly = true;
   }
 
   // 2. Calculate schedule time using jitter only (no random offset)

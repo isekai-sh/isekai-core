@@ -37,6 +37,7 @@ import { comfyuiRouter } from './routes/comfyui.js';
 import { reviewRouter } from './routes/review.js';
 import { pricePresetsRouter } from './routes/price-presets.js';
 import { saleQueueRouter } from './routes/sale-queue.js';
+import { subscriptionQueueRouter } from './routes/subscription-queue.js';
 import { automationsRouter } from './routes/automations.js';
 import { automationScheduleRulesRouter } from './routes/automation-schedule-rules.js';
 import { automationDefaultValuesRouter } from './routes/automation-default-values.js';
@@ -154,6 +155,7 @@ async function startServer() {
   app.use('/api/dashboard', authMiddleware, dashboardRouter); // Operational dashboard
   app.use('/api/price-presets', authMiddleware, pricePresetsRouter); // Price preset management
   app.use('/api/sale-queue', hybridAuthMiddleware, saleQueueRouter); // Sale queue management (supports session + API key)
+  app.use('/api/subscription-queue', hybridAuthMiddleware, subscriptionQueueRouter);
   app.use('/api/automations', authMiddleware, automationsRouter); // Automation management
   app.use('/api/automation-schedule-rules', authMiddleware, automationScheduleRulesRouter); // Automation schedule rules
   app.use('/api/automation-default-values', authMiddleware, automationDefaultValuesRouter); // Automation default values

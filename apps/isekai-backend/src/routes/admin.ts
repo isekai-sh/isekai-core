@@ -52,6 +52,60 @@ router.get('/team', async (req, res) => {
   }
 });
 
+// GET /api/admin/account-health - Provider-safe OAuth status for every account.
+// Never return access tokens, refresh tokens, or token fingerprints.
+router.get('/account-health', async (_req, res) => {
+  try {
+    const checkedAt = new Date();
+    const users = await prisma.user.findMany({
+      orderBy: { username: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        avatarUrl: true,
+        deviantArtAuthState: true,
+        tokenExpiresAt: true,
+        refreshTokenExpiresAt: true,
+        lastTokenValidatedAt: true,
+        lastRefreshTokenRefresh: true,
+        lastRefreshAttemptAt: true,
+        authFailureCode: true,
+        authFailureAt: true,
+        _count: {
+          select: {
+            deviations: { where: { status: 'scheduled' } },
+            automations: { where: { enabled: true } },
+          },
+        },
+      },
+    });
+
+    res.json({
+      checkedAt: checkedAt.toISOString(),
+      accounts: users.map((user) => ({
+        id: user.id,
+        username: user.username,
+        avatarUrl: user.avatarUrl,
+        state: user.deviantArtAuthState,
+        needsReauth:
+          user.deviantArtAuthState === 'reauth_required' || user.refreshTokenExpiresAt <= checkedAt,
+        accessTokenExpiresAt: user.tokenExpiresAt.toISOString(),
+        refreshTokenEstimatedExpiresAt: user.refreshTokenExpiresAt.toISOString(),
+        lastValidatedAt: user.lastTokenValidatedAt?.toISOString() || null,
+        lastSuccessfulRefreshAt: user.lastRefreshTokenRefresh?.toISOString() || null,
+        lastRefreshAttemptAt: user.lastRefreshAttemptAt?.toISOString() || null,
+        failureCode: user.authFailureCode,
+        failureAt: user.authFailureAt?.toISOString() || null,
+        scheduledCount: user._count.deviations,
+        enabledAutomationCount: user._count.automations,
+      })),
+    });
+  } catch (error) {
+    logger.error('Failed to list DeviantArt account health', { error });
+    res.status(500).json({ error: 'Failed to list account health' });
+  }
+});
+
 // DELETE /api/admin/team/:id - Remove a team member (with full cleanup)
 router.delete('/team/:id', async (req, res) => {
   try {

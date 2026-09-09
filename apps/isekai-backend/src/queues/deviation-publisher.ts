@@ -15,19 +15,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Queue, Worker, Job, QueueEvents } from 'bullmq';
+import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
-import { prisma } from '../db/index.js';
-import { publishToDeviantArt } from '../lib/deviantart.js';
 import type { UploadMode } from '@isekai/shared';
-import { publishDeviationJob } from '@isekai/shared';
-import { ErrorCategorizer } from '../lib/error-categorizer.js';
-import { StructuredLogger } from '../lib/structured-logger.js';
-import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
-import { PublisherMetricsCollector } from '../lib/publisher-metrics.js';
-import { CircuitBreaker, withCircuitBreaker } from '../lib/circuit-breaker.js';
 
-const redisUrl = process.env.REDIS_URL!;
+const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 
 const connection = new Redis(redisUrl, {
   maxRetriesPerRequest: null,
@@ -43,11 +35,6 @@ export interface DeviationPublishJobData {
   userId: string;
   uploadMode: UploadMode;
 }
-
-// Initialize managers
-const errorCategorizer = new ErrorCategorizer();
-const rateLimiter = new AdaptiveRateLimiter(connection);
-const metricsCollector = new PublisherMetricsCollector(connection);
 
 // Custom backoff strategy that respects rate limit Retry-After headers
 function calculateBackoff(attemptsMade: number, err: Error): number {
@@ -101,75 +88,6 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
     },
   },
 });
-
-// Worker to process publishing jobs using shared publisher core
-export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
-  'deviation-publisher',
-  async (job: Job<DeviationPublishJobData>) => {
-    // Use shared publisher core with BE-specific dependencies
-    return await publishDeviationJob(job, {
-      prisma,
-      logger: StructuredLogger,
-      rateLimiter,
-      metricsCollector,
-      CircuitBreaker,
-      withCircuitBreaker,
-      publishToDeviantArt,
-      queueStorageCleanup: async (deviationId: string, userId: string) => {
-        const { queueStorageCleanup } = await import('./storage-cleanup.js');
-        await queueStorageCleanup(deviationId, userId);
-      },
-      errorCategorizer,
-    });
-  },
-  {
-    connection,
-    // Lower concurrency to prevent multiple API calls at once
-    // DeviantArt rate limits are per OAuth token (per user)
-    concurrency: parseInt(process.env.PUBLISHER_CONCURRENCY || '2'),
-    // Lock duration (replaces timeout from Queue options)
-    lockDuration: parseInt(process.env.PUBLISHER_JOB_TIMEOUT_MS || '1200000'), // 20 minutes
-    // Stalled job detection (moved from Queue settings)
-    stalledInterval: parseInt(process.env.PUBLISHER_STALE_CHECK_INTERVAL_MS || '60000'),
-    maxStalledCount: parseInt(process.env.PUBLISHER_MAX_STALLED_COUNT || '2'),
-    limiter: {
-      // Limit job pickup rate to space out API calls
-      // 2 jobs per second = minimum 500ms between starts
-      max: parseInt(process.env.PUBLISHER_LIMITER_MAX || '2'),
-      duration: 1000,
-    },
-  }
-);
-
-// Event handlers
-deviationPublisherWorker.on('completed', (job, result) => {
-  const logger = StructuredLogger.createJobLogger(job);
-  logger.info('Job completed successfully', { result });
-});
-
-deviationPublisherWorker.on('failed', (job, err) => {
-  if (!job) return;
-  const logger = StructuredLogger.createJobLogger(job);
-  logger.error('Job failed permanently', err);
-});
-
-deviationPublisherWorker.on('stalled', (jobId) => {
-  console.error(`[Publisher] Job ${jobId} stalled - may be stuck`);
-  metricsCollector.recordStalledJob(jobId);
-});
-
-deviationPublisherWorker.on('error', (err) => {
-  console.error('[Publisher] Worker error:', err);
-});
-
-// Periodic metrics logging (every 5 minutes)
-setInterval(
-  () => {
-    const metrics = metricsCollector.getMetrics('5min');
-    console.log('[Publisher] Metrics:', JSON.stringify(metrics, null, 2));
-  },
-  5 * 60 * 1000
-);
 
 // Helper function to schedule a deviation with jitter
 export async function scheduleDeviation(
@@ -262,33 +180,7 @@ export async function cancelScheduledDeviation(deviationId: string) {
 
 // Graceful shutdown
 process.on('SIGTERM', async () => {
-  console.log('[Publisher] Shutting down worker gracefully...');
-
-  // Stop accepting new jobs
-  await deviationPublisherWorker.pause();
-
-  // Wait for active jobs to complete (max 30s)
-  const activeJobs = await deviationPublisherQueue.getJobs(['active']);
-  if (activeJobs.length > 0) {
-    console.log(`[Publisher] Waiting for ${activeJobs.length} active jobs to complete...`);
-    await Promise.race([
-      Promise.all(
-        activeJobs.map((job) =>
-          job.waitUntilFinished(new QueueEvents(deviationPublisherQueue.name, { connection }))
-        )
-      ),
-      new Promise((resolve) => setTimeout(resolve, 30000)),
-    ]);
-  }
-
-  // Shutdown metrics collector
-  await metricsCollector.shutdown();
-
-  // Close worker and connections
-  await deviationPublisherWorker.close();
+  console.log('[Deviation Publisher] Closing backend queue producer...');
   await deviationPublisherQueue.close();
   await connection.quit();
-
-  console.log('[Publisher] Shutdown complete');
-  process.exit(0);
 });

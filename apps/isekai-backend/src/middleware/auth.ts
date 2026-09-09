@@ -23,6 +23,9 @@ declare module 'express-session' {
   interface SessionData {
     userId?: string;
     instanceUserRole?: string;
+    oauthState?: string;
+    oauthCodeVerifier?: string;
+    oauthReauthUserId?: string;
   }
 }
 

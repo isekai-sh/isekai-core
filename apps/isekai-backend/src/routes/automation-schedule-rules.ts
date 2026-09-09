@@ -35,6 +35,7 @@ const createRuleSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('fixed_time'),
     timeOfDay: timeOfDaySchema,
+    deviationsPerInterval: z.number().int().min(1).max(100).default(1),
     daysOfWeek: daysOfWeekSchema,
     priority: z.number().int().default(0),
     enabled: z.boolean().default(true),
@@ -129,6 +130,7 @@ router.post('/', async (req, res) => {
   // Add type-specific fields
   if (ruleData.type === 'fixed_time') {
     createData.timeOfDay = ruleData.timeOfDay;
+    createData.deviationsPerInterval = ruleData.deviationsPerInterval;
   } else if (ruleData.type === 'fixed_interval') {
     createData.intervalMinutes = ruleData.intervalMinutes;
     createData.deviationsPerInterval = ruleData.deviationsPerInterval;
@@ -169,7 +171,6 @@ router.patch('/:id', async (req, res) => {
   if (rule.type === 'fixed_time') {
     if (
       data.intervalMinutes !== undefined ||
-      data.deviationsPerInterval !== undefined ||
       data.dailyQuota !== undefined
     ) {
       throw new AppError(400, 'Cannot set interval or quota fields on fixed_time rule');

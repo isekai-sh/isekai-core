@@ -15,7 +15,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { logger } from '../lib/logger.js';
@@ -27,29 +29,51 @@ const DEVIANTART_AUTH_URL = 'https://www.deviantart.com/oauth2/authorize';
 const DEVIANTART_TOKEN_URL = 'https://www.deviantart.com/oauth2/token';
 const DEVIANTART_API_URL = 'https://www.deviantart.com/api/v1/oauth2';
 
-// Redirect to DeviantArt OAuth
-router.get('/deviantart', (req, res) => {
-  logger.debug('OAuth redirect initiated', {
-    clientId: process.env.DEVIANTART_CLIENT_ID,
-    redirectUri: process.env.DEVIANTART_REDIRECT_URI,
-  });
+const tokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+  refresh_token: z.string().min(1),
+  expires_in: z.number().positive(),
+});
+
+function buildAuthorizationUrl(req: Request): string {
+  const state = randomBytes(32).toString('base64url');
+  const verifier = randomBytes(48).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+
+  req.session.oauthState = state;
+  req.session.oauthCodeVerifier = verifier;
 
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: process.env.DEVIANTART_CLIENT_ID!,
     redirect_uri: process.env.DEVIANTART_REDIRECT_URI!,
     scope: 'user browse stash publish note message gallery',
+    state,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
   });
+  return `${DEVIANTART_AUTH_URL}?${params}`;
+}
 
-  const authUrl = `${DEVIANTART_AUTH_URL}?${params}`;
-  logger.debug('Redirecting to DeviantArt OAuth', { authUrl });
-  res.redirect(authUrl);
+function validOAuthState(expected: string | undefined, received: unknown): received is string {
+  if (!expected || typeof received !== 'string') return false;
+  const expectedBuffer = Buffer.from(expected);
+  const receivedBuffer = Buffer.from(received);
+  return (
+    expectedBuffer.length === receivedBuffer.length &&
+    timingSafeEqual(expectedBuffer, receivedBuffer)
+  );
+}
+
+// Redirect to DeviantArt OAuth
+router.get('/deviantart', (req, res) => {
+  delete req.session.oauthReauthUserId;
+  res.redirect(buildAuthorizationUrl(req));
 });
 
 // OAuth callback
 router.get('/deviantart/callback', async (req, res) => {
-  logger.debug('OAuth callback received', { query: req.query });
-  const { code, error } = req.query;
+  const { code, error, state } = req.query;
 
   if (error) {
     logger.error('OAuth error received from DeviantArt', { error });
@@ -60,6 +84,17 @@ router.get('/deviantart/callback', async (req, res) => {
     logger.warn('OAuth callback missing authorization code');
     return res.redirect(`${process.env.FRONTEND_URL}/callback?error=missing_code`);
   }
+
+  if (!validOAuthState(req.session.oauthState, state) || !req.session.oauthCodeVerifier) {
+    logger.warn('OAuth callback rejected due to invalid state');
+    return res.redirect(`${process.env.FRONTEND_URL}/callback?error=invalid_state`);
+  }
+
+  const codeVerifier = req.session.oauthCodeVerifier;
+  const reauthUserId = req.session.oauthReauthUserId;
+  delete req.session.oauthState;
+  delete req.session.oauthCodeVerifier;
+  delete req.session.oauthReauthUserId;
 
   try {
     // Exchange code for tokens
@@ -72,6 +107,7 @@ router.get('/deviantart/callback', async (req, res) => {
         client_secret: process.env.DEVIANTART_CLIENT_SECRET!,
         redirect_uri: process.env.DEVIANTART_REDIRECT_URI!,
         code,
+        code_verifier: codeVerifier,
       }),
     });
 
@@ -79,7 +115,7 @@ router.get('/deviantart/callback', async (req, res) => {
       throw new Error('Failed to exchange code for token');
     }
 
-    const tokenData = await tokenResponse.json();
+    const tokenData = tokenResponseSchema.parse(await tokenResponse.json());
     const { access_token, refresh_token, expires_in } = tokenData;
 
     // Fetch user info
@@ -115,6 +151,14 @@ router.get('/deviantart/callback', async (req, res) => {
     const existingUser = await prisma.user.findUnique({
       where: { deviantartId: userData.userid },
     });
+
+    if (reauthUserId && existingUser?.id !== reauthUserId) {
+      logger.warn('OAuth reconnect used a different DeviantArt account', {
+        expectedUserId: reauthUserId,
+        receivedUsername: userData.username,
+      });
+      return res.redirect(`${process.env.FRONTEND_URL}/callback?error=wrong_account`);
+    }
 
     // Check instance user for admin system
     const existingInstanceUser = await prisma.instanceUser.findUnique({
@@ -173,6 +217,14 @@ router.get('/deviantart/callback', async (req, res) => {
           refreshTokenWarningEmailSent: false,
           refreshTokenExpiredEmailSent: false,
           lastRefreshTokenRefresh: null,
+          deviantArtAuthState: 'active',
+          credentialVersion: { increment: 1 },
+          lastTokenValidatedAt: new Date(),
+          lastRefreshAttemptAt: null,
+          authFailureCode: null,
+          authFailureAt: null,
+          refreshLeaseOwner: null,
+          refreshLeaseExpiresAt: null,
           updatedAt: new Date(),
         },
       });
@@ -187,6 +239,7 @@ router.get('/deviantart/callback', async (req, res) => {
           refreshToken: refresh_token,
           tokenExpiresAt,
           refreshTokenExpiresAt,
+          lastTokenValidatedAt: new Date(),
         },
       });
       userId = newUser.id;
@@ -228,6 +281,37 @@ router.get('/deviantart/callback', async (req, res) => {
     // Set session
     req.session.userId = userId;
     req.session.instanceUserRole = instanceUserRole;
+
+    // Resume any scheduled work preserved during an authorization incident.
+    // Queue failures are logged and left for the publisher's recovery loop.
+    if (existingUser?.deviantArtAuthState === 'reauth_required') {
+      const { scheduleDeviation } = await import('../queues/deviation-publisher.js');
+      const scheduled = await prisma.deviation.findMany({
+        where: { userId, status: 'scheduled' },
+        select: {
+          id: true,
+          userId: true,
+          uploadMode: true,
+          actualPublishAt: true,
+          scheduledAt: true,
+        },
+      });
+      for (const deviation of scheduled) {
+        try {
+          await scheduleDeviation(
+            deviation.id,
+            deviation.userId,
+            deviation.actualPublishAt || deviation.scheduledAt || new Date(),
+            deviation.uploadMode
+          );
+        } catch (queueError) {
+          logger.error('Failed to resume scheduled deviation after OAuth reconnect', {
+            deviationId: deviation.id,
+            error: queueError instanceof Error ? queueError.message : String(queueError),
+          });
+        }
+      }
+    }
 
     // Save session before redirecting (critical for preventing race conditions)
     req.session.save((err) => {
@@ -274,10 +358,14 @@ router.get('/me', authMiddleware, async (req, res) => {
     isAdmin: instanceUser?.role === 'admin',
     // Token status
     tokenStatus: {
-      isValid: user.refreshTokenExpiresAt > now,
+      isValid: user.deviantArtAuthState === 'active' && user.refreshTokenExpiresAt > now,
       expiresAt: user.refreshTokenExpiresAt.toISOString(),
       daysUntilExpiry: Math.max(0, daysUntilTokenExpiry),
-      needsReauth: user.refreshTokenExpiresAt <= now,
+      needsReauth:
+        user.deviantArtAuthState === 'reauth_required' || user.refreshTokenExpiresAt <= now,
+      state: user.deviantArtAuthState,
+      lastValidatedAt: user.lastTokenValidatedAt?.toISOString() || null,
+      failureCode: user.authFailureCode,
     },
   });
 });
@@ -290,7 +378,7 @@ router.get('/token-status', authMiddleware, (req, res) => {
     (user.refreshTokenExpiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
   );
 
-  const isValid = user.refreshTokenExpiresAt > now;
+  const isValid = user.deviantArtAuthState === 'active' && user.refreshTokenExpiresAt > now;
   const isExpiringSoon = daysUntilExpiry <= 14;
   const needsReauth = !isValid;
 
@@ -300,21 +388,17 @@ router.get('/token-status', authMiddleware, (req, res) => {
     needsReauth,
     expiresAt: user.refreshTokenExpiresAt.toISOString(),
     daysUntilExpiry: Math.max(0, daysUntilExpiry),
+    state: user.deviantArtAuthState,
+    lastValidatedAt: user.lastTokenValidatedAt?.toISOString() || null,
+    failureCode: user.authFailureCode,
   });
 });
 
 // Trigger manual re-authentication
 router.post('/reauth', authMiddleware, (req, res) => {
-  // Return the OAuth URL for re-authentication
-  const params = new URLSearchParams({
-    response_type: 'code',
-    client_id: process.env.DEVIANTART_CLIENT_ID!,
-    redirect_uri: process.env.DEVIANTART_REDIRECT_URI!,
-    scope: 'user browse stash publish note message gallery',
-  });
-
+  req.session.oauthReauthUserId = req.user!.id;
   res.json({
-    authUrl: `${DEVIANTART_AUTH_URL}?${params}`,
+    authUrl: buildAuthorizationUrl(req),
   });
 });
 

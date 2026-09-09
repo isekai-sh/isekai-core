@@ -16,6 +16,7 @@
  */
 
 import type { Job } from 'bullmq';
+import { UnrecoverableError } from 'bullmq';
 import type {
   PublisherDependencies,
   DeviationPublishJobData,
@@ -312,7 +313,8 @@ export async function publishDeviationJob(
 
       // STEP 3.5: Check for Sta.sh-only mode (only submit to Sta.sh, don't publish)
       if (deviation.stashOnly && deviation.stashItemId) {
-        // Already submitted to Sta.sh, mark as "published" (but only in Sta.sh)
+        // Already submitted to Sta.sh. Keep the local record in Drafts while
+        // the browser-side subscription workflow is pending.
         logger.info('Deviation already in Sta.sh (Sta.sh-only mode), skipping publish', {
           stashItemId: deviation.stashItemId,
         });
@@ -320,10 +322,12 @@ export async function publishDeviationJob(
         await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
-            status: 'published',
-            publishedAt: new Date(),
+            status: 'draft',
+            stashOnly: false,
+            stashedAt: deviation.stashedAt ?? new Date(),
+            scheduledAt: null,
+            actualPublishAt: null,
             errorMessage: null,
-            postCountIncremented: true,
             updatedAt: new Date(),
           },
         });
@@ -362,13 +366,17 @@ export async function publishDeviationJob(
 
       // STEP 5: Atomic post-publish updates (CRITICAL - prevents ghost posts and double-counting)
       await deps.prisma.$transaction(async (tx) => {
-        // 5a. Mark as published with DeviantArt IDs
-        // For Sta.sh-only mode, only stashItemId is set (deviationId and URL remain null)
+        // 5a. Sta.sh is intermediate storage. Keep the Core item as a draft
+        // (with Sta.sh metadata) until the browser verifies tier submission.
         await tx.deviation.update({
           where: { id: deviationId },
           data: {
-            status: 'published',
-            publishedAt: new Date(),
+            status: deviation.stashOnly ? 'draft' : 'published',
+            stashOnly: deviation.stashOnly ? false : deviation.stashOnly,
+            stashedAt: deviation.stashOnly ? new Date() : deviation.stashedAt,
+            publishedAt: deviation.stashOnly ? null : new Date(),
+            scheduledAt: deviation.stashOnly ? null : deviation.scheduledAt,
+            actualPublishAt: deviation.stashOnly ? null : deviation.actualPublishAt,
             ...(deviation.stashOnly
               ? {
                   // Sta.sh-only mode: store stash item ID
@@ -380,43 +388,49 @@ export async function publishDeviationJob(
                   deviationUrl: primaryResult.url,
                 }),
             errorMessage: null,
-            postCountIncremented: true, // NEW: Mark post count as incremented
+            postCountIncremented: deviation.stashOnly ? deviation.postCountIncremented : true,
             updatedAt: new Date(),
           },
         });
 
-        // 5b. Increment user's posts count ONLY if not already incremented (idempotent)
-        const postsIncrement = uploadMode === 'multiple' ? deviation.files.length : 1;
+        if (!deviation.stashOnly) {
+          // 5b. Increment user's posts count ONLY if not already incremented (idempotent)
+          const postsIncrement = uploadMode === 'multiple' ? deviation.files.length : 1;
 
-        // Use updateMany with condition to ensure idempotency
-        const incrementResult = await tx.deviation.updateMany({
-          where: {
-            id: deviationId,
-            postCountIncremented: false, // Guard: only update if flag is false
-          },
-          data: {
-            postCountIncremented: true,
-          },
-        });
+          // Use updateMany with condition to ensure idempotency
+          const incrementResult = await tx.deviation.updateMany({
+            where: {
+              id: deviationId,
+              postCountIncremented: false, // Guard: only update if flag is false
+            },
+            data: {
+              postCountIncremented: true,
+            },
+          });
 
-        // Post count tracking removed (open-source version)
+          // Post count tracking removed (open-source version)
 
-        // 5c. Auto-create sale queue if automation enabled it
-        await autoCreateSaleQueue(deviation, tx, logger);
+          // 5c. Auto-create sale queue if automation enabled it
+          await autoCreateSaleQueue(deviation, tx, logger);
+        }
       });
 
       // STEP 6: Queue storage cleanup (fire-and-forget, separate queue with retries)
       // Don't fail the job if storage cleanup queueing fails - the deviation is already published
-      try {
-        await deps.queueStorageCleanup(deviationId, userId);
-      } catch (cleanupError) {
-        logger.warn(
-          'Failed to queue storage cleanup - will not retry, files will remain in storage',
-          {
-            cleanupError: cleanupError instanceof Error ? cleanupError.message : 'Unknown error',
-            deviationId,
-          }
-        );
+      // Keep local originals for stashed items until subscriber submission has
+      // been verified. They remain useful for reconciliation and recovery.
+      if (!deviation.stashOnly) {
+        try {
+          await deps.queueStorageCleanup(deviationId, userId);
+        } catch (cleanupError) {
+          logger.warn(
+            'Failed to queue storage cleanup - will not retry, files will remain in storage',
+            {
+              cleanupError: cleanupError instanceof Error ? cleanupError.message : 'Unknown error',
+              deviationId,
+            }
+          );
+        }
       }
 
       // Record success
@@ -461,21 +475,51 @@ export async function publishDeviationJob(
         );
       }
 
-      // Check if we should retry
-      const isFinalAttempt = attemptNumber >= (job.opts.attempts || 7);
+      const categoryMaxAttempts = categorized.retryStrategy?.maxAttempts ?? 0;
+      const configuredMaxAttempts = job.opts.attempts || 7;
+      const allowedAttempts = categorized.isRetryable
+        ? Math.min(configuredMaxAttempts, Math.max(1, categoryMaxAttempts))
+        : 1;
+      const shouldRetry = categorized.isRetryable && attemptNumber < allowedAttempts;
+      const isAuthBlocked = categorized.category === 'REFRESH_TOKEN_EXPIRED';
 
-      if (isFinalAttempt) {
-        // Update deviation back to draft after all retries so user can try again
+      if (!shouldRetry) {
+        // Authentication failures are account-level. Preserve the scheduled
+        // item so reconnecting can resume it instead of silently losing the
+        // intended schedule. Other terminal failures return to Draft.
         await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
-            status: 'draft',
-            errorMessage: error instanceof Error ? error.message : 'Unknown error',
+            status: isAuthBlocked ? 'scheduled' : 'draft',
+            ...(deviation.stashOnly && !isAuthBlocked
+              ? { stashOnly: false, scheduledAt: null, actualPublishAt: null }
+              : {}),
+            errorMessage: isAuthBlocked
+              ? 'Publishing is paused until this DeviantArt account is reconnected.'
+              : error instanceof Error
+                ? error.message
+                : 'Unknown error',
             updatedAt: new Date(),
           },
         });
 
-        logger.error('Job failed after all retries, status reset to draft');
+        if (deviation.stashOnly && !isAuthBlocked) {
+          await deps.prisma.subscriptionQueue.updateMany({
+            where: { deviationId, status: 'pending' },
+            data: {
+              status: 'failed',
+              errorMessage:
+                error instanceof Error ? error.message : 'Sta.sh upload failed',
+              completedAt: new Date(),
+            },
+          });
+        }
+
+        logger.error(
+          isAuthBlocked
+            ? 'Publishing blocked by account authorization; scheduled item preserved'
+            : 'Job reached its retry limit; status reset to draft'
+        );
       } else {
         // Reset to scheduled status for retry
         await deps.prisma.deviation.update({
@@ -489,11 +533,19 @@ export async function publishDeviationJob(
 
         logger.info('Job will retry', {
           nextAttempt: attemptNumber + 1,
-          maxAttempts: job.opts.attempts,
+          maxAttempts: allowedAttempts,
         });
       }
 
-      throw error; // Re-throw to trigger BullMQ retry
+      if (!shouldRetry) {
+        const terminalError = new UnrecoverableError(
+          error instanceof Error ? error.message : 'Unrecoverable publishing failure'
+        );
+        (terminalError as any).code = error?.code;
+        throw terminalError;
+      }
+
+      throw error;
     }
   } finally {
     // ALWAYS release lock, even on error

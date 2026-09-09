@@ -41,6 +41,7 @@ vi.mock('../queues/deviation-publisher.js', () => ({
 
 // Mock prisma
 const mockPrismaAutomationFindMany = vi.fn();
+const mockPrismaAutomationFindUnique = vi.fn();
 const mockPrismaAutomationUpdate = vi.fn();
 const mockPrismaAutomationUpdateMany = vi.fn();
 const mockPrismaDeviationFindMany = vi.fn();
@@ -49,12 +50,16 @@ const mockPrismaDeviationUpdateMany = vi.fn();
 const mockPrismaAutomationExecutionLogFindFirst = vi.fn();
 const mockPrismaAutomationExecutionLogAggregate = vi.fn();
 const mockPrismaAutomationExecutionLogCreate = vi.fn();
+const mockPrismaAutomationScheduleOccurrenceCreateMany = vi.fn();
+const mockPrismaSubscriptionQueueCreateMany = vi.fn();
+const mockPrismaSubscriptionQueueCreate = vi.fn();
 const mockPrismaTransaction = vi.fn();
 
 vi.mock('../db/index.js', () => ({
   prisma: {
     automation: {
       findMany: mockPrismaAutomationFindMany,
+      findUnique: mockPrismaAutomationFindUnique,
       update: mockPrismaAutomationUpdate,
       updateMany: mockPrismaAutomationUpdateMany,
     },
@@ -67,6 +72,13 @@ vi.mock('../db/index.js', () => ({
       findFirst: mockPrismaAutomationExecutionLogFindFirst,
       aggregate: mockPrismaAutomationExecutionLogAggregate,
       create: mockPrismaAutomationExecutionLogCreate,
+    },
+    automationScheduleOccurrence: {
+      createMany: mockPrismaAutomationScheduleOccurrenceCreateMany,
+    },
+    subscriptionQueue: {
+      createMany: mockPrismaSubscriptionQueueCreateMany,
+      create: mockPrismaSubscriptionQueueCreate,
     },
     $transaction: mockPrismaTransaction,
   },
@@ -94,6 +106,8 @@ describe('auto-scheduler', () => {
 
     // Mock Math.random for predictable tests
     mathRandomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    mockFromZonedTime.mockImplementation((date) => date);
+    mockPrismaAutomationScheduleOccurrenceCreateMany.mockResolvedValue({ count: 1 });
 
     // Reset modules to ensure clean imports
     await vi.resetModules();
@@ -156,6 +170,60 @@ describe('auto-scheduler', () => {
       expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Critical error in scheduler:'),
         expect.any(Error)
+      );
+    });
+  });
+
+  describe('runSubscriptionAutomationBatch', () => {
+    it('queues a locked operator batch through the subscription pipeline', async () => {
+      const automation = {
+        id: 'subscription-auto-1',
+        userId: 'user-1',
+        enabled: true,
+        kind: 'subscription',
+        subscriptionTierId: null,
+        subscriptionTierName: 'Grande',
+        subscriptionTargetTierNames: ['Tall', 'Grande'],
+        subscriptionDryRun: false,
+        draftSelectionMethod: 'fifo',
+        jitterMinSeconds: 0,
+        jitterMaxSeconds: 0,
+        user: { id: 'user-1', timezone: 'UTC', deviantArtAuthState: 'active' },
+        scheduleRules: [],
+        defaultValues: [],
+      };
+      mockPrismaAutomationFindUnique.mockResolvedValue(automation);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaDeviationFindMany.mockResolvedValue([{ id: 'verified-stash-draft' }]);
+      mockPrismaSubscriptionQueueCreateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+
+      const { runSubscriptionAutomationBatch } = await import('./auto-scheduler.js');
+      await expect(runSubscriptionAutomationBatch(automation.id, 1)).resolves.toBe(1);
+
+      expect(mockPrismaSubscriptionQueueCreateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({
+              automationId: automation.id,
+              targetTierName: 'Grande',
+              targetTierNames: ['Grande', 'Tall'],
+              requiresMultiTier: true,
+              dryRun: false,
+            }),
+          ],
+        })
+      );
+      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ triggeredByRuleType: 'manual_backfill' }),
+        })
+      );
+      expect(mockPrismaAutomationUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { isExecuting: false, lastExecutionLock: null },
+        })
       );
     });
   });
@@ -364,6 +432,7 @@ describe('auto-scheduler', () => {
 
       // Create a date with getHours() returning 10 and getMinutes() returning 5
       mockToZonedTime.mockReturnValue(createZonedDate(10, 5)); // 10:05
+      mockFromZonedTime.mockReturnValue(new Date('2025-01-01T15:00:00Z'));
 
       const mockAutomation = {
         id: 'auto-1',
@@ -400,6 +469,59 @@ describe('auto-scheduler', () => {
       await runAutoSchedulerManually();
 
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
+      expect(mockPrismaAutomationScheduleOccurrenceCreateMany).toHaveBeenCalledWith({
+        data: [{ ruleId: 'rule-1', scheduledFor: new Date('2025-01-01T15:00:00Z') }],
+        skipDuplicates: true,
+      });
+    });
+
+    it('should claim a fixed-time occurrence only once across repeated scheduler scans', async () => {
+      vi.setSystemTime(new Date('2025-01-01T10:00:00Z'));
+      mockToZonedTime
+        .mockReturnValueOnce(createZonedDate(10, 0))
+        .mockReturnValueOnce(createZonedDate(10, 5));
+      mockPrismaAutomationScheduleOccurrenceCreateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      const mockAutomation = {
+        id: 'auto-1',
+        userId: 'user-1',
+        enabled: true,
+        draftSelectionMethod: 'fifo',
+        jitterMinSeconds: 0,
+        jitterMaxSeconds: 60,
+        stashOnlyByDefault: false,
+        autoAddToSaleQueue: false,
+        saleQueuePresetId: null,
+        user: { id: 'user-1', timezone: 'UTC' },
+        scheduleRules: [
+          {
+            id: 'rule-1',
+            type: 'fixed_time',
+            timeOfDay: '10:00',
+            deviationsPerInterval: 1,
+            enabled: true,
+            priority: 1,
+            daysOfWeek: null,
+          },
+        ],
+        defaultValues: [],
+        saleQueuePreset: null,
+      };
+
+      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaDeviationFindMany.mockResolvedValue([]);
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+
+      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
+      await runAutoSchedulerManually();
+      await runAutoSchedulerManually();
+
+      expect(mockPrismaAutomationScheduleOccurrenceCreateMany).toHaveBeenCalledTimes(2);
+      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledTimes(1);
     });
 
     it('should not trigger fixed_time rule when time is in future', async () => {
@@ -527,6 +649,236 @@ describe('auto-scheduler', () => {
   });
 
   describe('evaluateScheduleRules - fixed_interval', () => {
+    it('queues Sta.sh-ready drafts for a subscription workflow without scheduling another upload', async () => {
+      const mockAutomation = {
+        id: 'auto-subscription',
+        userId: 'user-1',
+        kind: 'subscription',
+        enabled: true,
+        draftSelectionMethod: 'fifo',
+        jitterMinSeconds: 0,
+        jitterMaxSeconds: 0,
+        stashOnlyByDefault: false,
+        autoAddToSaleQueue: false,
+        saleQueuePresetId: null,
+        subscriptionTierId: null,
+        subscriptionTierName: 'Premium',
+        subscriptionDryRun: true,
+        user: { id: 'user-1', timezone: 'UTC' },
+        scheduleRules: [
+          {
+            id: 'rule-subscription',
+            type: 'fixed_interval',
+            intervalMinutes: 60,
+            deviationsPerInterval: 1,
+            enabled: true,
+            priority: 1,
+            daysOfWeek: null,
+          },
+        ],
+        defaultValues: [],
+        saleQueuePreset: null,
+      };
+
+      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
+      mockPrismaDeviationFindMany.mockResolvedValue([{ id: 'stashed-1' }]);
+      mockPrismaSubscriptionQueueCreateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+      mockToZonedTime.mockImplementation((date) => date);
+
+      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
+      await runAutoSchedulerManually();
+
+      expect(mockPrismaDeviationFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ userId: 'user-1', status: 'draft' }),
+          orderBy: { stashedAt: 'asc' },
+        })
+      );
+      expect(mockPrismaSubscriptionQueueCreateMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            automationId: 'auto-subscription',
+            deviationId: 'stashed-1',
+            targetTierName: 'Premium',
+            dryRun: true,
+          }),
+        ],
+        skipDuplicates: true,
+      });
+      expect(mockScheduleDeviation).not.toHaveBeenCalled();
+    });
+
+    it('stages a fresh draft for Sta.sh before its dry-run browser job', async () => {
+      const mockAutomation = {
+        id: 'auto-tall',
+        userId: 'user-1',
+        kind: 'subscription',
+        enabled: true,
+        draftSelectionMethod: 'fifo',
+        jitterMinSeconds: 0,
+        jitterMaxSeconds: 0,
+        stashOnlyByDefault: false,
+        autoAddToSaleQueue: false,
+        saleQueuePresetId: null,
+        subscriptionTierId: null,
+        subscriptionTierName: 'Tall',
+        subscriptionDryRun: true,
+        user: { id: 'user-1', timezone: 'UTC' },
+        scheduleRules: [
+          {
+            id: 'rule-tall',
+            type: 'fixed_interval',
+            intervalMinutes: 60,
+            deviationsPerInterval: 1,
+            enabled: true,
+            priority: 1,
+            daysOfWeek: null,
+          },
+        ],
+        defaultValues: [
+          {
+            id: 'default-description',
+            fieldName: 'description',
+            value: 'Subscriber preview copy',
+            applyIfEmpty: true,
+          },
+        ],
+        saleQueuePreset: null,
+      };
+      const draft = {
+        id: 'draft-1',
+        userId: 'user-1',
+        status: 'draft',
+        scheduledAt: null,
+        executionVersion: 0,
+        uploadMode: 'single',
+        files: [{ id: 'file-1' }],
+      };
+
+      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
+      mockPrismaDeviationFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([draft]);
+      mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaDeviationUpdate.mockResolvedValue({});
+      mockPrismaSubscriptionQueueCreate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+      mockPrismaTransaction.mockImplementation(async (callback: any) =>
+        callback({
+          deviation: {
+            updateMany: mockPrismaDeviationUpdateMany,
+            update: mockPrismaDeviationUpdate,
+          },
+          subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
+        })
+      );
+      mockToZonedTime.mockImplementation((date) => date);
+
+      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
+      await runAutoSchedulerManually();
+
+      expect(mockPrismaSubscriptionQueueCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ deviationId: 'draft-1', targetTierName: 'Tall' }),
+      });
+      expect(mockPrismaDeviationUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            description: 'Subscriber preview copy',
+            status: 'scheduled',
+            stashOnly: true,
+          }),
+        })
+      );
+      expect(mockScheduleDeviation).toHaveBeenCalledWith(
+        'draft-1',
+        'user-1',
+        expect.any(Date),
+        'single'
+      );
+    });
+
+    it('routes a fresh live-automation draft through the dry-run gate first', async () => {
+      const mockAutomation = {
+        id: 'auto-live-tall',
+        userId: 'user-1',
+        kind: 'subscription',
+        enabled: true,
+        draftSelectionMethod: 'fifo',
+        jitterMinSeconds: 0,
+        jitterMaxSeconds: 0,
+        stashOnlyByDefault: false,
+        autoAddToSaleQueue: false,
+        saleQueuePresetId: null,
+        subscriptionTierId: null,
+        subscriptionTierName: 'Tall',
+        subscriptionDryRun: false,
+        user: { id: 'user-1', timezone: 'UTC' },
+        scheduleRules: [
+          {
+            id: 'rule-live-tall',
+            type: 'fixed_interval',
+            intervalMinutes: 60,
+            deviationsPerInterval: 1,
+            enabled: true,
+            priority: 1,
+            daysOfWeek: null,
+          },
+        ],
+        defaultValues: [],
+        saleQueuePreset: null,
+      };
+      const draft = {
+        id: 'fresh-live-1',
+        userId: 'user-1',
+        status: 'draft',
+        scheduledAt: null,
+        executionVersion: 0,
+        uploadMode: 'single',
+        files: [{ id: 'file-1' }],
+      };
+
+      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
+      mockPrismaDeviationFindMany
+        .mockResolvedValueOnce([]) // no live-ready verified Sta.sh item
+        .mockResolvedValueOnce([]) // no unverified Sta.sh item
+        .mockResolvedValueOnce([draft]); // fresh Core draft
+      mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaDeviationUpdate.mockResolvedValue({});
+      mockPrismaSubscriptionQueueCreate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+      mockPrismaTransaction.mockImplementation(async (callback: any) =>
+        callback({
+          deviation: {
+            updateMany: mockPrismaDeviationUpdateMany,
+            update: mockPrismaDeviationUpdate,
+          },
+          subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
+        })
+      );
+      mockToZonedTime.mockImplementation((date) => date);
+
+      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
+      await runAutoSchedulerManually();
+
+      expect(mockPrismaSubscriptionQueueCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          automationId: 'auto-live-tall',
+          deviationId: 'fresh-live-1',
+          targetTierName: 'Tall',
+          dryRun: true,
+        }),
+      });
+      expect(mockScheduleDeviation).toHaveBeenCalledTimes(1);
+    });
+
     it('should trigger fixed_interval rule when no previous execution', async () => {
       const mockAutomation = {
         id: 'auto-1',
@@ -802,7 +1154,7 @@ describe('auto-scheduler', () => {
   });
 
   describe('calculateScheduleCount', () => {
-    it('should return 1 for fixed_time rule', async () => {
+    it('should return the configured quantity for a fixed_time rule', async () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
@@ -824,6 +1176,7 @@ describe('auto-scheduler', () => {
             id: 'rule-1',
             type: 'fixed_time',
             timeOfDay: '10:00',
+            deviationsPerInterval: 15,
             enabled: true,
             priority: 1,
             daysOfWeek: null,
@@ -843,7 +1196,7 @@ describe('auto-scheduler', () => {
       await runAutoSchedulerManually();
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Will schedule 1 deviation(s)')
+        expect.stringContaining('Will schedule 15 deviation(s)')
       );
     });
 

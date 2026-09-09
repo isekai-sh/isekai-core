@@ -85,7 +85,7 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
 });
 
 // Worker to process publishing jobs using shared publisher core
-export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
+export const deviationPublisherWorker: Worker<DeviationPublishJobData> = new Worker<DeviationPublishJobData>(
   'deviation-publisher',
   async (job: Job<DeviationPublishJobData>) => {
     try {
@@ -105,6 +105,15 @@ export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
         errorCategorizer,
       });
     } catch (error: any) {
+      // Adaptive and upstream rate limits are deferrals, not failed publish
+      // attempts. Return the job to BullMQ's wait list without consuming its
+      // retry budget.
+      const rateLimitWait = error?.message?.match(/RATE_LIMIT(?:ED)?: Wait (\d+)ms/i);
+      if (rateLimitWait) {
+        await deviationPublisherWorker.rateLimit(Math.max(1, Number(rateLimitWait[1])));
+        throw Worker.RateLimitError();
+      }
+
       // Handle refresh token expiration specifically (publisher-specific logic)
       if (
         error.code === 'REFRESH_TOKEN_EXPIRED' ||
@@ -113,7 +122,7 @@ export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
         const { deviationId, userId } = job.data;
         const logger = StructuredLogger.createJobLogger(job);
 
-        logger.error('Refresh token expired - pausing all scheduled posts for user', {
+        logger.error('Refresh token expired - preserving scheduled posts pending reconnect', {
           userId,
         });
 
@@ -124,24 +133,15 @@ export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
         });
 
         if (deviation && deviation.user) {
-          // Pause ALL scheduled posts for this user (not just this one)
-          await prisma.deviation.updateMany({
-            where: {
-              userId,
-              status: 'scheduled',
-            },
-            data: {
-              status: 'draft',
-              errorMessage:
-                'DeviantArt authentication expired. Please re-connect your account to schedule posts.',
-              updatedAt: new Date(),
-            },
+          // Notify once per authorization incident. Scheduled deviations stay
+          // scheduled and are re-queued after an interactive reconnect.
+          const notificationClaim = await prisma.user.updateMany({
+            where: { id: userId, refreshTokenExpiredEmailSent: false },
+            data: { refreshTokenExpiredEmailSent: true },
           });
-
-          logger.info('Paused all scheduled posts for user due to token expiration');
-
-          // Send notification email
-          await sendRefreshTokenExpiredJobNotification(deviation.user, deviation.title);
+          if (notificationClaim.count === 1) {
+            await sendRefreshTokenExpiredJobNotification(deviation.user, deviation.title);
+          }
         }
       }
 

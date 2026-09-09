@@ -35,6 +35,9 @@ vi.mock('../db/index.js', () => ({
     instanceSettings: {
       findUnique: vi.fn(),
     },
+    deviation: {
+      findMany: vi.fn(),
+    },
   },
 }));
 
@@ -80,6 +83,15 @@ import { authRouter } from './auth.js';
 import { prisma } from '../db/index.js';
 
 const mockPrisma = vi.mocked(prisma);
+const oauthState = 'test-oauth-state';
+
+function oauthSession(extra: Record<string, unknown> = {}) {
+  return {
+    oauthState,
+    oauthCodeVerifier: 'test-code-verifier',
+    ...extra,
+  };
+}
 
 describe('Auth Routes', () => {
   beforeEach(() => {
@@ -98,7 +110,7 @@ describe('Auth Routes', () => {
 
   describe('GET /deviantart', () => {
     it('should redirect to DeviantArt OAuth URL', async () => {
-      const req = {};
+      const req = { session: {} };
       const res = {
         redirect: vi.fn(),
       };
@@ -119,6 +131,14 @@ describe('Auth Routes', () => {
       );
       expect(res.redirect).toHaveBeenCalledWith(
         expect.stringContaining('scope=user+browse+stash+publish+note+message+gallery')
+      );
+      expect(res.redirect).toHaveBeenCalledWith(expect.stringContaining('state='));
+      expect(res.redirect).toHaveBeenCalledWith(expect.stringContaining('code_challenge='));
+      expect(req.session).toEqual(
+        expect.objectContaining({
+          oauthState: expect.any(String),
+          oauthCodeVerifier: expect.any(String),
+        })
       );
     });
   });
@@ -169,6 +189,21 @@ describe('Auth Routes', () => {
       );
     });
 
+    it('should reject a callback with an invalid OAuth state before exchanging tokens', async () => {
+      const req = {
+        query: { code: 'test-code', state: 'wrong-state' },
+        session: oauthSession(),
+      };
+      const res = { redirect: vi.fn() };
+
+      await callRoute('get', '/deviantart/callback', req, res);
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(res.redirect).toHaveBeenCalledWith(
+        'http://localhost:5173/callback?error=invalid_state'
+      );
+    });
+
     it('should create new user on successful OAuth callback', async () => {
       const mockCode = 'test-auth-code';
       const mockTokenData = {
@@ -215,12 +250,12 @@ describe('Auth Routes', () => {
       } as any);
 
       const req = {
-        query: { code: mockCode },
-        session: {
+        query: { code: mockCode, state: oauthState },
+        session: oauthSession({
           userId: undefined,
           instanceUserRole: undefined,
           save: vi.fn((cb: any) => cb(null)),
-        },
+        }),
       };
       const res = {
         redirect: vi.fn(),
@@ -313,12 +348,12 @@ describe('Auth Routes', () => {
       } as any);
 
       const req = {
-        query: { code: mockCode },
-        session: {
+        query: { code: mockCode, state: oauthState },
+        session: oauthSession({
           userId: undefined,
           instanceUserRole: undefined,
           save: vi.fn((cb: any) => cb(null)),
-        },
+        }),
       };
       const res = {
         redirect: vi.fn(),
@@ -352,8 +387,8 @@ describe('Auth Routes', () => {
       } as any);
 
       const req = {
-        query: { code: 'test-code' },
-        session: {},
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession(),
       };
       const res = {
         redirect: vi.fn(),
@@ -383,8 +418,8 @@ describe('Auth Routes', () => {
         } as any);
 
       const req = {
-        query: { code: 'test-code' },
-        session: {},
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession(),
       };
       const res = {
         redirect: vi.fn(),
@@ -414,8 +449,8 @@ describe('Auth Routes', () => {
         } as any);
 
       const req = {
-        query: { code: 'test-code' },
-        session: {},
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession(),
       };
       const res = {
         redirect: vi.fn(),
@@ -445,8 +480,8 @@ describe('Auth Routes', () => {
         } as any);
 
       const req = {
-        query: { code: 'test-code' },
-        session: {},
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession(),
       };
       const res = {
         redirect: vi.fn(),
@@ -501,12 +536,12 @@ describe('Auth Routes', () => {
 
       const sessionError = new Error('Session save failed');
       const req = {
-        query: { code: 'test-code' },
-        session: {
+        query: { code: 'test-code', state: oauthState },
+        session: oauthSession({
           userId: undefined,
           instanceUserRole: undefined,
           save: vi.fn((cb: any) => cb(sessionError)),
-        },
+        }),
       };
       const res = {
         redirect: vi.fn(),
@@ -533,6 +568,9 @@ describe('Auth Routes', () => {
         email: 'test@example.com',
         createdAt: new Date('2025-01-01'),
         refreshTokenExpiresAt: expiresAt,
+        deviantArtAuthState: 'active',
+        lastTokenValidatedAt: new Date('2025-01-02'),
+        authFailureCode: null,
       };
 
       mockPrisma.instanceUser.findUnique.mockResolvedValue({
@@ -564,6 +602,9 @@ describe('Auth Routes', () => {
           expiresAt: expiresAt.toISOString(),
           daysUntilExpiry: expect.any(Number),
           needsReauth: false,
+          state: 'active',
+          lastValidatedAt: '2025-01-02T00:00:00.000Z',
+          failureCode: null,
         },
       });
     });
@@ -580,6 +621,9 @@ describe('Auth Routes', () => {
         email: null,
         createdAt: new Date('2025-01-01'),
         refreshTokenExpiresAt: expiresAt,
+        deviantArtAuthState: 'reauth_required',
+        lastTokenValidatedAt: null,
+        authFailureCode: 'invalid_grant',
       };
 
       mockPrisma.instanceUser.findUnique.mockResolvedValue({
@@ -618,6 +662,9 @@ describe('Auth Routes', () => {
 
       const mockUser = {
         refreshTokenExpiresAt: expiresAt,
+        deviantArtAuthState: 'active',
+        lastTokenValidatedAt: null,
+        authFailureCode: null,
       };
 
       const req = {
@@ -635,6 +682,9 @@ describe('Auth Routes', () => {
         needsReauth: false,
         expiresAt: expiresAt.toISOString(),
         daysUntilExpiry: expect.any(Number),
+        state: 'active',
+        lastValidatedAt: null,
+        failureCode: null,
       });
     });
 
@@ -644,6 +694,9 @@ describe('Auth Routes', () => {
 
       const mockUser = {
         refreshTokenExpiresAt: expiresAt,
+        deviantArtAuthState: 'active',
+        lastTokenValidatedAt: null,
+        authFailureCode: null,
       };
 
       const req = {
@@ -670,6 +723,9 @@ describe('Auth Routes', () => {
 
       const mockUser = {
         refreshTokenExpiresAt: expiresAt,
+        deviantArtAuthState: 'reauth_required',
+        lastTokenValidatedAt: null,
+        authFailureCode: 'invalid_grant',
       };
 
       const req = {
@@ -694,7 +750,10 @@ describe('Auth Routes', () => {
 
   describe('POST /reauth', () => {
     it('should return OAuth URL for re-authentication', async () => {
-      const req = {};
+      const req = {
+        user: { id: 'user-123' },
+        session: {},
+      };
       const res = {
         json: vi.fn(),
       };
@@ -710,6 +769,13 @@ describe('Auth Routes', () => {
       expect(res.json).toHaveBeenCalledWith({
         authUrl: expect.stringContaining('client_id=test-client-id'),
       });
+      expect(req.session).toEqual(
+        expect.objectContaining({
+          oauthReauthUserId: 'user-123',
+          oauthState: expect.any(String),
+          oauthCodeVerifier: expect.any(String),
+        })
+      );
     });
   });
 

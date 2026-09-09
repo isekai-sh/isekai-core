@@ -297,7 +297,7 @@ describe('publishDeviationJob', () => {
       ]);
     });
 
-    it('should handle Sta.sh-only already published', async () => {
+    it('should handle an item already submitted to Sta.sh', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
@@ -317,6 +317,11 @@ describe('publishDeviationJob', () => {
 
       expect(result.success).toBe(true);
       expect(result.alreadyPublished).toBe(true);
+      expect(mockPrisma.deviation.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'draft', stashOnly: false }),
+        })
+      );
     });
   });
 
@@ -458,6 +463,17 @@ describe('publishDeviationJob', () => {
 
       expect(result.success).toBe(true);
       expect(result.results).toEqual([{ deviationId: 'stash-123', url: '' }]);
+      expect(mockPrisma.deviation.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'draft',
+            stashOnly: false,
+            publishedAt: null,
+            stashItemId: 'stash-123',
+          }),
+        })
+      );
+      expect(mockDeps.queueStorageCleanup).not.toHaveBeenCalled();
     });
 
     it('should create sale queue entry with automation', async () => {
@@ -911,6 +927,44 @@ describe('publishDeviationJob', () => {
           }),
         })
       );
+    });
+
+    it('should preserve scheduled work and stop retries when authorization needs reconnecting', async () => {
+      mockPrisma.deviation.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 });
+      mockDeps.CircuitBreaker.shouldAllowRequest.mockResolvedValueOnce(true);
+      mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
+      mockPrisma.deviation.update.mockResolvedValue({});
+      mockPrisma.deviation.findFirst.mockResolvedValueOnce({
+        id: 'dev-123',
+        status: 'scheduled',
+        files: [{ id: 'file-1' }],
+        user: { id: 'user-123' },
+      });
+
+      const error = Object.assign(new Error('REFRESH_TOKEN_EXPIRED: reconnect required'), {
+        code: 'REFRESH_TOKEN_EXPIRED',
+      });
+      mockDeps.withCircuitBreaker.mockRejectedValueOnce(error);
+      mockDeps.errorCategorizer.categorize.mockReturnValueOnce({
+        category: 'REFRESH_TOKEN_EXPIRED',
+        isRetryable: false,
+        errorContext: { message: error.message },
+        retryStrategy: { maxAttempts: 0 },
+      });
+
+      await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toMatchObject({
+        name: 'UnrecoverableError',
+        code: 'REFRESH_TOKEN_EXPIRED',
+      });
+      expect(mockPrisma.deviation.update).toHaveBeenCalledWith({
+        where: { id: 'dev-123' },
+        data: expect.objectContaining({
+          status: 'scheduled',
+          errorMessage: expect.stringContaining('reconnected'),
+        }),
+      });
     });
 
     it('should handle rate limit errors', async () => {

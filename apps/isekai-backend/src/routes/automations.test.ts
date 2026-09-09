@@ -303,6 +303,35 @@ describe('automations routes', () => {
       });
     });
 
+    it('should store a canonical exact tier set for subscription automation', async () => {
+      const req = createMockRequest({
+        user: mockUser,
+        body: {
+          name: 'Grande subscribers',
+          kind: 'subscription',
+          subscriptionTierName: 'Grande',
+          subscriptionTargetTierNames: ['Tall', 'Grande'],
+        },
+      });
+      const res = createMockResponse();
+      (prisma.automation.findFirst as any).mockResolvedValue(null);
+      (prisma.automation.create as any).mockResolvedValue({
+        ...mockAutomation,
+        kind: 'subscription',
+        subscriptionTierName: 'Grande',
+        subscriptionTargetTierNames: ['Grande', 'Tall'],
+      });
+
+      await callRoute('POST', '/', req, res);
+
+      expect(prisma.automation.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          subscriptionTierName: 'Grande',
+          subscriptionTargetTierNames: ['Grande', 'Tall'],
+        }),
+      });
+    });
+
     it('should auto-calculate sortOrder when not provided', async () => {
       const req = createMockRequest({
         user: mockUser,
@@ -473,6 +502,40 @@ describe('automations routes', () => {
       await callRoute('PATCH', '/:id', req, res);
 
       expect(prisma.automation.update).toHaveBeenCalled();
+    });
+
+    it('should atomically replace the subscription tier audience', async () => {
+      const subscriptionAutomation = {
+        ...mockAutomation,
+        kind: 'subscription',
+        subscriptionTierName: 'Tall',
+        subscriptionTargetTierNames: ['Tall'],
+      };
+      const req = createMockRequest({
+        user: mockUser,
+        params: { id: 'automation-123' },
+        body: {
+          subscriptionTierName: 'Grande',
+          subscriptionTargetTierNames: ['Tall', 'Grande'],
+        },
+      });
+      const res = createMockResponse();
+      (prisma.automation.findFirst as any).mockResolvedValue(subscriptionAutomation);
+      (prisma.automation.update as any).mockResolvedValue({
+        ...subscriptionAutomation,
+        subscriptionTierName: 'Grande',
+        subscriptionTargetTierNames: ['Grande', 'Tall'],
+      });
+
+      await callRoute('PATCH', '/:id', req, res);
+
+      expect(prisma.automation.update).toHaveBeenCalledWith({
+        where: { id: 'automation-123' },
+        data: expect.objectContaining({
+          subscriptionTierName: 'Grande',
+          subscriptionTargetTierNames: ['Grande', 'Tall'],
+        }),
+      });
     });
 
     it('should validate jitter range on update', async () => {

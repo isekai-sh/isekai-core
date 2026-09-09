@@ -7,205 +7,156 @@ import {
   sendRefreshTokenExpiredEmail,
 } from '../lib/email-service.js';
 
-const redisUrl = process.env.REDIS_URL!;
+const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 const connection = new Redis(redisUrl, {
   maxRetriesPerRequest: null,
   tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
 });
 
 interface TokenMaintenanceJobData {
-  type: 'check_expiring_tokens';
+  type: 'active_account_guardian' | 'long_term_maintenance';
 }
 
 export const tokenMaintenanceQueue = new Queue<TokenMaintenanceJobData>('token-maintenance', {
   connection,
 });
 
-// Schedule daily token maintenance job
 export async function scheduleTokenMaintenance() {
-  // Remove any existing repeatable jobs first
   const repeatableJobs = await tokenMaintenanceQueue.getRepeatableJobs();
   for (const job of repeatableJobs) {
     await tokenMaintenanceQueue.removeRepeatableByKey(job.key);
   }
 
-  // Run at 2 AM UTC daily
   await tokenMaintenanceQueue.add(
-    'check-expiring-tokens',
-    { type: 'check_expiring_tokens' },
-    {
-      repeat: {
-        pattern: '0 2 * * *', // Cron: 2 AM daily
-      },
-      jobId: 'token-maintenance-daily',
-    }
+    'active-account-guardian',
+    { type: 'active_account_guardian' },
+    { repeat: { pattern: '*/10 * * * *' }, jobId: 'token-guardian-active' }
   );
-  console.log('[Token Maintenance] Scheduled daily token check job at 2 AM UTC');
+  await tokenMaintenanceQueue.add(
+    'long-term-token-maintenance',
+    { type: 'long_term_maintenance' },
+    { repeat: { pattern: '17 2 * * *' }, jobId: 'token-maintenance-daily' }
+  );
+  console.log('[Token Maintenance] Scheduled active guardian (10m) and daily maintenance');
+}
+
+async function claimAndSendExpiredNotification(
+  user: any,
+  scheduledCount: number
+): Promise<boolean> {
+  const claim = await prisma.user.updateMany({
+    where: { id: user.id, refreshTokenExpiredEmailSent: false },
+    data: { refreshTokenExpiredEmailSent: true },
+  });
+  if (claim.count !== 1) return false;
+  await sendRefreshTokenExpiredEmail(user, scheduledCount);
+  return true;
+}
+
+async function refreshAccounts(users: any[]) {
+  const results = { checked: users.length, refreshed: 0, failed: 0, reauthRequired: 0 };
+  for (const user of users) {
+    try {
+      await refreshTokenIfNeeded(user);
+      results.refreshed++;
+    } catch (error: any) {
+      results.failed++;
+      console.error('[Token Maintenance] Account refresh failed', {
+        userId: user.id,
+        code: error.code || 'unknown',
+        message: error.message,
+      });
+      if (error.code === 'REFRESH_TOKEN_EXPIRED') {
+        results.reauthRequired++;
+        const scheduledCount = await prisma.deviation.count({
+          where: { userId: user.id, status: 'scheduled' },
+        });
+        await claimAndSendExpiredNotification(user, scheduledCount);
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return results;
 }
 
 export const tokenMaintenanceWorker = new Worker<TokenMaintenanceJobData>(
   'token-maintenance',
   async (job: Job<TokenMaintenanceJobData>) => {
-    console.log('[Token Maintenance] Starting token maintenance check');
-
     const now = new Date();
-    const fourteenDaysFromNow = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
-    const eightyDaysFromNow = new Date(now.getTime() + 80 * 24 * 60 * 60 * 1000);
 
-    // Find users whose refresh tokens expire within 80 days
-    const usersToCheck = await prisma.user.findMany({
-      where: {
-        refreshTokenExpiresAt: { lte: eightyDaysFromNow },
-      },
-      include: {
-        deviations: {
-          where: { status: 'scheduled' },
+    if (job.data.type === 'active_account_guardian') {
+      const refreshBefore = new Date(now.getTime() + 10 * 60 * 1000);
+      const users = await prisma.user.findMany({
+        where: {
+          deviantArtAuthState: 'active',
+          tokenExpiresAt: { lte: refreshBefore },
+          OR: [
+            { automations: { some: { enabled: true } } },
+            { deviations: { some: { status: 'scheduled' } } },
+          ],
         },
-      },
-    });
-
-    console.log(
-      `[Token Maintenance] Found ${usersToCheck.length} users with tokens expiring within 80 days`
-    );
-
-    const results = {
-      proactiveRefreshSuccess: 0,
-      proactiveRefreshFailed: 0,
-      warningEmailsSent: 0,
-      expiredNotifications: 0,
-      scheduledPostsPaused: 0,
-    };
-
-    for (const user of usersToCheck) {
-      const hasScheduledPosts = user.deviations.length > 0;
-      const daysUntilExpiry = Math.floor(
-        (user.refreshTokenExpiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-      );
-
-      console.log(
-        `[Token Maintenance] Checking user ${user.username} - ${daysUntilExpiry} days until expiry, ${user.deviations.length} scheduled posts`
-      );
-
-      // CASE 1: Token already expired - pause scheduled posts and notify
-      if (user.refreshTokenExpiresAt <= now) {
-        console.warn(`[Token Maintenance] User ${user.username} refresh token expired`);
-
-        if (hasScheduledPosts) {
-          // Pause all scheduled posts
-          await prisma.deviation.updateMany({
-            where: {
-              userId: user.id,
-              status: 'scheduled',
-            },
-            data: {
-              status: 'draft',
-              errorMessage:
-                'DeviantArt authentication expired. Please re-connect your account to schedule posts.',
-              updatedAt: now,
-            },
-          });
-
-          results.scheduledPostsPaused += user.deviations.length;
-          console.log(
-            `[Token Maintenance] Paused ${user.deviations.length} scheduled posts for user ${user.username}`
-          );
-        }
-
-        // Send notification (if not already sent)
-        if (!user.refreshTokenExpiredEmailSent) {
-          await sendRefreshTokenExpiredEmail(user, user.deviations.length);
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { refreshTokenExpiredEmailSent: true },
-          });
-          results.expiredNotifications++;
-          console.log(`[Token Maintenance] Sent expiration email to ${user.username}`);
-        }
-
-        continue;
-      }
-
-      // CASE 2: Token expiring in 60-80 days AND has scheduled posts - proactively refresh
-      if (daysUntilExpiry >= 60 && daysUntilExpiry <= 80 && hasScheduledPosts) {
-        try {
-          console.log(
-            `[Token Maintenance] Proactively refreshing token for user ${user.username} (${daysUntilExpiry} days until expiry)`
-          );
-          await refreshTokenIfNeeded(user);
-          results.proactiveRefreshSuccess++;
-          console.log(`[Token Maintenance] Successfully refreshed token for user ${user.username}`);
-        } catch (error: any) {
-          console.error(
-            `[Token Maintenance] Failed to refresh token for user ${user.username}:`,
-            error.message
-          );
-          results.proactiveRefreshFailed++;
-
-          // If refresh failed due to expired token, handle it
-          if (error.code === 'REFRESH_TOKEN_EXPIRED') {
-            console.warn(
-              `[Token Maintenance] Proactive refresh failed - token already expired for ${user.username}`
-            );
-
-            // Pause scheduled posts
-            await prisma.deviation.updateMany({
-              where: {
-                userId: user.id,
-                status: 'scheduled',
-              },
-              data: {
-                status: 'draft',
-                errorMessage: 'DeviantArt authentication expired. Please re-connect your account.',
-                updatedAt: now,
-              },
-            });
-            results.scheduledPostsPaused += user.deviations.length;
-
-            // Send expiration email
-            if (!user.refreshTokenExpiredEmailSent) {
-              await sendRefreshTokenExpiredEmail(user, user.deviations.length);
-              await prisma.user.update({
-                where: { id: user.id },
-                data: { refreshTokenExpiredEmailSent: true },
-              });
-              results.expiredNotifications++;
-            }
-          }
-        }
-      }
-
-      // CASE 3: Token expiring in 7-14 days - send warning email
-      if (daysUntilExpiry >= 7 && daysUntilExpiry <= 14 && !user.refreshTokenWarningEmailSent) {
-        await sendRefreshTokenWarningEmail(user, daysUntilExpiry, user.deviations.length);
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { refreshTokenWarningEmailSent: true },
-        });
-        results.warningEmailsSent++;
-        console.log(
-          `[Token Maintenance] Sent warning email to user ${user.username} (${daysUntilExpiry} days until expiry)`
-        );
-      }
+        orderBy: { id: 'asc' },
+      });
+      const results = await refreshAccounts(users);
+      console.log('[Token Maintenance] Active guardian completed', results);
+      return results;
     }
 
-    console.log('[Token Maintenance] Token maintenance completed:', results);
+    const maintainBefore = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000);
+    const warnBefore = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+    const users = await prisma.user.findMany({
+      where: {
+        deviantArtAuthState: 'active',
+        refreshTokenExpiresAt: { lte: maintainBefore },
+      },
+      orderBy: { id: 'asc' },
+    });
+
+    const results = await refreshAccounts(users);
+    // Refresh responses rotate the refresh token and extend its estimated
+    // expiry. Reload before deciding whether a warning is still warranted.
+    const currentUsers = users.length
+      ? await prisma.user.findMany({
+          where: { id: { in: users.map((user) => user.id) } },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+    for (const user of currentUsers) {
+      if (
+        user.refreshTokenExpiresAt <= warnBefore &&
+        user.refreshTokenExpiresAt > now &&
+        !user.refreshTokenWarningEmailSent
+      ) {
+        const scheduledCount = await prisma.deviation.count({
+          where: { userId: user.id, status: 'scheduled' },
+        });
+        await sendRefreshTokenWarningEmail(
+          user,
+          Math.max(
+            0,
+            Math.floor((user.refreshTokenExpiresAt.getTime() - now.getTime()) / 86_400_000)
+          ),
+          scheduledCount
+        );
+        await prisma.user.updateMany({
+          where: { id: user.id, refreshTokenWarningEmailSent: false },
+          data: { refreshTokenWarningEmailSent: true },
+        });
+      }
+    }
+    console.log('[Token Maintenance] Long-term maintenance completed', results);
     return results;
   },
-  {
-    connection,
-    concurrency: 1, // Run one at a time
-  }
+  { connection, concurrency: 1 }
 );
 
-// Event handlers
-tokenMaintenanceWorker.on('completed', (job, result) => {
+tokenMaintenanceWorker.on('completed', (_job, result) => {
   console.log('[Token Maintenance] Job completed:', result);
 });
-
-tokenMaintenanceWorker.on('failed', (job, err) => {
-  console.error('[Token Maintenance] Job failed:', err.message);
+tokenMaintenanceWorker.on('failed', (_job, error) => {
+  console.error('[Token Maintenance] Job failed:', error.message);
 });
-
-tokenMaintenanceWorker.on('error', (err) => {
-  console.error('[Token Maintenance] Worker error:', err.message);
+tokenMaintenanceWorker.on('error', (error) => {
+  console.error('[Token Maintenance] Worker error:', error.message);
 });

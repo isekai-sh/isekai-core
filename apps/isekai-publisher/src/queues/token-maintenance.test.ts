@@ -15,774 +15,187 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 
-// Set environment variables before imports
-process.env.REDIS_URL = 'redis://localhost:6379';
-
-// Mock dependencies
-const mockPrismaUserFindMany = vi.fn();
-const mockPrismaUserUpdate = vi.fn();
-const mockPrismaDeviationUpdateMany = vi.fn();
-const mockRefreshTokenIfNeeded = vi.fn();
-const mockSendRefreshTokenWarningEmail = vi.fn();
-const mockSendRefreshTokenExpiredEmail = vi.fn();
+const mocks = vi.hoisted(() => ({
+  userFindMany: vi.fn(),
+  userUpdateMany: vi.fn(),
+  deviationCount: vi.fn(),
+  refresh: vi.fn(),
+  warningEmail: vi.fn(),
+  expiredEmail: vi.fn(),
+  queueAdd: vi.fn(),
+  getRepeatableJobs: vi.fn(),
+  removeRepeatableByKey: vi.fn(),
+  on: vi.fn(),
+}));
 
 vi.mock('../db/index.js', () => ({
   prisma: {
-    user: {
-      findMany: mockPrismaUserFindMany,
-      update: mockPrismaUserUpdate,
-    },
-    deviation: {
-      updateMany: mockPrismaDeviationUpdateMany,
-    },
+    user: { findMany: mocks.userFindMany, updateMany: mocks.userUpdateMany },
+    deviation: { count: mocks.deviationCount },
   },
 }));
-
-vi.mock('../lib/deviantart.js', () => ({
-  refreshTokenIfNeeded: mockRefreshTokenIfNeeded,
-}));
-
+vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.refresh }));
 vi.mock('../lib/email-service.js', () => ({
-  sendRefreshTokenWarningEmail: mockSendRefreshTokenWarningEmail,
-  sendRefreshTokenExpiredEmail: mockSendRefreshTokenExpiredEmail,
+  sendRefreshTokenWarningEmail: mocks.warningEmail,
+  sendRefreshTokenExpiredEmail: mocks.expiredEmail,
 }));
+vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
 
-vi.mock('ioredis', async () => {
-  const RedisMock = (await import('ioredis-mock')).default;
-  return {
-    Redis: class MockRedis extends RedisMock {
-      constructor() {
-        super();
-      }
-    },
-  };
-});
-
-let capturedWorkerProcessor: ((job: Job) => Promise<any>) | null = null;
-const mockQueueAdd = vi.fn();
-const mockQueueGetRepeatableJobs = vi.fn();
-const mockQueueRemoveRepeatableByKey = vi.fn();
-const workerEventListeners: Record<string, Function[]> = {};
-
+let processor: ((job: Job<any>) => Promise<any>) | undefined;
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
-    add = mockQueueAdd;
-    getRepeatableJobs = mockQueueGetRepeatableJobs;
-    removeRepeatableByKey = mockQueueRemoveRepeatableByKey;
+    add = mocks.queueAdd;
+    getRepeatableJobs = mocks.getRepeatableJobs;
+    removeRepeatableByKey = mocks.removeRepeatableByKey;
   },
   Worker: class MockWorker {
-    constructor(queueName: string, processor: (job: Job) => Promise<any>) {
-      capturedWorkerProcessor = processor;
+    constructor(_name: string, next: (job: Job<any>) => Promise<any>) {
+      processor = next;
     }
-    on(event: string, handler: Function) {
-      if (!workerEventListeners[event]) {
-        workerEventListeners[event] = [];
-      }
-      workerEventListeners[event].push(handler);
+    on(event: string, handler: (...args: unknown[]) => void) {
+      mocks.on(event, handler);
       return this;
     }
   },
 }));
 
-describe('token-maintenance', () => {
-  let consoleLogSpy: any;
-  let consoleWarnSpy: any;
-  let consoleErrorSpy: any;
+const user = {
+  id: 'user-1',
+  username: 'artist',
+  refreshTokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+  refreshTokenWarningEmailSent: false,
+  refreshTokenExpiredEmailSent: false,
+};
 
+describe('token maintenance', () => {
   beforeEach(async () => {
+    vi.useFakeTimers();
     vi.clearAllMocks();
-    capturedWorkerProcessor = null;
-    Object.keys(workerEventListeners).forEach((key) => delete workerEventListeners[key]);
-
-    consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    // Import the module to initialize everything
+    mocks.userFindMany.mockResolvedValue([]);
+    mocks.userUpdateMany.mockResolvedValue({ count: 1 });
+    mocks.deviationCount.mockResolvedValue(0);
+    mocks.getRepeatableJobs.mockResolvedValue([]);
     await vi.resetModules();
     await import('./token-maintenance.js');
   });
 
-  afterEach(() => {
-    consoleLogSpy?.mockRestore();
-    consoleWarnSpy?.mockRestore();
-    consoleErrorSpy?.mockRestore();
-    vi.clearAllMocks();
+  afterEach(() => vi.useRealTimers());
+
+  it('schedules the active guardian and long-term maintenance', async () => {
+    mocks.getRepeatableJobs.mockResolvedValue([{ key: 'old-maintenance' }]);
+    const { scheduleTokenMaintenance } = await import('./token-maintenance.js');
+    await scheduleTokenMaintenance();
+    expect(mocks.removeRepeatableByKey).toHaveBeenCalledWith('old-maintenance');
+    expect(mocks.queueAdd).toHaveBeenCalledWith(
+      'active-account-guardian',
+      { type: 'active_account_guardian' },
+      expect.objectContaining({ repeat: { pattern: '*/10 * * * *' } })
+    );
+    expect(mocks.queueAdd).toHaveBeenCalledWith(
+      'long-term-token-maintenance',
+      { type: 'long_term_maintenance' },
+      expect.objectContaining({ repeat: { pattern: '17 2 * * *' } })
+    );
   });
 
-  describe('scheduleTokenMaintenance', () => {
-    it('should remove existing repeatable jobs before scheduling', async () => {
-      const { scheduleTokenMaintenance } = await import('./token-maintenance.js');
-
-      mockQueueGetRepeatableJobs.mockResolvedValue([
-        { key: 'old-job-1', pattern: '0 2 * * *' },
-        { key: 'old-job-2', pattern: '0 3 * * *' },
-      ]);
-      mockQueueRemoveRepeatableByKey.mockResolvedValue(undefined);
-      mockQueueAdd.mockResolvedValue({ id: 'job-123' });
-
-      await scheduleTokenMaintenance();
-
-      expect(mockQueueGetRepeatableJobs).toHaveBeenCalled();
-      expect(mockQueueRemoveRepeatableByKey).toHaveBeenCalledTimes(2);
-      expect(mockQueueRemoveRepeatableByKey).toHaveBeenCalledWith('old-job-1');
-      expect(mockQueueRemoveRepeatableByKey).toHaveBeenCalledWith('old-job-2');
-    });
-
-    it('should schedule daily job at 2 AM UTC with correct cron pattern', async () => {
-      const { scheduleTokenMaintenance } = await import('./token-maintenance.js');
-
-      mockQueueGetRepeatableJobs.mockResolvedValue([]);
-      mockQueueAdd.mockResolvedValue({ id: 'job-123' });
-
-      await scheduleTokenMaintenance();
-
-      expect(mockQueueAdd).toHaveBeenCalledWith(
-        'check-expiring-tokens',
-        { type: 'check_expiring_tokens' },
-        {
-          repeat: {
-            pattern: '0 2 * * *',
-          },
-          jobId: 'token-maintenance-daily',
-        }
-      );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        '[Token Maintenance] Scheduled daily token check job at 2 AM UTC'
-      );
-    });
-
-    it('should handle no existing repeatable jobs', async () => {
-      const { scheduleTokenMaintenance } = await import('./token-maintenance.js');
-
-      mockQueueGetRepeatableJobs.mockResolvedValue([]);
-      mockQueueAdd.mockResolvedValue({ id: 'job-123' });
-
-      await scheduleTokenMaintenance();
-
-      expect(mockQueueRemoveRepeatableByKey).not.toHaveBeenCalled();
-      expect(mockQueueAdd).toHaveBeenCalled();
-    });
+  it('refreshes only active accounts with scheduled work or enabled automation', async () => {
+    mocks.userFindMany.mockResolvedValue([user]);
+    mocks.refresh.mockResolvedValue('access');
+    const pending = processor!({ data: { type: 'active_account_guardian' } } as Job<any>);
+    await vi.advanceTimersByTimeAsync(300);
+    const result = await pending;
+    expect(mocks.userFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deviantArtAuthState: 'active' }),
+      })
+    );
+    expect(mocks.refresh).toHaveBeenCalledWith(user);
+    expect(result).toMatchObject({ checked: 1, refreshed: 1, failed: 0 });
   });
 
-  describe('tokenMaintenanceWorker processor', () => {
-    const createMockUser = (overrides = {}) => ({
-      id: 'user-123',
-      username: 'testuser',
-      email: 'test@example.com',
-      refreshTokenExpiresAt: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000), // 10 days from now
-      refreshTokenWarningEmailSent: false,
-      refreshTokenExpiredEmailSent: false,
-      deviations: [],
-      ...overrides,
-    });
-
-    const createMockJob = (): Partial<Job> => ({
-      id: 'job-123',
-      data: {
-        type: 'check_expiring_tokens',
-      },
-      attemptsMade: 0,
-    });
-
-    describe('CASE 1: Token already expired', () => {
-      it('should pause scheduled posts when token is expired and user has scheduled posts', async () => {
-        const expiredDate = new Date(Date.now() - 1000); // 1 second ago
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: expiredDate,
-          deviations: [
-            { id: 'dev-1', status: 'scheduled' },
-            { id: 'dev-2', status: 'scheduled' },
-          ],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 2 });
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenExpiredEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockPrismaDeviationUpdateMany).toHaveBeenCalledWith({
-          where: {
-            userId: 'user-123',
-            status: 'scheduled',
-          },
-          data: {
-            status: 'draft',
-            errorMessage:
-              'DeviantArt authentication expired. Please re-connect your account to schedule posts.',
-            updatedAt: expect.any(Date),
-          },
-        });
-        expect(result.scheduledPostsPaused).toBe(2);
-        expect(consoleWarnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('refresh token expired')
-        );
-      });
-
-      it('should send expiration email if not already sent', async () => {
-        const expiredDate = new Date(Date.now() - 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: expiredDate,
-          refreshTokenExpiredEmailSent: false,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenExpiredEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenExpiredEmail).toHaveBeenCalledWith(mockUser, 1);
-        expect(mockPrismaUserUpdate).toHaveBeenCalledWith({
-          where: { id: 'user-123' },
-          data: { refreshTokenExpiredEmailSent: true },
-        });
-        expect(result.expiredNotifications).toBe(1);
-      });
-
-      it('should not send expiration email if already sent', async () => {
-        const expiredDate = new Date(Date.now() - 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: expiredDate,
-          refreshTokenExpiredEmailSent: true,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenExpiredEmail).not.toHaveBeenCalled();
-        expect(result.expiredNotifications).toBe(0);
-      });
-
-      it('should handle expired token with no scheduled posts', async () => {
-        const expiredDate = new Date(Date.now() - 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: expiredDate,
-          deviations: [],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenExpiredEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockPrismaDeviationUpdateMany).not.toHaveBeenCalled();
-        expect(result.scheduledPostsPaused).toBe(0);
-        expect(result.expiredNotifications).toBe(1);
-      });
-    });
-
-    describe('CASE 2: Token expiring in 60-80 days with scheduled posts - proactive refresh', () => {
-      it('should proactively refresh token when expiring in 60-80 days with scheduled posts', async () => {
-        const futureDate = new Date(Date.now() + 70 * 24 * 60 * 60 * 1000); // 70 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockRefreshTokenIfNeeded.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockRefreshTokenIfNeeded).toHaveBeenCalledWith(mockUser);
-        expect(result.proactiveRefreshSuccess).toBe(1);
-        expect(result.proactiveRefreshFailed).toBe(0);
-        expect(consoleLogSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Successfully refreshed token')
-        );
-      });
-
-      it('should not proactively refresh if no scheduled posts', async () => {
-        const futureDate = new Date(Date.now() + 70 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockRefreshTokenIfNeeded).not.toHaveBeenCalled();
-        expect(result.proactiveRefreshSuccess).toBe(0);
-      });
-
-      it('should not proactively refresh if token expires in less than 60 days', async () => {
-        const futureDate = new Date(Date.now() + 50 * 24 * 60 * 60 * 1000); // 50 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockRefreshTokenIfNeeded).not.toHaveBeenCalled();
-        expect(result.proactiveRefreshSuccess).toBe(0);
-      });
-
-      it('should not proactively refresh if token expires in more than 80 days', async () => {
-        const futureDate = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000); // 90 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockRefreshTokenIfNeeded).not.toHaveBeenCalled();
-        expect(result.proactiveRefreshSuccess).toBe(0);
-      });
-
-      it('should handle proactive refresh failure and pause posts when token expired', async () => {
-        const futureDate = new Date(Date.now() + 70 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [
-            { id: 'dev-1', status: 'scheduled' },
-            { id: 'dev-2', status: 'scheduled' },
-          ],
-        });
-
-        const expiredError = new Error('Refresh token expired');
-        (expiredError as any).code = 'REFRESH_TOKEN_EXPIRED';
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockRefreshTokenIfNeeded.mockRejectedValue(expiredError);
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 2 });
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenExpiredEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(result.proactiveRefreshFailed).toBe(1);
-        expect(mockPrismaDeviationUpdateMany).toHaveBeenCalledWith({
-          where: {
-            userId: 'user-123',
-            status: 'scheduled',
-          },
-          data: {
-            status: 'draft',
-            errorMessage: 'DeviantArt authentication expired. Please re-connect your account.',
-            updatedAt: expect.any(Date),
-          },
-        });
-        expect(result.scheduledPostsPaused).toBe(2);
-        expect(mockSendRefreshTokenExpiredEmail).toHaveBeenCalled();
-        expect(consoleWarnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Proactive refresh failed')
-        );
-      });
-
-      it('should handle proactive refresh failure without REFRESH_TOKEN_EXPIRED code', async () => {
-        const futureDate = new Date(Date.now() + 70 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        const networkError = new Error('Network error');
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockRefreshTokenIfNeeded.mockRejectedValue(networkError);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(result.proactiveRefreshFailed).toBe(1);
-        expect(mockPrismaDeviationUpdateMany).not.toHaveBeenCalled();
-        expect(mockSendRefreshTokenExpiredEmail).not.toHaveBeenCalled();
-        expect(consoleErrorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Failed to refresh token'),
-          expect.any(String)
-        );
-      });
-
-      it('should not send expired email again if already sent during proactive refresh failure', async () => {
-        const futureDate = new Date(Date.now() + 70 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenExpiredEmailSent: true,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        const expiredError = new Error('Refresh token expired');
-        (expiredError as any).code = 'REFRESH_TOKEN_EXPIRED';
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockRefreshTokenIfNeeded.mockRejectedValue(expiredError);
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenExpiredEmail).not.toHaveBeenCalled();
-        expect(result.expiredNotifications).toBe(0);
-      });
-    });
-
-    describe('CASE 3: Token expiring in 7-14 days - send warning email', () => {
-      it('should send warning email when token expires in 7-14 days', async () => {
-        const futureDate = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000); // 10 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        // Due to timing, the days calculation might be 9 or 10
-        expect(mockSendRefreshTokenWarningEmail).toHaveBeenCalledWith(
-          mockUser,
-          expect.any(Number),
-          1
-        );
-        expect(mockPrismaUserUpdate).toHaveBeenCalledWith({
-          where: { id: 'user-123' },
-          data: { refreshTokenWarningEmailSent: true },
-        });
-        expect(result.warningEmailsSent).toBe(1);
-      });
-
-      it('should not send warning email if already sent', async () => {
-        const futureDate = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: true,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenWarningEmail).not.toHaveBeenCalled();
-        expect(result.warningEmailsSent).toBe(0);
-      });
-
-      it('should not send warning email if token expires in less than 7 days', async () => {
-        const futureDate = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000); // 5 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenWarningEmail).not.toHaveBeenCalled();
-        expect(result.warningEmailsSent).toBe(0);
-      });
-
-      it('should not send warning email if token expires in more than 14 days', async () => {
-        const futureDate = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000); // 20 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenWarningEmail).not.toHaveBeenCalled();
-        expect(result.warningEmailsSent).toBe(0);
-      });
-
-      it('should send warning email on day 7 boundary', async () => {
-        // Add small buffer to ensure we're solidly at 7 days after timing
-        const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000); // 7 days + 1 hour
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenWarningEmail).toHaveBeenCalled();
-        expect(result.warningEmailsSent).toBe(1);
-      });
-
-      it('should send warning email on day 14 boundary', async () => {
-        // Add small buffer to ensure we're solidly at 14 days after timing
-        const futureDate = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000); // 14 days + 1 hour
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(mockSendRefreshTokenWarningEmail).toHaveBeenCalled();
-        expect(result.warningEmailsSent).toBe(1);
-      });
-    });
-
-    describe('Multiple users and edge cases', () => {
-      it('should handle no users with expiring tokens', async () => {
-        mockPrismaUserFindMany.mockResolvedValue([]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(result).toEqual({
-          proactiveRefreshSuccess: 0,
-          proactiveRefreshFailed: 0,
-          warningEmailsSent: 0,
-          expiredNotifications: 0,
-          scheduledPostsPaused: 0,
-        });
-        expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Found 0 users'));
-      });
-
-      it('should process multiple users correctly', async () => {
-        const user1 = createMockUser({
-          id: 'user-1',
-          username: 'user1',
-          refreshTokenExpiresAt: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000), // 10 days
-          refreshTokenWarningEmailSent: false,
-        });
-
-        const user2 = createMockUser({
-          id: 'user-2',
-          username: 'user2',
-          refreshTokenExpiresAt: new Date(Date.now() + 70 * 24 * 60 * 60 * 1000), // 70 days
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        const user3 = createMockUser({
-          id: 'user-3',
-          username: 'user3',
-          refreshTokenExpiresAt: new Date(Date.now() - 1000), // expired
-          deviations: [{ id: 'dev-2', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([user1, user2, user3]);
-        mockPrismaUserUpdate.mockResolvedValue({});
-        mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-        mockSendRefreshTokenExpiredEmail.mockResolvedValue(undefined);
-        mockRefreshTokenIfNeeded.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(result.warningEmailsSent).toBe(1); // user1
-        expect(result.proactiveRefreshSuccess).toBe(1); // user2
-        expect(result.expiredNotifications).toBe(1); // user3
-        expect(result.scheduledPostsPaused).toBe(1); // user3
-      });
-
-      it('should handle user with multiple actions triggered', async () => {
-        // User expires in 10 days, qualifies for warning
-        // Has scheduled posts
-        // Add 0.5 day buffer to ensure Math.floor gives exactly 10 despite timing drift
-        const futureDate = new Date(Date.now() + 10.5 * 24 * 60 * 60 * 1000);
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-          deviations: [
-            { id: 'dev-1', status: 'scheduled' },
-            { id: 'dev-2', status: 'scheduled' },
-          ],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        // Should send warning email (7-14 days)
-        // Should NOT proactively refresh (not 60-80 days)
-        expect(result.warningEmailsSent).toBe(1);
-        expect(result.proactiveRefreshSuccess).toBe(0);
-        expect(mockSendRefreshTokenWarningEmail).toHaveBeenCalledWith(mockUser, 10, 2);
-      });
-
-      it('should handle database query with correct date range', async () => {
-        mockPrismaUserFindMany.mockResolvedValue([]);
-
-        await capturedWorkerProcessor!(createMockJob() as Job);
-
-        const callArgs = mockPrismaUserFindMany.mock.calls[0][0];
-        expect(callArgs.where.refreshTokenExpiresAt.lte).toBeInstanceOf(Date);
-        expect(callArgs.include.deviations.where.status).toBe('scheduled');
-      });
-
-      it('should calculate days until expiry correctly', async () => {
-        const futureDate = new Date(Date.now() + 8.5 * 24 * 60 * 60 * 1000); // 8.5 days
-        const mockUser = createMockUser({
-          refreshTokenExpiresAt: futureDate,
-          refreshTokenWarningEmailSent: false,
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        await capturedWorkerProcessor!(createMockJob() as Job);
-
-        // Should round down to 8 days and send warning
-        expect(mockSendRefreshTokenWarningEmail).toHaveBeenCalledWith(mockUser, 8, 0);
-      });
-
-      it('should log progress for each user checked', async () => {
-        const mockUser = createMockUser({
-          username: 'testuser',
-          refreshTokenExpiresAt: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000),
-          deviations: [{ id: 'dev-1', status: 'scheduled' }],
-        });
-
-        mockPrismaUserFindMany.mockResolvedValue([mockUser]);
-        mockPrismaUserUpdate.mockResolvedValue(mockUser);
-        mockSendRefreshTokenWarningEmail.mockResolvedValue(undefined);
-
-        await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(consoleLogSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Checking user testuser')
-        );
-      });
-    });
-
-    describe('Result summary', () => {
-      it('should return correct result summary with all counters', async () => {
-        mockPrismaUserFindMany.mockResolvedValue([]);
-
-        const result = await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(result).toHaveProperty('proactiveRefreshSuccess');
-        expect(result).toHaveProperty('proactiveRefreshFailed');
-        expect(result).toHaveProperty('warningEmailsSent');
-        expect(result).toHaveProperty('expiredNotifications');
-        expect(result).toHaveProperty('scheduledPostsPaused');
-        expect(consoleLogSpy).toHaveBeenCalledWith(
-          '[Token Maintenance] Token maintenance completed:',
-          result
-        );
-      });
-
-      it('should log starting message', async () => {
-        mockPrismaUserFindMany.mockResolvedValue([]);
-
-        await capturedWorkerProcessor!(createMockJob() as Job);
-
-        expect(consoleLogSpy).toHaveBeenCalledWith(
-          '[Token Maintenance] Starting token maintenance check'
-        );
-      });
+  it('records an invalid refresh without moving scheduled deviations to Draft', async () => {
+    mocks.userFindMany.mockResolvedValue([user]);
+    mocks.refresh.mockRejectedValue(
+      Object.assign(new Error('reconnect'), { code: 'REFRESH_TOKEN_EXPIRED' })
+    );
+    mocks.deviationCount.mockResolvedValue(3);
+    const pending = processor!({ data: { type: 'active_account_guardian' } } as Job<any>);
+    await vi.advanceTimersByTimeAsync(300);
+    const result = await pending;
+    expect(result).toMatchObject({ reauthRequired: 1, failed: 1 });
+    expect(mocks.expiredEmail).toHaveBeenCalledWith(user, 3);
+  });
+
+  it('reloads rotated credentials before deciding whether to send an expiry warning', async () => {
+    const expiringUser = {
+      ...user,
+      refreshTokenExpiresAt: new Date(Date.now() + 10 * 86_400_000),
+    };
+    const rotatedUser = {
+      ...expiringUser,
+      refreshTokenExpiresAt: new Date(Date.now() + 90 * 86_400_000),
+    };
+    mocks.userFindMany.mockResolvedValueOnce([expiringUser]).mockResolvedValueOnce([rotatedUser]);
+    mocks.refresh.mockResolvedValue('access');
+
+    const pending = processor!({ data: { type: 'long_term_maintenance' } } as Job<any>);
+    await vi.advanceTimersByTimeAsync(300);
+    await pending;
+
+    expect(mocks.userFindMany).toHaveBeenCalledTimes(2);
+    expect(mocks.warningEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not send duplicate reconnect notifications after another worker claims one', async () => {
+    mocks.userFindMany.mockResolvedValue([user]);
+    mocks.refresh.mockRejectedValue(
+      Object.assign(new Error('reconnect'), { code: 'REFRESH_TOKEN_EXPIRED' })
+    );
+    mocks.userUpdateMany.mockResolvedValue({ count: 0 });
+    const pending = processor!({ data: { type: 'active_account_guardian' } } as Job<any>);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await pending).toMatchObject({ reauthRequired: 1 });
+    expect(mocks.expiredEmail).not.toHaveBeenCalled();
+  });
+
+  it('warns when credentials are still near expiry after a transient refresh failure', async () => {
+    const expiringUser = {
+      ...user,
+      refreshTokenExpiresAt: new Date(Date.now() + 10 * 86_400_000),
+    };
+    mocks.userFindMany.mockResolvedValue([expiringUser]);
+    mocks.refresh.mockRejectedValue(new Error('temporary network failure'));
+    mocks.deviationCount.mockResolvedValue(2);
+    const pending = processor!({ data: { type: 'long_term_maintenance' } } as Job<any>);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await pending).toMatchObject({ failed: 1, reauthRequired: 0 });
+    expect(mocks.warningEmail).toHaveBeenCalledWith(expiringUser, 10, 2);
+    expect(mocks.expiredEmail).not.toHaveBeenCalled();
+    expect(mocks.userUpdateMany).toHaveBeenCalledWith({
+      where: { id: user.id, refreshTokenWarningEmailSent: false },
+      data: { refreshTokenWarningEmailSent: true },
     });
   });
 
-  describe('event handlers', () => {
-    it('should register completed event handler', () => {
-      expect(workerEventListeners['completed']).toBeDefined();
-      expect(workerEventListeners['completed'].length).toBeGreaterThan(0);
-    });
-
-    it('should log on job completion', () => {
-      const completedHandler = workerEventListeners['completed'][0];
-      expect(completedHandler).toBeDefined();
-
-      const mockJob: Partial<Job> = {
-        id: 'job-123',
-        data: {
-          type: 'check_expiring_tokens',
-        },
-      };
-
-      const result = {
-        proactiveRefreshSuccess: 5,
-        proactiveRefreshFailed: 1,
-        warningEmailsSent: 3,
-        expiredNotifications: 2,
-        scheduledPostsPaused: 4,
-      };
-
-      completedHandler(mockJob, result);
-
-      expect(consoleLogSpy).toHaveBeenCalledWith('[Token Maintenance] Job completed:', result);
-    });
-
-    it('should register failed event handler', () => {
-      expect(workerEventListeners['failed']).toBeDefined();
-      expect(workerEventListeners['failed'].length).toBeGreaterThan(0);
-    });
-
-    it('should log on job failure', () => {
-      const failedHandler = workerEventListeners['failed'][0];
-      expect(failedHandler).toBeDefined();
-
-      const mockJob: Partial<Job> = {
-        id: 'job-123',
-        data: {
-          type: 'check_expiring_tokens',
-        },
-      };
-
-      const error = new Error('Database connection failed');
-      failedHandler(mockJob, error);
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        '[Token Maintenance] Job failed:',
-        'Database connection failed'
-      );
-    });
-
-    it('should handle failed event without error message', () => {
-      const failedHandler = workerEventListeners['failed'][0];
-      const error = {} as Error;
-
-      expect(() => failedHandler(null, error)).not.toThrow();
-    });
-
-    it('should register error event handler', () => {
-      expect(workerEventListeners['error']).toBeDefined();
-      expect(workerEventListeners['error'].length).toBeGreaterThan(0);
-    });
-
-    it('should log worker errors', () => {
-      const errorHandler = workerEventListeners['error'][0];
-      expect(errorHandler).toBeDefined();
-
-      const error = new Error('Worker crashed');
-      errorHandler(error);
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        '[Token Maintenance] Worker error:',
-        'Worker crashed'
-      );
-    });
-
-    it('should handle error event without error message', () => {
-      const errorHandler = workerEventListeners['error'][0];
-      const error = {} as Error;
-
-      expect(() => errorHandler(error)).not.toThrow();
-    });
+  it('reports worker completion and errors without logging the job payload', () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const handler = (event: string) => mocks.on.mock.calls.find(([name]) => name === event)![1];
+      const job = { data: { privateValue: 'not-for-logs' } };
+      handler('completed')(job, { refreshed: 1 });
+      handler('failed')(job, new Error('job failed'));
+      handler('error')(new Error('worker failed'));
+      expect(info).toHaveBeenCalledWith('[Token Maintenance] Job completed:', { refreshed: 1 });
+      expect(error).toHaveBeenCalledWith('[Token Maintenance] Job failed:', 'job failed');
+      expect(error).toHaveBeenCalledWith('[Token Maintenance] Worker error:', 'worker failed');
+      expect(JSON.stringify([...info.mock.calls, ...error.mock.calls])).not.toContain('not-for-logs');
+    } finally {
+      info.mockRestore();
+      error.mockRestore();
+    }
   });
 });

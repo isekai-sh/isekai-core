@@ -17,10 +17,26 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
+import { canonicalizeSubscriptionTierNames } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
 
 const router = Router();
+const tierNameSchema = z.string().trim().min(1).max(100);
+
+function resolveTargetTierNames(
+  primaryTierName: string,
+  targetTierNames?: readonly string[] | null
+): string[] {
+  try {
+    return canonicalizeSubscriptionTierNames(
+      targetTierNames?.length ? targetTierNames : [primaryTierName],
+      primaryTierName
+    );
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid subscription tiers');
+  }
+}
 
 // Zod schemas
 const createAutomationSchema = z
@@ -32,6 +48,7 @@ const createAutomationSchema = z
       .regex(/^#[0-9A-Fa-f]{6}$/)
       .optional(),
     icon: z.string().max(10).optional(),
+    kind: z.enum(['publishing', 'subscription']).default('publishing'),
     draftSelectionMethod: z.enum(['random', 'fifo', 'lifo']).default('fifo'),
     stashOnlyByDefault: z.boolean().default(false),
     jitterMinSeconds: z.number().int().min(0).max(3600).default(0),
@@ -39,17 +56,34 @@ const createAutomationSchema = z
     sortOrder: z.number().int().optional(),
     autoAddToSaleQueue: z.boolean().default(false),
     saleQueuePresetId: z.string().uuid().optional(),
+    subscriptionTierId: z.string().trim().min(1).max(200).optional(),
+    subscriptionTierName: tierNameSchema.optional(),
+    subscriptionTargetTierNames: z.array(tierNameSchema).min(1).max(10).optional(),
+    subscriptionDryRun: z.boolean().default(true),
   })
-  .refine(
-    (data) => {
-      // If sale queue enabled, must have preset
-      if (data.autoAddToSaleQueue && !data.saleQueuePresetId) {
-        return false;
-      }
-      return true;
-    },
-    { message: 'Must select price preset when sale queue is enabled' }
-  );
+  .superRefine((data, context) => {
+    if (data.autoAddToSaleQueue && !data.saleQueuePresetId) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Must select price preset when sale queue is enabled',
+        path: ['saleQueuePresetId'],
+      });
+    }
+    if (data.kind === 'subscription' && !data.subscriptionTierName) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Subscription workflows require a target tier name',
+        path: ['subscriptionTierName'],
+      });
+    }
+    if (data.kind === 'subscription' && data.autoAddToSaleQueue) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Subscription workflows cannot use the exclusive sale queue',
+        path: ['autoAddToSaleQueue'],
+      });
+    }
+  });
 
 const updateAutomationSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -59,6 +93,7 @@ const updateAutomationSchema = z.object({
     .regex(/^#[0-9A-Fa-f]{6}$/)
     .optional(),
   icon: z.string().max(10).optional(),
+  kind: z.enum(['publishing', 'subscription']).optional(),
   enabled: z.boolean().optional(),
   draftSelectionMethod: z.enum(['random', 'fifo', 'lifo']).optional(),
   stashOnlyByDefault: z.boolean().optional(),
@@ -67,6 +102,10 @@ const updateAutomationSchema = z.object({
   sortOrder: z.number().int().optional(),
   autoAddToSaleQueue: z.boolean().optional(),
   saleQueuePresetId: z.string().uuid().optional().nullable(),
+  subscriptionTierId: z.string().trim().min(1).max(200).optional().nullable(),
+  subscriptionTierName: tierNameSchema.optional().nullable(),
+  subscriptionTargetTierNames: z.array(tierNameSchema).min(1).max(10).optional(),
+  subscriptionDryRun: z.boolean().optional(),
 });
 
 // Get all user's automation workflows (list view)
@@ -187,6 +226,10 @@ router.get('/:id', async (req, res) => {
 router.post('/', async (req, res) => {
   const userId = req.user!.id;
   const data = createAutomationSchema.parse(req.body);
+  const subscriptionTargetTierNames =
+    data.kind === 'subscription'
+      ? resolveTargetTierNames(data.subscriptionTierName!, data.subscriptionTargetTierNames)
+      : [];
 
   // Validate jitter range
   if (data.jitterMinSeconds > data.jitterMaxSeconds) {
@@ -225,12 +268,17 @@ router.post('/', async (req, res) => {
       description: data.description,
       color: data.color,
       icon: data.icon,
+      kind: data.kind,
       draftSelectionMethod: data.draftSelectionMethod,
       stashOnlyByDefault: data.stashOnlyByDefault,
       jitterMinSeconds: data.jitterMinSeconds,
       jitterMaxSeconds: data.jitterMaxSeconds,
       autoAddToSaleQueue: data.autoAddToSaleQueue,
       saleQueuePresetId: data.saleQueuePresetId,
+      subscriptionTierId: data.subscriptionTierId,
+      subscriptionTierName: data.subscriptionTierName,
+      subscriptionTargetTierNames,
+      subscriptionDryRun: data.subscriptionDryRun,
       sortOrder,
     },
   });
@@ -277,6 +325,30 @@ router.patch('/:id', async (req, res) => {
     }
   }
 
+  const finalKind = data.kind ?? automation.kind;
+  const finalAutoAddToSaleQueue = data.autoAddToSaleQueue ?? automation.autoAddToSaleQueue;
+  const finalTierName =
+    data.subscriptionTierName !== undefined
+      ? data.subscriptionTierName
+      : automation.subscriptionTierName;
+  if (finalKind === 'subscription' && !finalTierName) {
+    throw new AppError(400, 'Subscription workflows require a target tier name');
+  }
+  const subscriptionTargetTierNames =
+    finalKind === 'subscription'
+      ? resolveTargetTierNames(
+          finalTierName!,
+          data.subscriptionTargetTierNames !== undefined
+            ? data.subscriptionTargetTierNames
+            : data.subscriptionTierName !== undefined
+              ? [finalTierName!]
+              : automation.subscriptionTargetTierNames
+        )
+      : automation.subscriptionTargetTierNames;
+  if (finalKind === 'subscription' && finalAutoAddToSaleQueue) {
+    throw new AppError(400, 'Subscription workflows cannot use the exclusive sale queue');
+  }
+
   // Validate jitter range if being updated
   if (data.jitterMinSeconds !== undefined || data.jitterMaxSeconds !== undefined) {
     const minSeconds = data.jitterMinSeconds ?? automation.jitterMinSeconds;
@@ -314,7 +386,7 @@ router.patch('/:id', async (req, res) => {
 
   const updated = await prisma.automation.update({
     where: { id },
-    data,
+    data: { ...data, subscriptionTargetTierNames },
   });
 
   res.json({
@@ -469,6 +541,11 @@ router.post('/:id/test', async (req, res) => {
       enabled: automation.enabled,
       draftSelectionMethod: automation.draftSelectionMethod,
       stashOnlyByDefault: automation.stashOnlyByDefault,
+      kind: automation.kind,
+      subscriptionTierId: automation.subscriptionTierId,
+      subscriptionTierName: automation.subscriptionTierName,
+      subscriptionTargetTierNames: automation.subscriptionTargetTierNames,
+      subscriptionDryRun: automation.subscriptionDryRun,
       activeRules: automation.scheduleRules.length,
       defaultValues: automation.defaultValues.length,
     },
