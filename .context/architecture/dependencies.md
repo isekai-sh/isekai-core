@@ -243,10 +243,7 @@
 | connect-redis     | ^7.1.1  | Redis session store      |
 | connect-pg-simple | ^10.0.0 | PostgreSQL session store |
 
-**Auto-Detection (v0.1.0-alpha.3+):**
-
-- If `REDIS_URL` set → Use Redis (preferred)
-- If not → Fall back to PostgreSQL
+`SESSION_STORE` chooses: `redis` (default) or `postgres`.
 
 ## External APIs
 

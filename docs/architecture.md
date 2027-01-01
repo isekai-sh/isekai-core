@@ -113,7 +113,7 @@ flowchart LR
 ## Data ownership
 
 - **PostgreSQL** owns account identities, artwork and file metadata, curation decisions, templates, price presets, automation rules/logs, generation snapshots, and browser-job state. The [Prisma schema](../packages/shared/prisma/schema.prisma) defines their relationships.
-- **Redis** carries BullMQ jobs, delays, and retries, and supports caches and sessions. [Session storage](../apps/isekai-backend/src/lib/session-store.ts) prefers Redis with a PostgreSQL fallback. Browser commercial jobs remain database records even though other background work uses Redis.
+- **Redis** carries BullMQ jobs, delays, and retries, and supports caches and sessions. [Session storage](../apps/isekai-backend/src/lib/session-store.ts) uses Redis, or PostgreSQL with `SESSION_STORE=postgres`. Browser commercial jobs remain database records even though other background work uses Redis.
 - **Object storage** owns the bytes: originals and thumbnail derivatives. The [storage library](../packages/shared/src/storage/service.ts) uses S3-compatible operations; MinIO is bundled with Compose, and endpoints are configurable.
 - **Shared code** in `packages/shared` provides types, database access, storage, publisher logic, and token coordination. It is an imported library, not a service or additional persistence layer.
 - **External systems** execute their own work: DeviantArt stores remote gallery/publication state, ComfyUI runs models, and the Chrome extension operates the DeviantArt website. Core records identifiers and outcomes needed for its workflows.

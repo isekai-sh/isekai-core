@@ -172,7 +172,7 @@ COOKIE_DOMAIN=                      # Leave empty or set ".yourdomain.com"
 REFRESH_TOKEN_EXPIRY_DAYS=90       # DeviantArt token expiry
 ```
 
-**Auto-Detection:** If `SESSION_STORE` not set, tries Redis → PostgreSQL fallback.
+`SESSION_STORE` defaults to `redis`. The API never changes the store by itself.
 
 ---
 
@@ -246,7 +246,17 @@ HEALTH_CHECK_PORT=8000                       # Publisher health check
 HEALTH_CHECK_ENABLED=true
 ```
 
-**Publisher Health Endpoint:** `http://localhost:8000/health`
+`/health` says that the process answers. `/ready` checks Postgres, Redis and the workers. The API has them at `/api/health` and `/api/ready`, the media worker on `MEDIA_HEALTH_PORT` (8001).
+
+---
+
+## Shutdown
+
+```bash
+SHUTDOWN_LIMIT_SECONDS=                      # Default: 60 for the API and media worker, 120 for the publisher
+```
+
+How long running work may take to finish on a stop. Keep `stop_grace_period` in the compose file at least 10 seconds longer.
 
 ---
 
@@ -374,7 +384,15 @@ psql "postgresql://isekai:isekai@localhost:5432/isekai"
 
 ### "Redis connection failed"
 
-**Fallback:** Sessions/cache use PostgreSQL automatically.
+All services need `REDIS_URL`. They start without Redis, keep trying and recover by themselves.
+
+**Without Redis:**
+
+| Works                                                          | Does not work                                                             |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `/api/health`, `/api/ready` (503), `/api/config` without login | Everything that needs a login, and logging in: 503 with `Retry-After`     |
+| Requests with an API key, such as ComfyUI uploads              | Scheduling and publishing: 503, and the post stays as it was              |
+| Pages for logged-in users, with `SESSION_STORE=postgres`       | The publisher and the media worker: jobs wait, and run when Redis is back |
 
 **To Use Redis:**
 

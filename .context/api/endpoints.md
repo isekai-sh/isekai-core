@@ -41,7 +41,7 @@
 
 | Group          | Base Path                        | Auth            | Description                  |
 | -------------- | -------------------------------- | --------------- | ---------------------------- |
-| Health         | `/api/health`                    | Public          | Health check, cache stats    |
+| Health         | `/api/health`, `/api/ready`      | Public          | Liveness and readiness       |
 | Auth           | `/api/auth`                      | Public          | OAuth login, logout          |
 | Config         | `/api/config`                    | Public          | Instance configuration       |
 | Deviations     | `/api/deviations`                | Session         | Deviation CRUD, scheduling   |
@@ -69,19 +69,40 @@
 
 **Auth:** Public
 
-**Description:** Health check with cache stats.
-
-**Response:**
+**Description:** The API runs and answers. It looks at nothing else.
 
 ```json
 {
-  "status": "ok",
-  "timestamp": "2025-01-10T14:00:00Z",
-  "cache": {
-    "redis": "connected",
-    "keys": 1234,
-    "memory": "15.2 MB"
-  }
+  "status": "healthy",
+  "service": "isekai-backend",
+  "uptime": 3600,
+  "timestamp": "2025-01-10T14:00:00.000Z"
+}
+```
+
+### GET /api/ready
+
+**Auth:** Public
+
+**Description:** Checks Postgres and Redis, with two seconds for each. 200 if both work, otherwise 503 with the same body. The reason is only in the log.
+
+```json
+{
+  "status": "ready",
+  "service": "isekai-backend",
+  "checks": { "database": true, "redis": true },
+  "timestamp": "2025-01-10T14:00:00.000Z"
+}
+```
+
+### When Redis is down
+
+Requests that need Redis, which is every request with a session, get a 503 with `Retry-After: 10`:
+
+```json
+{
+  "error": "Service Unavailable",
+  "message": "Isekai cannot reach a service it needs right now. Please try again in a minute."
 }
 ```
 

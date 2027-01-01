@@ -13,11 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A thumbnail interrupted by a crash is generated on a later pass instead of staying missing for up to 24 hours.
 - Gallery requests keep DeviantArt's reason when its error is not JSON, instead of failing with a 500.
 - Curation accepts selections of up to 5,000 items. A request that is still too large gets a 413 that says so.
+- When Redis is down, requests get a 503 with a clear message within a few seconds instead of hanging, also for logged-in users. All services start without Redis, reconnect by themselves and recover without a restart.
+- A Redis outage at startup no longer moves sessions to PostgreSQL, which logged everyone out.
+- Stopping a service lets uploads and posts finish. A post that does not finish in time is handed to the next publisher. It is not sent twice, and the try is not used up if nothing was sent.
+- `publisher_active_jobs` is the real number of running jobs instead of always 0.
 - Invalid input now returns 400 with a message naming the field, and a list of fields, instead of "Something went wrong".
 
 ### Changed
 
 - **Check your settings before upgrading.** On/off settings set to `false` or `0` now really mean off. The clearest differences: `TEAM_INVITES_ENABLED=false` no longer allows anyone to join, `WHITELABEL_ENABLED=false` no longer turns whitelabeling on, and `HEALTH_CHECK_ENABLED=false` now turns the publisher's health server off, so a health check that depends on it will fail.
+- Sessions are in Redis unless `SESSION_STORE=postgres` is set. Without the setting, the store used to depend on what answered at startup.
+- `/api/health` only says that the API answers, without Redis and cache details. The new `/api/ready` checks PostgreSQL and Redis, and the publisher's `/ready` now checks PostgreSQL too. The compose files use them for their health checks.
+- The compose files give services more time to stop: 75 seconds for the backend and the media worker, 135 for the publisher. If you use your own compose file, set `stop_grace_period` like that.
 - `1` and `TRUE` now turn on `S3_FORCE_PATH_STYLE`, `DISABLE_RATE_LIMIT` and `ENABLE_ALERTS`, which only reacted to `true` before.
 - These settings accept only `true`, `false`, `1` and `0`, in any case. An empty value means the default. Any other value, such as `yes`, now stops startup with a message naming the setting.
 

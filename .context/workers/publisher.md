@@ -49,8 +49,8 @@ Main Process (apps/isekai-publisher/src/index.ts)
 │   ├─ past-due-recovery (every 10 minutes)
 │   └─ lock-cleanup (every 30 minutes)
 │
-└─ Graceful Shutdown Handler
-    └─ 30-second drain period
+└─ Shutdown (see below)
+    └─ up to 120 seconds to finish running jobs
 ```
 
 ### Health Check Server
@@ -72,30 +72,24 @@ Checks if process is running and responsive.
 }
 ```
 
-**When to use:** Container orchestration (Docker, K8s) restarts container if this fails.
+It looks at nothing else. **When to use:** anything that restarts the container when the check fails, such as a Kubernetes liveness probe.
 
 #### GET /ready (Readiness)
 
-Checks if worker can process jobs (Redis connected, worker running).
+Checks Postgres, Redis and the workers, with two seconds for each. **Returns 503** if one fails. The reason is only in the log, once per outage.
 
 ```typescript
 {
-  "status": "ready",
+  "status": "ready", // or "not_ready"
   "service": "isekai-publisher",
-  "worker": {
-    "running": true,
-    "activeJobs": 3
-  },
-  "redis": {
-    "connected": true
-  },
+  "checks": { "database": true, "redis": true, "workers": true },
   "timestamp": "2025-01-05T12:00:00.000Z"
 }
 ```
 
-**Returns 503** if not ready.
+**When to use:** to see whether the service can work, and to wait for it. Do not restart it when this fails: a restart does not bring Redis or Postgres back, and the publisher recovers by itself.
 
-**When to use:** Load balancer waits for "ready" before routing traffic (not applicable for publisher, but useful pattern).
+The media worker has the same endpoints on port 8001, and the API has `/api/health` and `/api/ready`.
 
 #### GET /metrics (Prometheus)
 
@@ -110,6 +104,8 @@ publisher_active_jobs 3
 # TYPE publisher_uptime_seconds counter
 publisher_uptime_seconds 3600
 ```
+
+The active jobs are counted in Redis, over all queues and publisher processes. A number that cannot be read is `NaN`.
 
 **Future Metrics:**
 
@@ -346,68 +342,24 @@ Safety net for locks that weren't properly released (unexpected crashes, bugs).
 
 ## Graceful Shutdown
 
-**Trigger:** Docker sends `SIGTERM` signal during deployment
+Every service stops in one way, `handleShutdown` in `packages/shared/src/service/shutdown.ts`:
 
-**Flow:**
+1. On `SIGTERM` or `SIGINT` it takes no new work and lets the running work finish. The API answers the requests it already has, uploads included.
+2. Then it closes the queues, Redis and Postgres, and exits with 0.
+3. At the limit, or at a second signal, it gives up what still runs and exits with 1. The limit is 60 seconds for the API and the media worker and 120 for the publisher. `SHUTDOWN_LIMIT_SECONDS` changes it.
 
-```typescript
-async function gracefulShutdown(signal: string) {
-  console.log(`Received ${signal}, starting graceful shutdown...`);
+`stop_grace_period` in the compose files must be at least 10 seconds longer than the limit. Otherwise Docker kills the process first.
 
-  try {
-    // 1. Pause workers (stop accepting new jobs)
-    await deviationPublisherWorker.pause();
-    await tokenMaintenanceWorker.pause();
+**A post that is given up** (`packages/shared/src/publisher/held-posts.ts`) loses its lock first, so no publish call can start any more. Its job goes back to the queue and runs again after 10 seconds.
 
-    // 2. Wait for active jobs to complete (max 30 seconds)
-    await new Promise((resolve) => setTimeout(resolve, 30000));
+- If a publish call was running, its file stays `started`. DeviantArt may have published it, so the next worker looks for it in the gallery and never simply sends it again.
+- If nothing was sent, the try is not counted.
 
-    // 3. Close workers gracefully
-    await deviationPublisherWorker.close();
-    await tokenMaintenanceWorker.close();
+Without Redis a worker cannot finish closing. If no job runs, the publisher stops after 3 seconds anyway.
 
-    // 4. Close Redis connection
-    await RedisClientManager.close();
+**Adding work:** jobs that run by the clock use `jobs/background.ts`, and job processors are wrapped in `counted` (`lib/running-jobs.ts`). A new queue and its worker also go into the lists in `index.ts`. Nothing else may listen for signals.
 
-    // 5. Close health check server
-    if (healthCheckServer) {
-      await new Promise((resolve) => {
-        healthCheckServer.close(() => resolve());
-      });
-    }
-
-    console.log('Graceful shutdown complete');
-    process.exit(0);
-  } catch (error) {
-    console.error('Shutdown error:', error);
-    process.exit(1);
-  }
-}
-```
-
-**Signal Handlers:**
-
-```typescript
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-```
-
-**Why 30 Seconds:**
-Balance between completing jobs and minimizing deployment time. Publishing typically takes 5-15 seconds.
-
-**Container Orchestration:**
-
-```yaml
-# docker-compose.yml
-healthcheck:
-  test: ['CMD', 'wget', '--spider', 'http://localhost:8000/health']
-  interval: 30s
-  timeout: 10s
-  retries: 3
-  start_period: 40s
-```
-
-Container restarted if health check fails 3 times.
+**Health checks in compose** ask `/ready`. Docker only shows an unhealthy container and does not restart it, so an outage makes no restart loop.
 
 ---
 
@@ -575,7 +527,7 @@ publisher:
       condition: service_healthy
   restart: unless-stopped
   healthcheck:
-    test: ['CMD', 'wget', '--spider', 'http://localhost:8000/health']
+    test: ['CMD', 'wget', '--spider', 'http://localhost:8000/ready']
     interval: 30s
     timeout: 10s
     retries: 3

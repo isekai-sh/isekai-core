@@ -252,32 +252,18 @@ if (locked.count === 0) {
 
 **What NOT to Change:**
 
-- Graceful shutdown handler
-- 30-second drain period
+- The one shutdown path, `handleShutdown`. No queue or job listens for signals itself
+- The order in `held-posts.ts`: the lock goes first, then the files are read
+- `stop_grace_period` above the shutdown limit
 - Health check endpoints (`/health`, `/ready`, `/metrics`)
-- Worker initialization order
 
 **Why CRITICAL:**
 
 - Ensures jobs complete before shutdown
-- Container orchestration relies on health checks
-- Prevents job loss during deployments
+- A publish call that was cut off may have worked. Sending it again posts it twice
+- Compose relies on the health checks
 
-**Example - DO NOT MODIFY:**
-
-```typescript
-// CRITICAL: Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('SIGTERM received, starting graceful shutdown...');
-  isShuttingDown = true; // ← Prevents new jobs
-
-  await new Promise((resolve) => setTimeout(resolve, 30000)); // ← 30s drain
-
-  await Promise.all([deviationWorker.close(), tokenWorker.close(), cleanupWorker.close()]);
-
-  process.exit(0);
-});
-```
+See "Graceful Shutdown" in `.context/workers/publisher.md`.
 
 ### Stuck Job Recovery
 

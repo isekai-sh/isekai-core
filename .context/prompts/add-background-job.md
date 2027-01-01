@@ -37,6 +37,7 @@
  */
 
 import { prisma } from '../db';
+import { runAfterStart, runOnCron } from './background.js';
 
 export async function myJob() {
   console.log('[my-job] Starting...');
@@ -58,11 +59,11 @@ export async function myJob() {
   }
 }
 
-// Schedule job (every 10 minutes)
-setInterval(myJob, 10 * 60 * 1000);
-
-// Run immediately on startup
-myJob();
+// Every 10 minutes, and once after the start. A stop waits for the current run.
+export function startMyJob() {
+  runOnCron('My Job', '*/10 * * * *', myJob);
+  runAfterStart('My Job', 5_000, 'the first run', myJob);
+}
 ```
 
 ---
@@ -73,7 +74,9 @@ myJob();
 
 ```typescript
 import { Queue, Worker } from 'bullmq';
-import { redisConnection } from '../redis';
+import { logQueueError } from '@isekai/shared/redis';
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 interface MyJobData {
   itemId: string;
@@ -82,13 +85,13 @@ interface MyJobData {
 
 // Create queue (for enqueuing jobs)
 export const myQueue = new Queue<MyJobData>('my-queue', {
-  connection: redisConnection,
+  connection: queueRedis,
 });
 
 // Create worker (for processing jobs)
 export const myWorker = new Worker<MyJobData>(
   'my-queue',
-  async (job) => {
+  counted(async (job) => {
     console.log(`Processing job ${job.id}:`, job.data);
 
     const { itemId, userId } = job.data;
@@ -97,14 +100,16 @@ export const myWorker = new Worker<MyJobData>(
     await processItem(itemId, userId);
 
     return { success: true };
-  },
+  }),
   {
-    connection: redisConnection,
+    connection: queueRedis,
     concurrency: 3, // Process 3 jobs concurrently
   }
 );
 
 // Error handling
+myQueue.on('error', logQueueError('My Queue'));
+myWorker.on('error', logQueueError('My Queue'));
 myWorker.on('failed', (job, error) => {
   console.error(`Job ${job?.id} failed:`, error);
 });
@@ -122,16 +127,14 @@ myWorker.on('completed', (job) => {
 
 ```typescript
 // For cron jobs
-import './jobs/my-job';
+import { startMyJob } from './jobs/my-job'; // Call it in startPublisher()
 
 // For queue workers
-import { myWorker } from './queues/my-queue';
+import { myQueue, myWorker } from './queues/my-queue';
 
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  await myWorker.close();
-  process.exit(0);
-});
+// A stop closes everything in these two lists. Do not listen for signals yourself.
+const workers = [/* ... */ myWorker];
+const queues = [/* ... */ myQueue];
 ```
 
 ---
@@ -169,7 +172,7 @@ router.post(
 - [ ] Error handling added
 - [ ] Logging included
 - [ ] Job registered in publisher index.ts
-- [ ] Graceful shutdown added (queue workers)
+- [ ] Queue and worker added to the lists in index.ts, processor wrapped in `counted`
 - [ ] Documentation updated in .context/workers/background-jobs.md
 - [ ] Tested locally
 

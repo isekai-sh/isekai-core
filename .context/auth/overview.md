@@ -16,8 +16,8 @@ Isekai Core uses **DeviantArt OAuth 2.0** for user authentication. Users log in 
 
 **Session Storage:**
 
-- **Redis** (preferred) - If `REDIS_URL` is set
-- **PostgreSQL** (fallback) - Auto-detected if Redis unavailable
+- **Redis** (default)
+- **PostgreSQL** - With `SESSION_STORE=postgres`
 
 ---
 
@@ -225,27 +225,9 @@ after the reconnect.
 
 ### Session Store
 
-**Auto-Detection:**
+Sessions are kept in Redis. `SESSION_STORE=postgres` keeps them in Postgres instead (`apps/isekai-backend/src/lib/session-store.ts`).
 
-```typescript
-export async function createSessionStore() {
-  // Try Redis first
-  if (process.env.REDIS_URL) {
-    try {
-      const redisClient = new Redis(process.env.REDIS_URL);
-      await redisClient.ping();
-      console.log('Using Redis for session storage');
-      return new RedisStore({ client: redisClient });
-    } catch (error) {
-      console.warn('Redis unavailable, falling back to PostgreSQL');
-    }
-  }
-
-  // Fall back to PostgreSQL
-  console.log('Using PostgreSQL for session storage');
-  return new PrismaSessionStore(prisma);
-}
-```
+The setting alone decides. The API never switches to the other store when Redis is down, because that store does not know the sessions: everyone would be logged out, and again when Redis is back. Until Redis is back, requests with a session get a 503 (see "Without Redis" in `.context/env.md`).
 
 **Redis Store:**
 
@@ -256,8 +238,7 @@ export async function createSessionStore() {
 
 **PostgreSQL Store:**
 
-- Reliable fallback
-- No additional infrastructure
+- Logged-in users can work while Redis is down
 - Manual cleanup recommended (cron job)
 
 ### Session Configuration

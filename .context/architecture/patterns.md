@@ -25,7 +25,7 @@ Backend API → BullMQ Queue (Redis) → Publisher Worker
 - **Independent Scaling:** Scale workers based on queue depth
 - **Resource Isolation:** CPU-intensive jobs don't block API threads
 - **Zero-Downtime Deploys:** Update publisher while API serves requests
-- **Graceful Shutdown:** 30-second drain period completes in-flight jobs
+- **Graceful Shutdown:** Running jobs finish before the process exits
 
 **Key Files:**
 
@@ -382,41 +382,11 @@ class StorageService {
 
 ---
 
-## 8. Session Store Auto-Detection Pattern
+## 8. Session Store
 
-**Problem (v0.1.0-alpha.3):** Forcing Redis for sessions makes local development harder.
+Sessions are kept in Redis. `SESSION_STORE=postgres` keeps them in Postgres instead (`apps/isekai-backend/src/lib/session-store.ts`).
 
-**Solution:** Auto-detect Redis availability, fall back to PostgreSQL.
-
-**Implementation:**
-
-```typescript
-export async function createSessionStore() {
-  const REDIS_URL = process.env.REDIS_URL;
-
-  if (REDIS_URL) {
-    try {
-      const redis = await RedisClientManager.getClient();
-      console.log('[Session] Using RedisStore');
-      return new RedisStore({ client: redis });
-    } catch (error) {
-      console.warn('[Session] Redis unavailable, falling back to PostgreSQL');
-    }
-  }
-
-  console.log('[Session] Using PrismaSessionStore (PostgreSQL)');
-  return new PrismaSessionStore(prisma, {
-    checkPeriod: 2 * 60 * 1000, // Cleanup every 2 minutes
-    ttl: 30 * 24 * 60 * 60, // 30 days
-  });
-}
-```
-
-**Benefits:**
-
-- Production: Use Redis for performance
-- Development: No Redis requirement
-- Fallback: Automatic if Redis fails
+The setting alone decides. The API never switches to the other store when Redis is down, because that store does not know the sessions: everyone would be logged out, and again when Redis is back. Until Redis is back, requests with a session get a 503 (see "Without Redis" in `.context/env.md`).
 
 **Key Files:**
 
@@ -461,57 +431,23 @@ if (!deviation.postCountIncremented) {
 
 ## 10. Graceful Shutdown Pattern
 
-**Problem:** Killing worker mid-job loses work and leaves locks orphaned.
+**Problem:** Killing a process in the middle of its work loses an upload or leaves a post half published.
 
-**Solution:** Signal handler with drain period.
+Every service stops in one way, `handleShutdown` in `packages/shared/src/service/shutdown.ts`:
 
-**Implementation:**
+1. On `SIGTERM` or `SIGINT` it takes no new work and lets the running work finish. The API answers the requests it already has, uploads included.
+2. Then it closes the queues, Redis and Postgres, and exits with 0.
+3. At the limit, or at a second signal, it gives up what still runs and exits with 1. The limit is 60 seconds for the API and the media worker and 120 for the publisher. `SHUTDOWN_LIMIT_SECONDS` changes it.
 
-```typescript
-let isShuttingDown = false;
+`stop_grace_period` in the compose files must be at least 10 seconds longer than the limit. Otherwise Docker kills the process first.
 
-// Signal handler (Docker sends SIGTERM)
-process.on('SIGTERM', async () => {
-  console.log('[Shutdown] SIGTERM received');
-  isShuttingDown = true;
-
-  // Stop accepting new jobs
-  await deviationWorker.pause();
-  await tokenWorker.pause();
-
-  // Wait 30 seconds for in-flight jobs to complete
-  console.log('[Shutdown] Draining active jobs (30s)...');
-  await new Promise((resolve) => setTimeout(resolve, 30000));
-
-  // Close workers gracefully
-  await deviationWorker.close();
-  await tokenWorker.close();
-  await cleanupWorker.close();
-
-  // Close database connections
-  await prisma.$disconnect();
-  await redis.quit();
-
-  console.log('[Shutdown] Graceful shutdown complete');
-  process.exit(0);
-});
-```
-
-**Container Health Checks:**
-
-```yaml
-# docker-compose.yml
-healthcheck:
-  test: ['CMD', 'wget', '--spider', 'http://localhost:8000/health']
-  interval: 30s
-  timeout: 10s
-  retries: 3
-  start_period: 40s
-```
+See "Graceful Shutdown" in `.context/workers/publisher.md` for posts that do not finish in time.
 
 **Key Files:**
 
-- `apps/isekai-publisher/src/index.ts:130-160`
+- `packages/shared/src/service/shutdown.ts`
+- `packages/shared/src/publisher/held-posts.ts`
+- `apps/isekai-backend/src/lib/request-drain.ts`
 
 ---
 

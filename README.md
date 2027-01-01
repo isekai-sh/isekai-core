@@ -66,12 +66,12 @@ The release configuration uses pinned image digests and does not build your chec
 
 Default local endpoints:
 
-| Service             | Address                                                       |
-| ------------------- | ------------------------------------------------------------- |
-| Application         | [localhost:3000](http://localhost:3000)                       |
-| API health          | [localhost:4000/api/health](http://localhost:4000/api/health) |
-| Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)           |
-| MinIO console       | [localhost:9001](http://localhost:9001)                       |
+| Service             | Address                                                     |
+| ------------------- | ----------------------------------------------------------- |
+| Application         | [localhost:3000](http://localhost:3000)                     |
+| API readiness       | [localhost:4000/api/ready](http://localhost:4000/api/ready) |
+| Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)         |
+| MinIO console       | [localhost:9001](http://localhost:9001)                     |
 
 The first successful sign-in becomes the instance administrator. Team onboarding is controlled in Settings. For a remote deployment, configure externally reachable frontend, API, OAuth callback, and storage URLs; replace the bundled development database/storage credentials before exposing the services.
 

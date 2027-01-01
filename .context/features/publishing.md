@@ -645,7 +645,7 @@ metricsCollector.recordRateLimitHit(userId);
 
 ```typescript
 // Every 5 minutes
-const metrics = metricsCollector.getMetrics('5min');
+const metrics = metricsCollector.getMetrics(); // since the start of the process;
 console.log('[Publisher] Metrics:', JSON.stringify(metrics, null, 2));
 ```
 
@@ -653,43 +653,18 @@ console.log('[Publisher] Metrics:', JSON.stringify(metrics, null, 2));
 
 ## Graceful Shutdown
 
-**SIGTERM Handler:**
+Every service stops in one way, `handleShutdown` in `packages/shared/src/service/shutdown.ts`:
 
-```typescript
-process.on('SIGTERM', async () => {
-  console.log('[Publisher] Shutting down worker gracefully...');
+1. On `SIGTERM` or `SIGINT` it takes no new work and lets the running work finish. The API answers the requests it already has, uploads included.
+2. Then it closes the queues, Redis and Postgres, and exits with 0.
+3. At the limit, or at a second signal, it gives up what still runs and exits with 1. The limit is 60 seconds for the API and the media worker and 120 for the publisher. `SHUTDOWN_LIMIT_SECONDS` changes it.
 
-  // 1. Stop accepting new jobs
-  await deviationPublisherWorker.pause();
+`stop_grace_period` in the compose files must be at least 10 seconds longer than the limit. Otherwise Docker kills the process first.
 
-  // 2. Wait for active jobs to complete (max 30s)
-  const activeJobs = await deviationPublisherQueue.getJobs(['active']);
-  if (activeJobs.length > 0) {
-    console.log(`[Publisher] Waiting for ${activeJobs.length} active jobs to complete...`);
-    await Promise.race([
-      Promise.all(activeJobs.map((job) => job.waitUntilFinished(queueEvents))),
-      new Promise((resolve) => setTimeout(resolve, 30000)), // 30s timeout
-    ]);
-  }
+**A post that is given up** (`packages/shared/src/publisher/held-posts.ts`) loses its lock first, so no publish call can start any more. Its job goes back to the queue and runs again after 10 seconds.
 
-  // 3. Shutdown metrics collector
-  await metricsCollector.shutdown();
-
-  // 4. Close worker and connections
-  await deviationPublisherWorker.close();
-  await deviationPublisherQueue.close();
-  await connection.quit();
-
-  console.log('[Publisher] Graceful shutdown complete');
-  process.exit(0);
-});
-```
-
-**Why 30s Drain Period?**
-
-- Most publishes complete in 2-10 seconds
-- 30s allows even slow jobs to finish
-- Prevents aborted uploads (which waste DeviantArt quota)
+- If a publish call was running, its file stays `started`. DeviantArt may have published it, so the next worker looks for it in the gallery and never simply sends it again.
+- If nothing was sent, the try is not counted.
 
 ---
 
