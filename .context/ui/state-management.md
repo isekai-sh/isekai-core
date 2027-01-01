@@ -32,8 +32,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 5 * 60 * 1000, // 5 minutes
-      retry: 3,
-      refetchOnWindowFocus: false,
+      retry: false, // lib/request.ts retries
     },
   },
 });
@@ -263,7 +262,7 @@ interface AuthState {
   setUser: (user: ExtendedUser | null) => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
   isLoading: true,
@@ -272,7 +271,8 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   fetchUser: async () => {
     try {
-      set({ isLoading: true, error: null });
+      // A refresh in the background keeps the open page
+      if (!get().isAuthenticated) set({ isLoading: true });
       const user = (await auth.getMe()) as ExtendedUser;
       set({
         user,
@@ -280,17 +280,20 @@ export const useAuthStore = create<AuthState>((set) => ({
         isAdmin: user.isAdmin === true,
         isLoading: false,
       });
-    } catch {
-      set({ user: null, isAuthenticated: false, isAdmin: false, isLoading: false });
+    } catch (error) {
+      // Only a 401 logs out. For anything else the app shows `error` with Retry.
+      if (error instanceof ApiError && error.status === 401) {
+        set({ user: null, isAuthenticated: false, isAdmin: false, isLoading: false });
+      } else {
+        set({ isLoading: false, error: errorText(error) });
+      }
     }
   },
 
+  // Throws, and stays logged in, if the server did not end the session
   logout: async () => {
-    try {
-      await auth.logout();
-    } finally {
-      set({ user: null, isAuthenticated: false, isAdmin: false });
-    }
+    await auth.logout();
+    set({ user: null, isAuthenticated: false, isAdmin: false });
   },
 
   setUser: (user) => {

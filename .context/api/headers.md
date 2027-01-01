@@ -306,8 +306,8 @@ Content-Type: application/json
 Retry-After: 60
 
 {
-  "error": "Too many requests. Try again later.",
-  "retryAfter": 60
+  "error": "Too Many Requests",
+  "message": "Too many scheduling requests. Try again in a minute."
 }
 ```
 

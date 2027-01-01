@@ -202,35 +202,28 @@ function App() {
 
 ```typescript
 export const myEndpoint = {
-  async getAll() {
-    return fetchWithRetry<{ items: MyItem[] }>(`${API_URL}/my-endpoint`);
-  },
-
-  async getById(id: string) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint/${id}`);
-  },
-
-  async create(data: CreateMyItemRequest) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  },
-
-  async update(id: string, data: UpdateMyItemRequest) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  },
-
-  async delete(id: string) {
-    return fetchWithRetry<void>(`${API_URL}/my-endpoint/${id}`, {
-      method: 'DELETE',
-    });
-  },
+  list: () => request<{ items: MyItem[] }>('/my-endpoint'),
+  get: (id: string) => request<{ item: MyItem }>(`/my-endpoint/${id}`),
+  create: (data: CreateMyItemRequest) =>
+    request<{ item: MyItem }>('/my-endpoint', { method: 'POST', body: JSON.stringify(data) }),
+  delete: (id: string) => request<void>(`/my-endpoint/${id}`, { method: 'DELETE' }),
 };
 ```
+
+What the shared pieces do:
+
+- `request` (`lib/request.ts`) stops after 30 seconds for a read and 60 for a change (`timeoutMs`
+  for slower work), repeats reads up to twice, and never repeats a change. Do not set `retry` on a
+  query. A 401 leads to the login if the session really ended.
+- `errorText(error)` is the text to show for any error.
+- `<ErrorState title error onRetry />` stands in for a list that could not be loaded. Check for it
+  before the empty state: `isLoading ? spinner : !data ? <ErrorState/> : empty ? ... : list`.
+  `compact` is for a popover or a dialog.
+- `<LoadMore {...query} />` loads the next page of an infinite query.
+- `...livePolling` (`lib/query-client.ts`) in a query refreshes on open, on focus and every 10
+  seconds while the tab is visible.
+- A key used in more than one file belongs in `lib/query-keys.ts`. One key, one shape of data.
+- The layouts catch rendering errors of a page, so the menu stays.
 
 ---
 
