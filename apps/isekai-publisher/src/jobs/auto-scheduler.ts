@@ -1,15 +1,13 @@
 import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
-import {
-  canonicalizeSubscriptionTierNames,
-  makeSubscriptionIdempotencyKey,
-} from '@isekai/shared';
+import { canonicalizeSubscriptionTierNames, makeSubscriptionIdempotencyKey } from '@isekai/shared';
 import {
   prisma,
   Automation,
   AutomationScheduleRule,
   AutomationDefaultValue,
   Deviation,
+  DeviationFile,
 } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
 import { scheduleDeviation } from '../queues/deviation-publisher.js';
@@ -35,6 +33,8 @@ interface AutomationWithRelations extends Automation {
     timezone: string;
   };
 }
+
+type DraftCandidate = Deviation & { files: DeviationFile[] };
 
 /**
  * Main auto-scheduler function
@@ -169,38 +169,29 @@ async function processAutomation(automation: AutomationWithRelations): Promise<v
       return;
     }
 
-    // 4. Select drafts
-    const drafts = await selectDrafts(automation, countToSchedule);
+    // 4. Claim and schedule drafts
+    const { claimed: scheduled, failed } = await claimDrafts(
+      automation,
+      countToSchedule,
+      scheduleDraft
+    );
 
-    if (drafts.length === 0) {
+    if (scheduled + failed === 0) {
       console.log(`[Auto-Scheduler] No drafts available for user ${automation.userId}`);
       await logExecution(automation.id, 0, 'No drafts available');
       return;
     }
 
-    console.log(`[Auto-Scheduler] Selected ${drafts.length} draft(s)`);
-
-    // 5. Schedule each draft
-    let scheduled = 0;
-    for (const draft of drafts) {
-      try {
-        await scheduleDraft(draft, automation);
-        scheduled++;
-      } catch (error) {
-        console.error(`[Auto-Scheduler] Failed to schedule draft ${draft.id}:`, error);
-      }
-    }
-
-    // 6. Log execution
+    // 5. Log execution
     await logExecution(automation.id, scheduled, null, rulesToExecute[0].type);
     console.log(
-      `[Auto-Scheduler] Successfully scheduled ${scheduled}/${drafts.length} deviation(s)`
+      `[Auto-Scheduler] Successfully scheduled ${scheduled}/${scheduled + failed} deviation(s)`
     );
   } catch (error) {
     console.error(`[Auto-Scheduler] Error processing automation ${automation.id}:`, error);
     throw error;
   } finally {
-    // 7. Always release lock
+    // 6. Always release lock
     await prisma.automation.update({
       where: { id: automation.id },
       data: {
@@ -393,22 +384,8 @@ async function prepareDraftsForSubscribers(
   // Fresh drafts always enter through Sta.sh and the browser dry-run gate.
   // For live automations, the completion route creates the live queue item.
   if (queued < count) {
-    const drafts = await selectDrafts(automation, count - queued);
-    for (const draft of drafts) {
-      try {
-        await stageDraftForSubscription(draft, automation);
-        queued++;
-      } catch (error) {
-        console.error(
-          `[Auto-Scheduler] Failed to stage draft ${draft.id} for subscription:`,
-          error
-        );
-        await prisma.deviation.updateMany({
-          where: { id: draft.id, status: 'draft', stashItemId: null },
-          data: { scheduledAt: null },
-        });
-      }
-    }
+    const { claimed } = await claimDrafts(automation, count - queued, stageDraftForSubscription);
+    queued += claimed;
   }
 
   return queued;
@@ -478,9 +455,9 @@ export async function runSubscriptionAutomationBatch(
 }
 
 async function stageDraftForSubscription(
-  draft: any,
+  draft: DraftCandidate,
   automation: AutomationWithRelations
-): Promise<void> {
+): Promise<boolean> {
   const defaultUpdates = automationDefaultUpdates(draft, automation);
   const targetTierNames = subscriptionTargetTierNames(automation);
   const now = new Date();
@@ -488,7 +465,17 @@ async function stageDraftForSubscription(
   const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * (jitterRange + 1));
   const actualPublishAt = new Date(now.getTime() + jitterSeconds * 1000);
 
-  await prisma.$transaction(async (tx) => {
+  const claimed = await prisma.$transaction(async (tx) => {
+    const isClaimed = await claimDraft(tx, draft, {
+      ...defaultUpdates,
+      stashOnly: true,
+      scheduledAt: now,
+      jitterSeconds,
+      actualPublishAt,
+      automationId: automation.id,
+    });
+    if (!isClaimed) return false;
+
     await tx.subscriptionQueue.create({
       data: {
         userId: automation.userId,
@@ -503,23 +490,14 @@ async function stageDraftForSubscription(
       },
     });
 
-    await tx.deviation.update({
-      where: { id: draft.id },
-      data: {
-        ...defaultUpdates,
-        status: 'scheduled',
-        stashOnly: true,
-        scheduledAt: now,
-        jitterSeconds,
-        actualPublishAt,
-        automationId: automation.id,
-      },
-    });
+    return true;
   });
+  if (!claimed) return false;
 
   // If Redis is temporarily unavailable, the past-due recovery worker sees
   // the persisted scheduled row and safely enqueues it later.
   await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
+  return true;
 }
 
 /**
@@ -696,65 +674,66 @@ function calculateScheduleCount(rules: AutomationScheduleRule[]): number {
 }
 
 /**
- * Select drafts based on automation's selection method
+ * Select drafts with the automation's selection method and claim up to `count`.
  *
- * IMPORTANT: Uses optimistic locking to prevent race conditions.
- * Each draft is atomically selected and marked as locked using executionVersion.
- * This ensures multiple workflows cannot schedule the same draft.
+ * Selecting leaves no mark on a draft; only `claim` changes it, in one conditional
+ * update. A draft lost to someone else is skipped for the next candidate. One that
+ * throws uses up a slot, so an outage cannot walk through the whole pool.
  */
-async function selectDrafts(
+async function claimDrafts(
   automation: AutomationWithRelations,
-  count: number
-): Promise<Deviation[]> {
-  const selected: Deviation[] = [];
+  count: number,
+  claim: (draft: DraftCandidate, automation: AutomationWithRelations) => Promise<boolean>
+): Promise<{ claimed: number; failed: number }> {
+  let claimed = 0;
+  let failed = 0;
 
   // Curation status affects preference, not eligibility. Exhaust curated candidates
   // first, then fall back to uncurated drafts when the curated pool cannot fill the run.
   for (const curationTier of ['curated', 'uncurated'] as const) {
-    const candidates = await findDraftCandidates(automation, count, curationTier);
+    if (claimed + failed >= count) break;
 
-    // Atomically lock each draft using optimistic locking.
-    for (const candidate of candidates) {
-      if (selected.length >= count) break;
+    for (const candidate of await findDraftCandidates(automation, count, curationTier)) {
+      if (claimed + failed >= count) break;
 
       try {
-        const locked = await prisma.$transaction(async (tx) => {
-          const updateResult = await tx.deviation.updateMany({
-            where: {
-              id: candidate.id,
-              executionVersion: candidate.executionVersion,
-              status: 'draft',
-              scheduledAt: null,
-            },
-            data: {
-              scheduledAt: new Date(),
-              executionVersion: { increment: 1 },
-            },
-          });
-
-          if (updateResult.count === 0) {
-            return null;
-          }
-
-          return {
-            ...candidate,
-            scheduledAt: new Date(),
-            executionVersion: candidate.executionVersion + 1,
-          };
-        });
-
-        if (locked) {
-          selected.push(locked);
+        if (await claim(candidate, automation)) {
+          claimed++;
+        } else {
+          console.log(`[Auto-Scheduler] Draft ${candidate.id} is no longer available, skipping`);
         }
-      } catch {
-        console.log(`[Auto-Scheduler] Failed to lock draft ${candidate.id}, skipping`);
+      } catch (error) {
+        failed++;
+        console.error(`[Auto-Scheduler] Failed to schedule draft ${candidate.id}:`, error);
       }
     }
-
-    if (selected.length >= count) break;
   }
 
-  return selected;
+  return { claimed, failed };
+}
+
+/**
+ * Move a draft to scheduled with all its fields, only if it is still the draft
+ * that was selected. This is the scheduler's only write to a draft, so a crash
+ * before it leaves the draft untouched.
+ */
+async function claimDraft(
+  tx: Prisma.TransactionClient,
+  draft: DraftCandidate,
+  data: Prisma.DeviationUncheckedUpdateManyInput
+): Promise<boolean> {
+  const result = await tx.deviation.updateMany({
+    where: {
+      id: draft.id,
+      status: 'draft',
+      scheduledAt: null,
+      stashItemId: null,
+      executionLockId: null,
+      executionVersion: draft.executionVersion,
+    },
+    data: { ...data, status: 'scheduled', executionVersion: { increment: 1 } },
+  });
+  return result.count > 0;
 }
 
 function effectiveCurationFilter(
@@ -879,8 +858,13 @@ function automationDefaultUpdates(
 /**
  * Schedule a single draft
  * Uses transaction to ensure atomicity - if queueing fails, deviation is not marked as scheduled
+ *
+ * @returns false if the draft was taken or changed since it was selected
  */
-async function scheduleDraft(draft: any, automation: AutomationWithRelations): Promise<void> {
+async function scheduleDraft(
+  draft: DraftCandidate,
+  automation: AutomationWithRelations
+): Promise<boolean> {
   // 1. Apply default values
   const updates = automationDefaultUpdates(draft, automation);
 
@@ -910,28 +894,27 @@ async function scheduleDraft(draft: any, automation: AutomationWithRelations): P
   const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * (jitterRange + 1));
   const actualPublishAt = new Date(now.getTime() + jitterSeconds * 1000);
 
-  // 3. Update draft and queue in transaction (atomic operation)
-  await prisma.$transaction(async (tx) => {
-    // Update draft with defaults and schedule info
-    await tx.deviation.update({
-      where: { id: draft.id },
-      data: {
-        ...updates,
-        status: 'scheduled',
-        scheduledAt: now,
-        jitterSeconds,
-        actualPublishAt,
-        automationId: automation.id, // Track which automation scheduled this
-      },
+  // 3. Claim draft and queue in transaction (atomic operation)
+  const claimed = await prisma.$transaction(async (tx) => {
+    const isClaimed = await claimDraft(tx, draft, {
+      ...updates,
+      scheduledAt: now,
+      jitterSeconds,
+      actualPublishAt,
+      automationId: automation.id, // Track which automation scheduled this
     });
+    if (!isClaimed) return false;
 
     // Queue the deviation (if this fails, transaction rolls back)
     await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
+    return true;
   });
+  if (!claimed) return false;
 
   console.log(
     `[Auto-Scheduler] Scheduled deviation ${draft.id} for ${actualPublishAt.toISOString()}`
   );
+  return true;
 }
 
 /**

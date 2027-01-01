@@ -45,7 +45,6 @@ const mockPrismaAutomationFindUnique = vi.fn();
 const mockPrismaAutomationUpdate = vi.fn();
 const mockPrismaAutomationUpdateMany = vi.fn();
 const mockPrismaDeviationFindMany = vi.fn();
-const mockPrismaDeviationUpdate = vi.fn();
 const mockPrismaDeviationUpdateMany = vi.fn();
 const mockPrismaAutomationExecutionLogFindFirst = vi.fn();
 const mockPrismaAutomationExecutionLogAggregate = vi.fn();
@@ -65,7 +64,6 @@ vi.mock('../db/index.js', () => ({
     },
     deviation: {
       findMany: mockPrismaDeviationFindMany,
-      update: mockPrismaDeviationUpdate,
       updateMany: mockPrismaDeviationUpdateMany,
     },
     automationExecutionLog: {
@@ -765,14 +763,12 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
       mockPrismaDeviationFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([draft]);
       mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaDeviationUpdate.mockResolvedValue({});
       mockPrismaSubscriptionQueueCreate.mockResolvedValue({});
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
       mockPrismaTransaction.mockImplementation(async (callback: any) =>
         callback({
           deviation: {
             updateMany: mockPrismaDeviationUpdateMany,
-            update: mockPrismaDeviationUpdate,
           },
           subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
         })
@@ -785,7 +781,7 @@ describe('auto-scheduler', () => {
       expect(mockPrismaSubscriptionQueueCreate).toHaveBeenCalledWith({
         data: expect.objectContaining({ deviationId: 'draft-1', targetTierName: 'Tall' }),
       });
-      expect(mockPrismaDeviationUpdate).toHaveBeenCalledWith(
+      expect(mockPrismaDeviationUpdateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             description: 'Subscriber preview copy',
@@ -851,14 +847,12 @@ describe('auto-scheduler', () => {
         .mockResolvedValueOnce([]) // no unverified Sta.sh item
         .mockResolvedValueOnce([draft]); // fresh Core draft
       mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaDeviationUpdate.mockResolvedValue({});
       mockPrismaSubscriptionQueueCreate.mockResolvedValue({});
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
       mockPrismaTransaction.mockImplementation(async (callback: any) =>
         callback({
           deviation: {
             updateMany: mockPrismaDeviationUpdateMany,
-            update: mockPrismaDeviationUpdate,
           },
           subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
         })
@@ -1426,7 +1420,6 @@ describe('auto-scheduler', () => {
         callback({
           deviation: {
             updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: vi.fn().mockResolvedValue({}),
           },
         })
       );
@@ -1647,7 +1640,6 @@ describe('auto-scheduler', () => {
         return await callback({
           deviation: {
             updateMany: mockTxUpdateMany,
-            update: vi.fn().mockResolvedValue({}),
           },
         });
       });
@@ -1726,7 +1718,7 @@ describe('auto-scheduler', () => {
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
-      // When lock fails, selected array is empty, so we get "No drafts available"
+      // A draft lost to someone else is not a failure, so we get "No drafts available"
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No drafts available'));
     });
 
@@ -1780,7 +1772,10 @@ describe('auto-scheduler', () => {
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to lock draft'));
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to schedule draft'),
+        expect.any(Error)
+      );
     });
   });
 
@@ -1891,12 +1886,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -1968,12 +1962,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2041,12 +2034,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2114,12 +2106,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2187,12 +2178,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2254,12 +2244,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2324,12 +2313,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2398,7 +2386,6 @@ describe('auto-scheduler', () => {
         return await callback({
           deviation: {
             updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: vi.fn().mockResolvedValue({}),
           },
         });
       });
@@ -2412,6 +2399,137 @@ describe('auto-scheduler', () => {
         expect.stringContaining('Failed to schedule draft'),
         expect.any(Error)
       );
+    });
+  });
+
+  describe('claiming drafts', () => {
+    const mockDraft = (id: string) => ({
+      id,
+      userId: 'user-1',
+      status: 'draft',
+      scheduledAt: null,
+      executionVersion: 1,
+      files: [{ id: `file-${id}` }],
+      uploadMode: 'single',
+    });
+
+    const automation = {
+      id: 'auto-1',
+      userId: 'user-1',
+      kind: 'publishing',
+      enabled: true,
+      draftSelectionMethod: 'fifo',
+      jitterMinSeconds: 0,
+      jitterMaxSeconds: 60,
+      stashOnlyByDefault: false,
+      autoAddToSaleQueue: false,
+      saleQueuePresetId: null,
+      subscriptionTierId: null,
+      subscriptionTierName: 'Tall',
+      subscriptionDryRun: true,
+      user: { id: 'user-1', timezone: 'UTC' },
+      scheduleRules: [
+        {
+          id: 'rule-1',
+          type: 'fixed_time',
+          timeOfDay: '10:00',
+          deviationsPerInterval: 2,
+          enabled: true,
+          priority: 1,
+          daysOfWeek: null,
+        },
+      ],
+      defaultValues: [],
+      saleQueuePreset: null,
+    };
+
+    const run = async (automationToRun: object) => {
+      vi.setSystemTime(new Date('2025-01-01T10:05:00Z'));
+      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
+      mockPrismaAutomationFindMany.mockResolvedValue([automationToRun]);
+      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
+      mockPrismaAutomationUpdate.mockResolvedValue({});
+      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
+      mockPrismaTransaction.mockImplementation(async (callback: any) =>
+        callback({
+          deviation: {
+            updateMany: mockPrismaDeviationUpdateMany,
+            update: mockPrismaDeviationUpdateMany,
+          },
+          subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
+        })
+      );
+      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
+      await runAutoSchedulerManually();
+    };
+
+    beforeEach(() => {
+      mockPrismaDeviationFindMany.mockReset();
+      mockPrismaDeviationUpdateMany.mockReset().mockResolvedValue({ count: 1 });
+      mockPrismaSubscriptionQueueCreate.mockReset().mockResolvedValue({});
+      mockScheduleDeviation.mockReset().mockResolvedValue(undefined);
+    });
+
+    it('never dates a draft without also scheduling it, even when scheduling fails', async () => {
+      mockPrismaDeviationFindMany.mockResolvedValue([mockDraft('draft-1')]);
+      mockScheduleDeviation.mockRejectedValue(new Error('Queue error'));
+
+      await run(automation);
+
+      expect(mockPrismaDeviationUpdateMany).toHaveBeenCalled();
+      for (const [{ data }] of mockPrismaDeviationUpdateMany.mock.calls) {
+        expect(data).toMatchObject({ status: 'scheduled', scheduledAt: expect.any(Date) });
+      }
+    });
+
+    it('claims only the draft it selected', async () => {
+      mockPrismaDeviationFindMany.mockResolvedValue([mockDraft('draft-1')]);
+
+      await run(automation);
+
+      expect(mockPrismaDeviationUpdateMany.mock.calls[0][0].where).toEqual({
+        id: 'draft-1',
+        status: 'draft',
+        scheduledAt: null,
+        stashItemId: null,
+        executionLockId: null,
+        executionVersion: 1,
+      });
+    });
+
+    it('takes the next candidate when one is lost to someone else', async () => {
+      mockPrismaDeviationFindMany.mockResolvedValueOnce(
+        ['draft-1', 'draft-2', 'draft-3', 'draft-4'].map(mockDraft)
+      );
+      mockPrismaDeviationUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+      await run(automation);
+
+      expect(mockScheduleDeviation.mock.calls.map(([id]) => id)).toEqual(['draft-2', 'draft-3']);
+    });
+
+    it('stops after the requested number of errors instead of trying every draft', async () => {
+      mockPrismaDeviationFindMany.mockResolvedValue(
+        ['draft-1', 'draft-2', 'draft-3', 'draft-4'].map(mockDraft)
+      );
+      mockScheduleDeviation.mockRejectedValue(new Error('Queue error'));
+
+      await run(automation);
+
+      expect(mockScheduleDeviation).toHaveBeenCalledTimes(2);
+    });
+
+    it('creates no subscription job for a draft lost to someone else', async () => {
+      mockPrismaDeviationFindMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([mockDraft('draft-1')])
+        .mockResolvedValueOnce([]);
+      mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 0 });
+
+      await run({ ...automation, kind: 'subscription' });
+
+      expect(mockPrismaSubscriptionQueueCreate).not.toHaveBeenCalled();
+      expect(mockScheduleDeviation).not.toHaveBeenCalled();
     });
   });
 
@@ -2465,7 +2583,6 @@ describe('auto-scheduler', () => {
         return await callback({
           deviation: {
             updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: vi.fn().mockResolvedValue({}),
           },
         });
       });
@@ -2540,12 +2657,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2617,12 +2733,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2694,12 +2809,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
@@ -2856,12 +2970,11 @@ describe('auto-scheduler', () => {
       mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
-      const mockTxUpdate = vi.fn().mockResolvedValue({});
+      const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
           deviation: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            update: mockTxUpdate,
+            updateMany: mockTxUpdate,
           },
         });
       });
