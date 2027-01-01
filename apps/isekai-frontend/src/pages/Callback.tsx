@@ -18,12 +18,13 @@
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { takeRememberedPage } from '@/lib/return-to';
-import { useAuthStore } from '@/stores/auth';
+import { leaveTo } from '@/lib/account-address';
+import { useSessionStore } from '@/stores/session';
 
 export function Callback() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { fetchUser } = useAuthStore();
+  const load = useSessionStore((state) => state.load);
 
   useEffect(() => {
     const error = searchParams.get('error');
@@ -32,15 +33,15 @@ export function Callback() {
       return;
     }
 
-    // Fetch user data after OAuth callback, then continue where the login interrupted
+    // Then continue where the login interrupted
     let isCurrent = true;
-    fetchUser().then(() => {
-      if (isCurrent) navigate(takeRememberedPage());
+    void load().then(() => {
+      if (isCurrent) leaveTo(takeRememberedPage());
     });
     return () => {
       isCurrent = false;
     };
-  }, [searchParams, navigate, fetchUser]);
+  }, [searchParams, navigate, load]);
 
   return (
     <div className="flex flex-col items-center justify-center gap-4">

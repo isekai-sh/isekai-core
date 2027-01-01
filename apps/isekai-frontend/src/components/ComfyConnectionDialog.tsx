@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useState, type FormEvent } from 'react';
-import type { ComfyConnection } from '@/lib/api';
+import type { ComfyConnection } from '@/lib/api/generation';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,

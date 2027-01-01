@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { ACCOUNT_HEADER, type ApiErrorBody, type ApiErrorCode } from '@isekai/shared/api';
+
 /** Runtime configuration from /config.js, so the same image works in every environment. */
 export const API_URL: string = (window as any).ISEKAI_CONFIG?.API_URL || '/api';
 
@@ -24,13 +26,30 @@ export class ApiError extends Error {
     /** 0 when there was no answer at all, 408 when it took too long. */
     public status: number,
     message: string,
-    public upgradeRequired?: boolean,
+    /** The whole answer, if it was JSON. It can hold more, such as the current version. */
+    public body?: Partial<ApiErrorBody> & Record<string, unknown>,
     /** How long the server asked to wait before the next try. */
     public retryAfterMs?: number
   ) {
     super(message);
     this.name = 'ApiError';
   }
+
+  get code(): ApiErrorCode | undefined {
+    return this.body?.code;
+  }
+
+  /** What is wrong in which field, after a 400. */
+  get fields(): Record<string, string> {
+    return this.body?.fields ?? {};
+  }
+}
+
+let accountId: string | undefined;
+
+/** The account of this tab. Every request names it, so that none can act on another one. */
+export function setRequestAccount(id: string | undefined): void {
+  accountId = id;
 }
 
 /** What to tell the artist about any error. */
@@ -104,7 +123,7 @@ function failure(response: Response, text: string): ApiError {
     (status >= 500
       ? 'Something went wrong on the server. Try again.'
       : `The request was refused (error ${status}).`);
-  return new ApiError(status, message, body?.upgradeRequired, retryAfterMs(response));
+  return new ApiError(status, message, body, retryAfterMs(response));
 }
 
 async function send<T>(endpoint: string, options: RequestOptions): Promise<T> {
@@ -119,7 +138,11 @@ async function send<T>(endpoint: string, options: RequestOptions): Promise<T> {
       ...init,
       signal: controller.signal,
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...init.headers },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accountId ? { [ACCOUNT_HEADER]: accountId } : {}),
+        ...init.headers,
+      },
     });
     text = await response.text();
   } catch {

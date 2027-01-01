@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { generation, type ComfyConnectionReport } from '@/lib/api';
+import { generation, type ComfyConnectionReport } from '@/lib/api/generation';
 import { cn } from '@/lib/utils';
 
 function messageFrom(error: unknown): string {

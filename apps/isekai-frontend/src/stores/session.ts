@@ -16,72 +16,68 @@
  */
 
 import { create } from 'zustand';
-import type { User } from '@isekai/shared';
-import { auth } from '@/lib/api';
-import { ApiError, errorText, onUnauthorized } from '@/lib/request';
+import type { SessionAccount, SignOutInput } from '@isekai/shared/api';
+import { accountInAddress } from '@/lib/account-address';
+import { session } from '@/lib/api/session';
+import { ApiError, errorText, onUnauthorized, setRequestAccount } from '@/lib/request';
 import { rememberPage } from '@/lib/return-to';
 
-// Extended user type with instance role
-interface ExtendedUser extends User {
-  instanceRole?: 'admin' | 'member';
-  isAdmin?: boolean;
-}
-
-interface AuthState {
-  user: ExtendedUser | null;
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  isAdmin: boolean;
-  /** Why the session could not be checked. It says nothing about being logged in. */
+interface SessionState {
+  /** `failed`: the session could not be checked, which says nothing about being signed in. */
+  status: 'loading' | 'ready' | 'signed_out' | 'failed';
+  /** All accounts that are signed in in this browser */
+  accounts: SessionAccount[];
+  /** The account in the address of this tab. Null if it is not signed in or there is none. */
+  account: SessionAccount | null;
+  /** Why the last check failed. The accounts of an earlier one stay. */
   error: string | null;
   /** The session ended while the app was open. */
-  sessionExpired: boolean;
-  /** Loads the user, or refreshes it in the background. Only a 401 logs out. */
-  fetchUser: () => Promise<void>;
-  /** Throws if the server did not end the session. */
-  logout: () => Promise<void>;
-  setUser: (user: ExtendedUser | null) => void;
+  hasExpired: boolean;
+  /** Loads the accounts, or refreshes them in the background. Only a 401 signs out. */
+  load: () => Promise<void>;
+  /** Throws if the server did not do it. */
+  signOut: (target: SignOutInput) => Promise<void>;
 }
-
-const SIGNED_OUT = {
-  user: null,
-  isAuthenticated: false,
-  isAdmin: false,
-  isLoading: false,
-  error: null,
-};
-const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
 
 let pending: Promise<void> | null = null;
 
-export const useAuthStore = create<AuthState>((set, get) => ({
-  user: null,
-  isAuthenticated: false,
-  isLoading: true,
-  isAdmin: false,
-  error: null,
-  sessionExpired: false,
+/** The same accounts for the whole tab, with the one of its address. */
+function withAccounts(accounts: SessionAccount[]) {
+  const name = accountInAddress()?.toLowerCase();
+  const account = accounts.find(({ username }) => username.toLowerCase() === name) ?? null;
+  // Before any page can send a request
+  setRequestAccount(account?.id);
+  return { accounts, account };
+}
 
-  fetchUser: () => {
+export const useSessionStore = create<SessionState>((set, get) => ({
+  status: 'loading',
+  accounts: [],
+  account: null,
+  error: null,
+  hasExpired: false,
+
+  load: () => {
     const load = async () => {
       // A refresh keeps the open page
-      if (!get().isAuthenticated) set({ isLoading: true });
+      if (get().status !== 'ready') set({ status: 'loading' });
       try {
-        const user = (await auth.getMe()) as ExtendedUser;
-        set({
-          user,
-          isAuthenticated: true,
-          isAdmin: user.isAdmin === true,
-          isLoading: false,
-          error: null,
-          sessionExpired: false,
-        });
+        const { accounts } = await session.get();
+        set({ ...withAccounts(accounts), status: 'ready', error: null, hasExpired: false });
       } catch (error) {
-        if (isUnauthorized(error)) {
+        if (error instanceof ApiError && error.status === 401) {
           rememberPage();
-          set({ ...SIGNED_OUT, sessionExpired: get().isAuthenticated });
+          set({
+            ...withAccounts([]),
+            hasExpired: get().status === 'ready',
+            status: 'signed_out',
+            error: null,
+          });
         } else {
-          set({ isLoading: false, error: errorText(error) });
+          set({
+            status: get().status === 'ready' ? 'ready' : 'failed',
+            error: errorText(error),
+          });
         }
       }
     };
@@ -91,30 +87,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return pending;
   },
 
-  logout: async () => {
-    try {
-      await auth.logout();
-    } catch (error) {
-      if (!isUnauthorized(error)) throw error;
-    }
-    set({ ...SIGNED_OUT, sessionExpired: false });
-  },
-
-  setUser: (user) => {
+  signOut: async (target) => {
+    const { accounts } = await session.signOut(target);
     set({
-      user,
-      isAuthenticated: !!user,
-      isAdmin: user?.isAdmin === true,
-      isLoading: false,
+      ...withAccounts(accounts),
+      status: accounts.length > 0 ? 'ready' : 'signed_out',
+      hasExpired: false,
     });
   },
 }));
 
 // Any request can be the first to notice that the session ended
 onUnauthorized(() => {
-  const { isAuthenticated, fetchUser } = useAuthStore.getState();
-  if (isAuthenticated) void fetchUser();
+  const { status, load } = useSessionStore.getState();
+  if (status === 'ready') void load();
 });
 
-// Initialize auth on app load
-useAuthStore.getState().fetchUser();
+/** The account of this tab. Only for what is shown inside the frame, where there always is one. */
+export function useAccount(): SessionAccount {
+  const account = useSessionStore((state) => state.account);
+  if (!account) throw new Error('This needs a signed-in account');
+  return account;
+}

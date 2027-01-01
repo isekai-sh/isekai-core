@@ -18,11 +18,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
-import { Templates } from './Templates';
-import { pricePresets, type PricePreset } from '@/lib/api';
+import { SavedPrices } from './SavedPrices';
+import { pricePresets, type PricePreset } from '@/lib/api/sales';
 
-vi.mock('@/lib/api', () => ({
-  templates: { list: vi.fn() },
+vi.mock('@/lib/api/sales', () => ({
   pricePresets: { list: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
 }));
 
@@ -30,7 +29,7 @@ vi.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 
-describe('Templates: price presets', () => {
+describe('SavedPrices', () => {
   const createMockPreset = (id: string, overrides?: Partial<PricePreset>): PricePreset =>
     ({
       id,
@@ -45,14 +44,13 @@ describe('Templates: price presets', () => {
   const renderPresets = async (presets: PricePreset[]) => {
     vi.mocked(pricePresets.list).mockResolvedValue({ presets } as any);
     const user = userEvent.setup();
-    render(<Templates />);
+    render(<SavedPrices />);
     await screen.findByText(presets[0]?.name ?? 'No price presets yet');
     return user;
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    window.history.pushState({}, '', '/templates?tab=prices');
   });
 
   it('should list the presets', async () => {

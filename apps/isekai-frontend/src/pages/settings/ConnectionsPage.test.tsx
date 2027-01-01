@@ -18,24 +18,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
-import { ApiKeys } from './ApiKeys';
-import { useAuthStore } from '@/stores/auth';
-import { apiKeys } from '@/lib/api';
+import ConnectionsPage from './ConnectionsPage';
+import { apiKeys } from '@/lib/api/keys';
 import { useToast } from '@/hooks/use-toast';
 
-vi.mock('@/stores/auth');
-vi.mock('@/lib/api');
+vi.mock('@/lib/api/keys');
 vi.mock('@/hooks/use-toast');
 
-describe('ApiKeys', () => {
+describe('ConnectionsPage', () => {
   const mockToast = vi.fn();
-  const mockUser = {
-    id: 'user1',
-    username: 'testuser',
-    deviantartId: '12345',
-    avatarUrl: 'https://example.com/avatar.png',
-  };
-
   const mockApiKeys = [
     {
       id: 'key1',
@@ -65,15 +56,6 @@ describe('ApiKeys', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useAuthStore).mockReturnValue({
-      user: mockUser,
-      isAuthenticated: true,
-      isLoading: false,
-      error: null,
-      fetchUser: vi.fn(),
-      logout: vi.fn(),
-      setUser: vi.fn(),
-    });
     vi.mocked(useToast).mockReturnValue({
       toast: mockToast,
       toasts: [],
@@ -86,7 +68,7 @@ describe('ApiKeys', () => {
       () => new Promise(() => {}) // Never resolves
     );
 
-    const { container } = render(<ApiKeys />);
+    const { container } = render(<ConnectionsPage />);
 
     expect(screen.getByRole('heading', { name: 'API Keys' })).toBeInTheDocument();
     const spinner = container.querySelector('.animate-spin');
@@ -96,7 +78,7 @@ describe('ApiKeys', () => {
   it('should render empty state when no API keys exist', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -108,7 +90,7 @@ describe('ApiKeys', () => {
   it('should render API keys list with correct data', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('ComfyUI Desktop')).toBeInTheDocument();
@@ -123,7 +105,7 @@ describe('ApiKeys', () => {
   it('should display active key count in header', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText(/2 active/)).toBeInTheDocument();
@@ -133,7 +115,7 @@ describe('ApiKeys', () => {
   it('should display last used timestamps correctly', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('Never')).toBeInTheDocument();
@@ -144,7 +126,7 @@ describe('ApiKeys', () => {
     const user = userEvent.setup();
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -176,7 +158,7 @@ describe('ApiKeys', () => {
       .mockResolvedValueOnce({ apiKeys: [newKey] });
     vi.mocked(apiKeys.create).mockResolvedValue(newKey);
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -216,7 +198,7 @@ describe('ApiKeys', () => {
     const user = userEvent.setup();
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -254,7 +236,7 @@ describe('ApiKeys', () => {
       configurable: true,
     });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -294,7 +276,7 @@ describe('ApiKeys', () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
     vi.mocked(apiKeys.create).mockRejectedValue(new Error('Failed to create API key'));
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -321,7 +303,7 @@ describe('ApiKeys', () => {
   it('should render revoke button for active keys', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('ComfyUI Desktop')).toBeInTheDocument();
@@ -337,7 +319,7 @@ describe('ApiKeys', () => {
   it('should only offer permanent delete for revoked keys', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('Old Key')).toBeInTheDocument();
@@ -356,7 +338,7 @@ describe('ApiKeys', () => {
     const user = userEvent.setup();
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();
@@ -391,7 +373,7 @@ describe('ApiKeys', () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
     vi.mocked(apiKeys.create).mockResolvedValue(newKey);
 
-    render(<ApiKeys />);
+    render(<ConnectionsPage />);
 
     await waitFor(() => {
       expect(screen.getByText('No API keys yet')).toBeInTheDocument();

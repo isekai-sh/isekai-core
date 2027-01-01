@@ -19,7 +19,7 @@ import type {
   GenerationRecipeDetail,
   GenerationRecipeInput,
   GenerationTriggerMode,
-} from '@/lib/api';
+} from '@/lib/api/generation';
 import { serverZoneName } from '@/lib/timezone';
 import { Button } from '@/components/ui/button';
 import {

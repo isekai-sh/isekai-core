@@ -19,7 +19,7 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import { Heart, MessageCircle, Sparkles, ExternalLink, Lock, Printer, Crown } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
-import type { BrowseDeviation } from '@/lib/api';
+import type { BrowseDeviation } from '@/lib/api/folders';
 
 interface JustifiedGalleryProps {
   deviations: BrowseDeviation[];

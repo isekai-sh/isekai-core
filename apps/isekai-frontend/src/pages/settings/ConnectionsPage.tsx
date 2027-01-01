@@ -50,15 +50,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { apiKeys } from '@/lib/api';
+import { apiKeys } from '@/lib/api/keys';
 import { ErrorState } from '@/components/ErrorState';
 import { useToast } from '@/hooks/use-toast';
-import { useAuthStore } from '@/stores/auth';
 import { formatDistanceToNow } from 'date-fns';
 
-export function ApiKeys() {
+export default function ConnectionsPage() {
   const queryClient = useQueryClient();
-  const { user } = useAuthStore();
   const { toast } = useToast();
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');

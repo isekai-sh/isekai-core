@@ -14,9 +14,9 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import type { ComfyConnection, GenerationRecipe } from '@/lib/api';
+import type { ComfyConnection, GenerationRecipe } from '@/lib/api/generation';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
-import { Generation } from './Generation';
+import GeneratePage from './GeneratePage';
 
 const api = vi.hoisted(() => ({
   listConnections: vi.fn(),
@@ -27,7 +27,7 @@ const api = vi.hoisted(() => ({
   resumeRecipe: vi.fn(),
 }));
 
-vi.mock('@/lib/api', () => ({ generation: api }));
+vi.mock('@/lib/api/generation', () => ({ generation: api }));
 
 const date = '2027-01-01T00:00:00.000Z';
 const connection: ComfyConnection = {
@@ -80,7 +80,7 @@ function show(changes: Partial<GenerationRecipe>, server: Partial<ComfyConnectio
     availableStock: 0,
     recipes: [{ ...recipe, connection: shown, ...changes }],
   });
-  render(<Generation />);
+  render(<GeneratePage />);
 }
 
 describe('Generation', () => {

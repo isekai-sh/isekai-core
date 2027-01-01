@@ -16,8 +16,11 @@
  */
 
 import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
-import { ExternalLink, FileImage } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ExternalLink } from 'lucide-react';
+import type { PostDetail, PostFile } from '@isekai/shared/api';
+import { notify } from '@/components/shared/notify';
+import { PostPicture } from '@/components/shared/PostPicture';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,65 +41,57 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { toast } from '@/hooks/use-toast';
-import { errorText } from '@/lib/request';
-import { deviations } from '@/lib/api';
-import { formatServerDateTime } from '@/lib/timezone';
-import { fallbackImageToOriginal, ImageSize, selectImageVariant } from '@/lib/image';
-import type { Deviation, DeviationFile } from '@isekai/shared';
+import { posts } from '@/lib/api/posts';
+import { postKeys, refreshPosts } from '@/lib/query-keys';
+import { ApiError, errorText } from '@/lib/request';
+import { useAccount } from '@/stores/session';
 
-const isUncertain = ({ publishState }: DeviationFile) =>
-  publishState === 'started' || publishState === 'unknown';
-
-interface MayBeLiveDialogProps {
-  deviation: Deviation;
-  username: string | undefined;
-  onClose: () => void;
-  /** Loads the deviation again, so that only the files without an answer are left. */
-  refresh: () => Promise<unknown>;
-}
+const isUncertain = ({ state }: PostFile) => state === 'started' || state === 'unknown';
 
 /**
- * The questions about a deviation that may already be on DeviantArt. Only the artist can
+ * The questions about a post that may already be on DeviantArt. Only the artist can
  * answer them: publishing it again without looking could post it twice.
  */
-export function MayBeLiveDialog({ deviation, username, onClose, refresh }: MayBeLiveDialogProps) {
-  const files = deviation.files.filter(isUncertain);
-  const [again, setAgain] = useState<DeviationFile | null>(null);
-  const galleryUrl = username
-    ? `https://www.deviantart.com/${username}/gallery/all`
-    : 'https://www.deviantart.com';
+export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: () => void }) {
+  const { username } = useAccount();
+  const queryClient = useQueryClient();
+  const files = post.fileList.filter(isUncertain);
+  const [again, setAgain] = useState<PostFile | null>(null);
+
+  /** So that only the files without an answer are left. */
+  const refresh = async (): Promise<PostDetail> => {
+    const current = await posts.get(post.id);
+    queryClient.setQueryData(postKeys.detail(post.id), current);
+    void refreshPosts(queryClient);
+    return current;
+  };
 
   const answer = useMutation({
     mutationFn: ({ fileId, url }: { fileId: string; url?: string }) =>
       url === undefined
-        ? deviations.publishAgain(deviation.id, fileId)
-        : deviations.confirmLive(deviation.id, { fileId, url }),
-    onSuccess: async (result) => {
-      if (result.status === 'published') {
-        toast({ title: 'Published', description: 'Saved with its link on DeviantArt' });
-      } else if (result.status === 'failed') {
-        toast({
-          title: 'Answer saved',
-          description: result.mayBeLive
-            ? 'Answer the other images too. Nothing is published before that.'
-            : result.errorMessage,
-        });
-      } else {
-        toast({ title: 'Publishing', description: 'It will be published again now' });
+        ? posts.publishAgain(post.id, fileId)
+        : posts.confirmLive(post.id, { fileId, url }),
+    onSuccess: async () => {
+      const current = await refresh();
+      if (current.fileList.some(isUncertain)) {
+        notify('Answer saved. Answer the other images too, nothing goes out before that.');
+        return;
       }
-      await refresh();
+      if (current.state === 'published') notify('Saved with its link on DeviantArt');
+      else if (current.state === 'failed') notify(`Answer saved. ${current.problem?.text ?? ''}`);
+      else notify('It goes out again now');
+      onClose();
     },
     onError: async (error) => {
-      // 400 is about the link and is shown next to it. Otherwise the deviation may have
-      // changed, for example by an answer in another tab.
-      if ((error as { status?: number }).status === 400) return;
-      toast({ title: 'Error', description: errorText(error), variant: 'destructive' });
+      // 400 is about the link and is shown next to it. Otherwise the post may have changed, for
+      // example by an answer in another tab.
+      if (error instanceof ApiError && error.status === 400) return;
+      notify(errorText(error), { tone: 'error' });
       await refresh();
     },
   });
   const rejectedLink =
-    (answer.error as { status?: number } | null)?.status === 400 ? answer.variables : undefined;
+    answer.error instanceof ApiError && answer.error.status === 400 ? answer.variables : undefined;
 
   return (
     <>
@@ -104,7 +99,7 @@ export function MayBeLiveDialog({ deviation, username, onClose, refresh }: MayBe
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="pr-6 [overflow-wrap:anywhere]">
-              Is "{deviation.title}" live?
+              Is "{post.title}" live?
             </DialogTitle>
             <DialogDescription>
               Isekai sent it to DeviantArt but never got an answer, and could not find it. It may
@@ -112,15 +107,19 @@ export function MayBeLiveDialog({ deviation, username, onClose, refresh }: MayBe
             </DialogDescription>
           </DialogHeader>
           <Button variant="outline" asChild>
-            <a href={galleryUrl} target="_blank" rel="noopener noreferrer">
+            <a
+              href={`https://www.deviantart.com/${username}/gallery/all`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               <ExternalLink className="h-4 w-4" />
-              {username ? `Open the gallery of @${username}` : 'Open DeviantArt'}
+              Open the gallery of {username}
             </a>
           </Button>
           {files.length > 1 && (
             <p className="text-sm text-muted-foreground">
-              {files.length} images have no answer. Each one is a deviation of its own on
-              DeviantArt, so look for each of them.
+              {files.length} images have no answer. Each one is a post of its own on DeviantArt, so
+              look for each of them.
             </p>
           )}
           <div className="divide-y divide-border">
@@ -166,7 +165,7 @@ function UncertainFile({
   onLive,
   onPublishAgain,
 }: {
-  file: DeviationFile;
+  file: PostFile;
   isBusy: boolean;
   error: string | undefined;
   onLive: (url: string) => void;
@@ -178,33 +177,18 @@ function UncertainFile({
   return (
     <form
       className="space-y-3 py-4 first:pt-0 last:pb-0"
-      aria-label={file.originalFilename}
+      aria-label={file.name}
       onSubmit={(event) => {
         event.preventDefault();
         if (url.trim()) onLive(url.trim());
       }}
     >
       <div className="flex items-center gap-3">
-        <div className="w-14 h-14 rounded overflow-hidden bg-muted flex items-center justify-center flex-shrink-0">
-          {file.storageUrl ? (
-            <img
-              src={selectImageVariant(file, ImageSize.XS)}
-              alt=""
-              className="w-full h-full object-cover object-center"
-              onError={(event) => fallbackImageToOriginal(event.currentTarget, file.storageUrl)}
-            />
-          ) : (
-            <FileImage className="h-5 w-5 text-muted-foreground" />
-          )}
-        </div>
-        <div className="min-w-0">
-          <p className="text-sm font-medium truncate">{file.originalFilename}</p>
-          {file.publishStartedAt && (
-            <p className="text-xs text-muted-foreground">
-              Sent {formatServerDateTime(file.publishStartedAt)}
-            </p>
-          )}
-        </div>
+        <PostPicture
+          post={{ title: file.name, picture: file.picture }}
+          className="h-14 w-14 shrink-0 rounded"
+        />
+        <p className="min-w-0 truncate text-sm font-medium">{file.name}</p>
       </div>
       <div className="space-y-2">
         <Label htmlFor={inputId}>Its link on DeviantArt</Label>

@@ -17,22 +17,27 @@
 
 import { toast } from '@/hooks/use-toast';
 import { errorText } from '@/lib/request';
-import { useAuthStore } from '@/stores/auth';
+import { leaveTo } from '@/lib/account-address';
+import type { SignOutInput } from '@isekai/shared/api';
+import { useSessionStore } from '@/stores/session';
 
-/** Logs out and opens the login page. If it fails, the artist stays logged in and is told. */
-export function useLogout(): () => Promise<void> {
-  const { logout } = useAuthStore();
-  return async () => {
+/**
+ * Signs out one account or all, and opens another one or the login. If it fails, they stay signed
+ * in and the person is told.
+ */
+export function useLogout(): (target: SignOutInput) => Promise<void> {
+  const signOut = useSessionStore((state) => state.signOut);
+  return async (target) => {
     try {
-      await logout();
+      await signOut(target);
     } catch (error) {
       toast({
-        title: 'You are still logged in',
-        description: `Logging out failed. ${errorText(error)}`,
+        title: 'You are still signed in',
+        description: `Signing out failed. ${errorText(error)}`,
         variant: 'destructive',
       });
       return;
     }
-    window.location.href = '/login';
+    leaveTo('/');
   };
 }

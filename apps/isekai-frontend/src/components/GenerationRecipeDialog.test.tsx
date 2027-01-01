@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen } from '@/test-helpers/test-utils';
-import type { ComfyConnection } from '@/lib/api';
+import type { ComfyConnection } from '@/lib/api/generation';
 import { GenerationRecipeDialog } from './GenerationRecipeDialog';
 
 const connection: ComfyConnection = {

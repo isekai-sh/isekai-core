@@ -21,23 +21,6 @@ import * as matchers from '@testing-library/jest-dom/matchers';
 
 expect.extend(matchers);
 
-// Mock useSidebar hook globally to avoid SidebarProvider requirement
-vi.mock('@/components/ui/sidebar', async () => {
-  const actual = await vi.importActual('@/components/ui/sidebar');
-  return {
-    ...actual,
-    useSidebar: () => ({
-      state: 'expanded',
-      open: true,
-      setOpen: vi.fn(),
-      openMobile: false,
-      setOpenMobile: vi.fn(),
-      isMobile: false,
-      toggleSidebar: vi.fn(),
-    }),
-  };
-});
-
 beforeAll(() => {
   // Mock environment variables for tests
   vi.stubGlobal('import.meta', {

@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { useToast } from '@/hooks/use-toast';
-import { galleries } from '@/lib/api';
+import { galleries } from '@/lib/api/folders';
 import { galleryFolderKeys } from '@/lib/query-keys';
 import { EditGalleryDialog } from './EditGalleryDialog';
 
@@ -74,7 +74,7 @@ export function GalleryCard({ gallery }: GalleryCardProps) {
     <>
       <div className="group relative border bg-card overflow-hidden hover:shadow-md transition-shadow">
         {/* Cover Image */}
-        <Link to={`/galleries/${gallery.folderid}`} className="block">
+        <Link to={`/folders/${gallery.folderid}`} className="block">
           <div className="aspect-video bg-muted flex items-center justify-center relative overflow-hidden">
             {gallery.thumb?.preview?.src ? (
               <img
@@ -95,7 +95,7 @@ export function GalleryCard({ gallery }: GalleryCardProps) {
         {/* Content */}
         <div className="p-2">
           <div className="flex items-center justify-between gap-2">
-            <Link to={`/galleries/${gallery.folderid}`} className="flex-1 min-w-0 hover:underline">
+            <Link to={`/folders/${gallery.folderid}`} className="flex-1 min-w-0 hover:underline">
               <h3 className="font-medium text-sm truncate">{gallery.name}</h3>
             </Link>
 

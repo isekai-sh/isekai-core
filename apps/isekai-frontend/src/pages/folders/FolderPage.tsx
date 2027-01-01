@@ -21,7 +21,7 @@ import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronLeft, LayoutDashboard, Rows3 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { galleries, type BrowseDeviation } from '@/lib/api';
+import { galleries, type BrowseDeviation } from '@/lib/api/folders';
 import { ErrorState } from '@/components/ErrorState';
 import { galleryFolderKeys } from '@/lib/query-keys';
 import { JustifiedGallery } from '@/components/inspiration/JustifiedGallery';
@@ -30,7 +30,7 @@ import { PageWrapper, PageHeader, PageContent } from '@/components/ui/page-wrapp
 
 const VIEW_MODE_KEY = 'isekai-gallery-detail-view-mode';
 
-export function GalleryDetail() {
+export default function FolderPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
@@ -191,7 +191,7 @@ export function GalleryDetail() {
         <PageContent>
           <div className="text-center py-12">
             <p className="text-muted-foreground mb-4">Gallery not found</p>
-            <Button onClick={() => navigate('/galleries')}>Back to Galleries</Button>
+            <Button onClick={() => navigate('/folders')}>Back to Galleries</Button>
           </div>
         </PageContent>
       </PageWrapper>
@@ -206,7 +206,7 @@ export function GalleryDetail() {
       <PageHeader>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Link to="/galleries">
+            <Link to="/folders">
               <Button variant="ghost" size="icon" className="h-8 w-8">
                 <ChevronLeft className="h-5 w-5" />
               </Button>

@@ -23,7 +23,7 @@ import {
   type GenerationRecipeInput,
   type GenerationRun,
   type GenerationRunStatus,
-} from '@/lib/api';
+} from '@/lib/api/generation';
 import { formatNextRun } from '@/lib/automation-utils';
 import { serverTimeZone } from '@/lib/timezone';
 import { describeSchedule } from '@isekai/shared/schedule';
@@ -120,7 +120,7 @@ const STATUS_VARIANTS: Record<
 const HISTORY_PAGE_SIZE = 25;
 const GENERATION_TABS = ['generators', 'connections', 'active-runs', 'history'] as const;
 
-export function Generation() {
+export default function GeneratePage() {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');

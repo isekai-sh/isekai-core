@@ -32,7 +32,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
-import { galleries } from '@/lib/api';
+import { galleries } from '@/lib/api/folders';
 import { ErrorState } from '@/components/ErrorState';
 import { galleryFolderKeys } from '@/lib/query-keys';
 import { PageWrapper, PageHeader, PageContent } from '@/components/ui/page-wrapper';
@@ -65,7 +65,7 @@ const SORT_MODE_KEY = 'isekai-galleries-sort-mode';
 
 type GallerySortMode = 'custom' | 'asc' | 'desc';
 
-export function Galleries() {
+export default function FoldersPage() {
   const [sortMode, setSortMode] = useState<GallerySortMode>(() => {
     const saved = localStorage.getItem(SORT_MODE_KEY);
     return (saved as GallerySortMode) || 'custom';
