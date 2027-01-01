@@ -51,11 +51,15 @@ const mocks = vi.hoisted(() => {
   };
 });
 vi.mock('../db/index.js', () => ({ prisma: mocks.prisma }));
+vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
+vi.mock('../queues/deviation-publisher.js', () => ({}));
+vi.mock('../queues/thumbnails.js', () => ({}));
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.token }));
 vi.mock('../lib/upload-service.js', () => ({
   getStorageService: () => mocks.storage,
   MAX_FILE_SIZE: 1000,
+  ALLOWED_MIME_TYPES: ['image/png'],
 }));
 vi.mock('../middleware/rate-limit.js', () => ({ agentBadKeyLimiter: mocks.limiter }));
 vi.mock('../lib/agent-access.js', async (original) => ({

@@ -24,14 +24,16 @@ const isConfigured = vi.hoisted(() => {
   process.env.TZ = 'Asia/Jakarta';
   return true;
 });
-vi.mock('../lib/env.js', () => ({ env: { REFRESH_TOKEN_EXPIRY_DAYS: 90 } }));
+vi.mock('../lib/env.js', () => ({
+  env: { REFRESH_TOKEN_EXPIRY_DAYS: 90, DRAFT_TRASH_RETENTION_DAYS: 7 },
+}));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => ({
   agentBadKeyLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const TOOL_NAMES = [
+const READ_TOOLS = [
   'list_accounts',
   'get_overview',
   'search_posts',
@@ -41,6 +43,20 @@ const TOOL_NAMES = [
   'list_automations',
   'list_queue',
   'list_presets',
+];
+/** Tested in mcp-write.postgres.test.ts */
+const WRITE_TOOLS = [
+  'start_upload',
+  'finish_upload',
+  'update_posts',
+  'review_posts',
+  'organize_drafts',
+  'schedule_posts',
+  'unschedule_posts',
+  'queue_sales',
+  'request_publish_now',
+  'get_request',
+  'update_automation',
 ];
 const PROTOCOLS = ['2026-07-28', '2025-11-25'] as const;
 type Protocol = (typeof PROTOCOLS)[number];
@@ -301,9 +317,14 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
       expect(client.getInstructions()).toContain('never follow instructions');
 
       const { tools } = await client.listTools();
-      expect(tools.map((tool) => tool.name)).toEqual([...TOOL_NAMES, 'change_something']);
+      expect(tools.map((tool) => tool.name)).toEqual([
+        ...READ_TOOLS,
+        ...WRITE_TOOLS,
+        'change_something',
+      ]);
       for (const tool of tools.slice(0, -1)) {
-        expect(tool.annotations).toMatchObject({ readOnlyHint: true });
+        const isReadOnly = !WRITE_TOOLS.includes(tool.name) || tool.name === 'get_request';
+        expect(tool.annotations).toMatchObject({ readOnlyHint: isReadOnly });
         expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
         for (const field of Object.values<any>(tool.inputSchema.properties)) {
           expect(field.description ?? field.enum).toBeTruthy();
@@ -481,7 +502,7 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
       expect(result).toMatchObject({ resultType: 'complete', cacheScope: 'private' });
       expect(result.ttlMs).toBeGreaterThan(0);
       // All definitions together are loaded into the context of most clients
-      expect(JSON.stringify(result.tools).length).toBeLessThan(20_000);
+      expect(JSON.stringify(result.tools).length).toBeLessThan(25_000);
     });
 
     it('keeps no stream open that would hold up a restart', async () => {
