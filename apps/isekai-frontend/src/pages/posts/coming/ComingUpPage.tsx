@@ -148,8 +148,9 @@ export default function ComingUpPage() {
         <>
           {skipped > 0 && (
             <p className="mb-4 text-muted-foreground">
-              Automations skip {skipped === 1 ? '1 time' : `${skipped} times`} while posting is
-              paused.
+              {pause && pause.until === null
+                ? 'Automations skip their times until you resume posting.'
+                : `Automations skip ${skipped === 1 ? '1 time' : `${skipped} times`} while posting is paused.`}
             </p>
           )}
           {goingOut(items).length === 0 && (

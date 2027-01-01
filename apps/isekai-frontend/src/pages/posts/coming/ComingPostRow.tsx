@@ -20,6 +20,7 @@ import type { ComingPost, PostRow } from '@isekai/shared/api';
 import { PostRowView } from '@/components/shared/PostRowView';
 import { StateText } from '@/components/shared/StateText';
 import { TimeText } from '@/components/shared/TimeText';
+import { useCounts } from '@/hooks/useCounts';
 import { useNow } from '@/hooks/useNow';
 import { timeOf } from './days';
 
@@ -47,20 +48,31 @@ export function ComingPostRow({
   const { post } = item;
   const at = timeOf(item);
   const delay = post.expectedAt ? 0 : minutesBetween(post.goesOutAt, post.goesOutBy);
+  const pause = useCounts().data?.paused;
+  const isHeld =
+    post.state === 'scheduled' && Boolean(post.expectedAt || (pause && pause.until === null));
   const isOrdinary = post.state === 'scheduled' && new Date(at) > now;
   return (
     <PostRowView
       post={post}
       time={<TimeText at={at} form={timeForm} lateByUpTo={delay} />}
       note={
-        !isOrdinary ? (
-          <StateText post={post} />
-        ) : post.expectedAt && post.goesOutAt ? (
+        isHeld ? (
           <>
-            Waits while posting is paused. It was for <TimeText at={post.goesOutAt} isInText />
+            {pause && pause.until === null
+              ? 'Waits until you resume posting.'
+              : 'Waits while posting is paused.'}
+            {post.expectedAt && post.goesOutAt && (
+              <>
+                {' '}
+                It was for <TimeText at={post.goesOutAt} isInText />
+              </>
+            )}
           </>
-        ) : (
+        ) : isOrdinary ? (
           plannerText(post)
+        ) : (
+          <StateText post={post} />
         )
       }
       {...row}

@@ -198,7 +198,7 @@ function Blocks({
             <p className="mr-auto font-medium">
               {isHeld ? 'Nothing goes out while posting is paused.' : 'Nothing is planned.'}
             </p>
-            <PlanSomething isQuiet />
+            {isHeld ? <SeeAll to="/posts/coming" of="Coming up" /> : <PlanSomething isQuiet />}
           </div>
         )}
         {comingUp?.map((item) =>
