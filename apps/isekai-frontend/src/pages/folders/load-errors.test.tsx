@@ -15,9 +15,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { GallerySelector } from '@/components/GallerySelector';
+import { FolderField } from '@/components/fields/FolderField';
+import { anAccount } from '@/fixtures/rows';
+import { useSessionStore } from '@/stores/session';
 import { expectReasonAndRetry, renderAt, startOutage } from '@/test-helpers/outage';
 import { render, screen } from '@/test-helpers/test-utils';
 import { SavedPrices } from '../sales/SavedPrices';
@@ -25,38 +27,35 @@ import FolderPage from './FolderPage';
 import FoldersPage from './FoldersPage';
 
 const EMPTY = { galleries: [], results: [], presets: [], hasMore: false, nextOffset: 0 };
+beforeEach(() => useSessionStore.setState({ account: anAccount() }));
 afterEach(() => vi.unstubAllGlobals());
 
 describe('folders and prices that cannot be loaded (H11)', () => {
   it('folders', async () => {
     const outage = startOutage(EMPTY);
     renderAt('/', '/', <FoldersPage />);
-    await expectReasonAndRetry(outage, 'Galleries could not be loaded', /No galleries yet/);
+    await expectReasonAndRetry(outage, 'Folders could not be loaded', /No folders yet/);
   });
 
   it('a folder is missing only when the folders are known', async () => {
     const outage = startOutage(EMPTY);
     renderAt('/folders/1', '/folders/:id', <FolderPage />);
-    expect(await screen.findByText('This gallery could not be loaded')).toBeInTheDocument();
+    expect(await screen.findByText('This folder could not be loaded')).toBeInTheDocument();
     outage.recover();
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Gallery not found')).toBeInTheDocument();
+    expect(await screen.findByText('Folder not found')).toBeInTheDocument();
   });
 
   it('the picker for folders', async () => {
     const outage = startOutage(EMPTY);
-    render(<GallerySelector selectedGalleryIds={[]} onSelect={() => {}} />);
-    await userEvent.click(screen.getByRole('button', { name: /Select Folders/ }));
-    await expectReasonAndRetry(
-      outage,
-      'Folders could not be loaded',
-      /No gallery folders available/
-    );
+    render(<FolderField value={[]} onChange={() => {}} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose folders' }));
+    await expectReasonAndRetry(outage, 'Folders could not be loaded', /You have no folders yet/);
   });
 
   it('saved prices', async () => {
     const outage = startOutage(EMPTY);
-    renderAt('/', '/', <SavedPrices />);
-    await expectReasonAndRetry(outage, 'Price presets could not be loaded', /No price presets/);
+    render(<SavedPrices onClose={() => {}} />);
+    await expectReasonAndRetry(outage, 'Prices could not be loaded', /No saved prices yet/);
   });
 });

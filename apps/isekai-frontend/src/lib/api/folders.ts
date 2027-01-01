@@ -15,110 +15,65 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type {
-  CreateGalleryRequest,
-  DeviantArtGalleryFolder,
-  UpdateGalleryRequest,
-} from '@isekai/shared';
+import type { CreateGalleryRequest, DeviantArtGalleryFolder } from '@isekai/shared';
 import { request } from '@/lib/request';
+import { json } from './query';
 
-/** A post in a folder on DeviantArt */
-export interface BrowseDeviation {
-  deviationId: string;
-  title: string;
+/** A post in a folder, as DeviantArt sends it */
+export interface FolderPost {
+  deviationid: string;
+  title?: string;
   url: string;
-  thumbUrl: string | null;
-  previewUrl: string | null;
-  author: {
-    username: string;
-    avatarUrl: string;
-    userId: string;
-  };
-  stats: {
-    favourites: number;
-    comments: number;
-  };
-  publishedTime: string;
-  isDownloadable: boolean;
-  isMature: boolean;
-  category: string | null;
-  // Premium/Exclusive content fields
-  tierAccess: 'locked' | 'unlocked' | 'locked-subscribed' | null;
-  isExclusive: boolean;
-  isPremium: boolean;
-  printId: string | null;
+  thumbs?: { src: string }[];
+  preview?: { src: string };
+  content?: { src: string };
+  is_mature?: boolean;
 }
 
+export interface FolderChanges {
+  foldername?: string;
+  /** Empty clears it */
+  description?: string;
+}
+
+/** The most DeviantArt gives at once */
+const FOLDERS_PER_PAGE = 50;
+const POSTS_PER_PAGE = 24;
+
+interface FolderPage {
+  galleries: DeviantArtGalleryFolder[];
+  hasMore: boolean;
+  nextOffset: number;
+}
+
+const path = (id: string) => `/galleries/folders/${encodeURIComponent(id)}`;
+
 export const galleries = {
-  list: (offset = 0, limit = 24) =>
-    request<{
-      galleries: DeviantArtGalleryFolder[];
-      hasMore: boolean;
-      nextOffset: number;
-    }>(`/galleries/all?offset=${offset}&limit=${limit}&calculate_size=true&ext_preload=true`),
-  listAll: async function () {
-    let allGalleries: DeviantArtGalleryFolder[] = [];
-    let hasMore = true;
+  /** Every folder. A page that fails fails the whole list, so none is taken for complete. */
+  all: async () => {
+    const folders: DeviantArtGalleryFolder[] = [];
     let offset = 0;
-    const limit = 50; // Max limit for the API endpoint
-
-    while (hasMore) {
-      try {
-        const response = await this.list(offset, limit);
-        if (response.galleries) {
-          allGalleries = allGalleries.concat(response.galleries);
-        }
-        hasMore = response.hasMore;
-        offset = response.nextOffset;
-      } catch (error) {
-        console.error('Error fetching a page of galleries, stopping pagination.', error);
-        hasMore = false; // Stop on error
-      }
+    for (;;) {
+      const page = await request<FolderPage>(
+        `/galleries/all?offset=${offset}&limit=${FOLDERS_PER_PAGE}`
+      );
+      folders.push(...page.galleries);
+      if (!page.hasMore || !(page.nextOffset > offset)) return folders;
+      offset = page.nextOffset;
     }
-
-    return allGalleries;
   },
-  get: (id: string, params?: { limit?: number; offset?: number }) => {
-    const searchParams = new URLSearchParams();
-    searchParams.set('mature_content', 'true');
-    searchParams.set('limit', String(params?.limit || 50));
-    searchParams.set('offset', String(params?.offset || 0));
-    const query = searchParams.toString();
-    return request<{ results: any[]; hasMore: boolean; nextOffset: number }>(
-      `/galleries/${id}?${query}`
-    );
-  },
+  posts: (id: string, offset: number) =>
+    request<{ results: FolderPost[]; hasMore: boolean; nextOffset: number }>(
+      `/galleries/${encodeURIComponent(id)}?limit=${POSTS_PER_PAGE}&offset=${offset}`
+    ),
   create: (data: CreateGalleryRequest) =>
-    request<DeviantArtGalleryFolder>('/galleries/folders/create', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  update: (id: string, data: UpdateGalleryRequest) =>
-    request<DeviantArtGalleryFolder>(`/galleries/folders/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  delete: (id: string) => request<void>(`/galleries/folders/${id}`, { method: 'DELETE' }),
-  addItems: (target_folderid: string, deviationids: string[]) =>
-    request<{ success: boolean }>('/galleries/folders/copy-deviations', {
-      method: 'POST',
-      body: JSON.stringify({ target_folderid, deviationids }),
-    }),
-  removeItems: (folderId: string, deviationids: string[]) =>
-    request<void>(`/galleries/folders/${folderId}/deviations`, {
-      method: 'DELETE',
-      body: JSON.stringify({ deviationids }),
-    }),
-  reorder: (folderId: string, deviationids: string[]) =>
-    request<{ success: boolean }>(`/galleries/folders/${folderId}/deviation-order`, {
-      method: 'PATCH',
-      body: JSON.stringify({ deviationids }),
-    }),
-  reorderFolders: (folderids: string[]) =>
+    request<DeviantArtGalleryFolder>('/galleries/folders/create', json('POST', data)),
+  update: (id: string, changes: FolderChanges) => request<void>(path(id), json('PATCH', changes)),
+  delete: (id: string) => request<void>(path(id), json('DELETE')),
+  reorder: (folderids: string[]) =>
     request<{ success: boolean }>('/galleries/folders/order', {
       // One request to DeviantArt for every folder that moved
       timeoutMs: 5 * 60_000,
-      method: 'PATCH',
-      body: JSON.stringify({ folderids }),
+      ...json('PATCH', { folderids }),
     }),
 };
