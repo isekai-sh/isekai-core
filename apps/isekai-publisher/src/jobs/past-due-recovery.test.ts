@@ -80,6 +80,17 @@ describe('past-due-recovery', () => {
       expect(mockGetJob).not.toHaveBeenCalled();
     });
 
+    it('looks for interrupted publishes too, but skips accounts waiting for a reconnect', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([]);
+
+      await runPastDueRecovery();
+
+      expect(prisma.deviation.findMany.mock.calls[0][0].where).toMatchObject({
+        status: { in: ['scheduled', 'publishing'] },
+        user: { deviantArtAuthState: 'active' },
+      });
+    });
+
     it('should re-queue deviation when job not found in queue', async () => {
       const mockDeviation = {
         id: 'dev-1',

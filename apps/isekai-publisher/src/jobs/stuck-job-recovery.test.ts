@@ -28,7 +28,9 @@ vi.mock('node-cron', () => ({
 
 // Mock deviation-publisher
 const mockScheduleDeviation = vi.fn();
+const mockGetJob = vi.fn();
 vi.mock('../queues/deviation-publisher.js', () => ({
+  deviationPublisherQueue: { getJob: (...args: any[]) => mockGetJob(...args) },
   scheduleDeviation: (...args: any[]) => mockScheduleDeviation(...args),
 }));
 
@@ -76,6 +78,8 @@ describe('stuck-job-recovery', () => {
 
     // By default, mock user exists for most tests
     prisma.user.findUnique.mockResolvedValue({ id: 'user-1' });
+    mockGetJob.mockResolvedValue(undefined);
+    prisma.deviation.updateMany.mockResolvedValue({ count: 1 });
   });
 
   afterEach(() => {
@@ -150,12 +154,19 @@ describe('stuck-job-recovery', () => {
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Completing ghost publish'));
     });
 
-    it('should reset and retry (Case 2: has stashItemId)', async () => {
+    it.each([
+      ['with a Sta.sh item', 'stash-123'],
+      ['before the upload finished', null],
+    ])('should reset and retry a publish interrupted %s (Case 2)', async (_name, stashItemId) => {
+      const actualPublishAt = new Date('2025-01-01T10:00:00Z');
       const mockDeviation = {
         id: 'dev-1',
         userId: 'user-1',
+        status: 'publishing',
+        scheduledAt: actualPublishAt,
+        actualPublishAt,
         uploadMode: 'single',
-        stashItemId: 'stash-123',
+        stashItemId,
         deviationId: null,
         retryCount: 2,
         executionLockId: null,
@@ -169,10 +180,12 @@ describe('stuck-job-recovery', () => {
       startStuckJobRecovery();
       await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
 
-      expect(prisma.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
+      expect(prisma.deviation.updateMany).toHaveBeenCalledWith({
+        where: { id: 'dev-1', status: 'publishing' },
         data: {
           status: 'scheduled',
+          scheduledAt: actualPublishAt,
+          actualPublishAt,
           retryCount: 0,
           errorMessage: 'Job was stuck and has been automatically retried',
           updatedAt: expect.any(Date),
@@ -224,39 +237,57 @@ describe('stuck-job-recovery', () => {
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Reset to draft'));
     });
 
-    it('should reset to draft (Case 3: no external IDs)', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'user-1',
-        uploadMode: 'single',
-        stashItemId: null,
-        deviationId: null,
-        executionLockId: null,
-        user: { id: 'user-1' },
-      };
-
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      prisma.deviation.update.mockResolvedValue({});
+    it('dates an undated post it retries, so past-due recovery can see it', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([
+        {
+          id: 'dev-1',
+          userId: 'user-1',
+          status: 'publishing',
+          retryCount: 0,
+          actualPublishAt: null,
+        },
+      ]);
 
       startStuckJobRecovery();
-      await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
+      await vi.advanceTimersByTimeAsync(5000);
 
-      expect(prisma.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
-        data: {
-          status: 'draft',
-          scheduledAt: null,
-          actualPublishAt: null,
-          jitterSeconds: 0,
-          errorMessage: 'Job failed after timeout. Please try scheduling again.',
-          updatedAt: expect.any(Date),
-        },
+      expect(prisma.deviation.updateMany.mock.calls[0][0].data).toMatchObject({
+        scheduledAt: expect.any(Date),
+        actualPublishAt: expect.any(Date),
       });
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Reset to draft'));
     });
 
-    it('leaves a failed post with a stale lock alone', async () => {
+    it('does not revive a post that was cancelled in the meantime', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([
+        { id: 'dev-1', userId: 'user-1', status: 'scheduled', retryCount: 0 },
+      ]);
+      prisma.deviation.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      startStuckJobRecovery();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(mockScheduleDeviation).not.toHaveBeenCalled();
+    });
+
+    it.each(['waiting', 'prioritized', 'delayed', 'active'])(
+      'leaves a post alone while its job is %s',
+      async (state) => {
+        prisma.deviation.findMany.mockResolvedValueOnce([
+          { id: 'dev-1', userId: 'user-1', status: 'publishing', executionLockId: 'lock-1' },
+        ]);
+        mockGetJob.mockResolvedValueOnce({ getState: vi.fn().mockResolvedValue(state) });
+
+        startStuckJobRecovery();
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(mockGetJob).toHaveBeenCalledWith('deviation-dev-1');
+        expect(prisma.deviation.update).not.toHaveBeenCalled();
+        expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+        expect(mockScheduleDeviation).not.toHaveBeenCalled();
+      }
+    );
+
+    it('leaves drafts, failed and published posts with a stale lock alone', async () => {
       prisma.deviation.findMany.mockResolvedValueOnce([]);
 
       startStuckJobRecovery();
@@ -264,7 +295,7 @@ describe('stuck-job-recovery', () => {
 
       const [staleLock] = prisma.deviation.findMany.mock.calls[0][0].where.OR;
       expect(staleLock).toMatchObject({
-        status: { not: 'failed' },
+        status: { in: ['scheduled', 'uploading', 'publishing'] },
         executionLockId: { not: null },
       });
     });

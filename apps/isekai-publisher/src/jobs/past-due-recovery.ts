@@ -5,13 +5,14 @@ import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-
 /**
  * Past Due Recovery System
  *
- * Recovers deviations that are stuck in 'scheduled' status past their publish time.
+ * Recovers deviations still 'scheduled' or 'publishing' past their publish time.
  * This happens when:
  * - BullMQ job queueing fails (Redis timeout, network error)
  * - Worker crashes before job is processed
  * - Jobs are lost from queue for any reason
  *
- * Runs every 10 minutes to check for scheduled items past their actualPublishAt time.
+ * Runs every 10 minutes to check for items past their actualPublishAt time. Publish
+ * now sets that time to now, so an interrupted one is found here too.
  */
 
 const PAST_DUE_GRACE_PERIOD_MS = 2 * 60 * 1000; // 2 minutes grace period
@@ -25,11 +26,14 @@ async function recoverPastDueDeviations(): Promise<void> {
   const cutoffTime = new Date(Date.now() - PAST_DUE_GRACE_PERIOD_MS);
 
   try {
-    // Find deviations that should have been published but are still scheduled
+    // Find deviations that should have been published but are not
     const pastDueDeviations = await prisma.deviation.findMany({
       where: {
-        status: 'scheduled',
+        status: { in: ['scheduled', 'publishing'] },
         actualPublishAt: { lt: cutoffTime },
+        // Accounts waiting for a reconnect would fail at once and fill the batch,
+        // hiding everyone else's posts. Reconnecting queues their posts again.
+        user: { deviantArtAuthState: 'active' },
         // Don't recover items that have been retried too many times
         retryCount: { lt: MAX_RETRY_COUNT },
         // Don't recover actively locked jobs (avoid interfering with running workers)
