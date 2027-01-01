@@ -302,6 +302,17 @@ describe('EditDeviation', () => {
     expect(screen.getByText('Upload failed due to network error')).toBeInTheDocument();
   });
 
+  it('sends the artist to the Failed page when the post may be live', () => {
+    setupMocks({ ...mockDeviation, status: 'failed', mayBeLive: true });
+    render(<EditDeviation />);
+
+    expect(screen.queryByRole('button', { name: /publish now/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /may already be live/i })).toHaveAttribute(
+      'href',
+      '/failed'
+    );
+  });
+
   it('should show DeviantArt link for published deviation', () => {
     setupMocks({
       ...mockDeviation,

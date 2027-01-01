@@ -16,11 +16,12 @@
  */
 
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
 import { Calendar, Clock, Send, Save, Trash2, X } from 'lucide-react';
 import { deviations } from '@/lib/api';
+import { describeFailure } from '@/lib/failure-reason';
 import { formatScheduleDateTime } from '@/lib/timezone';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -230,6 +231,7 @@ export function EditDeviation() {
   const canCancel = deviation.status === 'scheduled';
   const canPublish =
     (deviation.status === 'draft' || deviation.status === 'failed') &&
+    !deviation.mayBeLive &&
     deviation.files &&
     deviation.files.length > 0;
 
@@ -378,13 +380,19 @@ export function EditDeviation() {
                   </Button>
                 )}
 
+                {deviation.status === 'failed' && deviation.mayBeLive && (
+                  <Button asChild className="w-full" variant="outline">
+                    <Link to="/failed">It may already be live: check it on the Failed page</Link>
+                  </Button>
+                )}
+
                 {deviation.status === 'failed' && deviation.errorMessage && (
                   <div className="p-4 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900 rounded-lg">
                     <p className="text-sm font-medium text-red-900 dark:text-red-100 mb-1">
                       Error:
                     </p>
                     <p className="text-sm text-red-700 dark:text-red-300">
-                      {deviation.errorMessage}
+                      {describeFailure(deviation.errorMessage)}
                     </p>
                   </div>
                 )}
