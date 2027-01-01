@@ -94,6 +94,7 @@ it.each([
   expect(await response.json()).toEqual({
     error: 'Service Unavailable',
     message: expect.stringContaining('try again'),
+    code: 'unavailable',
   });
 });
 

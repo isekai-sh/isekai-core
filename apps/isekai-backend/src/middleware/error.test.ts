@@ -113,6 +113,20 @@ describe('errorHandler', () => {
       });
     });
 
+    it('should send the code and what belongs to it', () => {
+      const res = Object.assign(createMockResponse(), { set: vi.fn() });
+      const error = new AppError(429, 'Slow down', { code: 'limit', retryAfterSeconds: 7 });
+
+      errorHandler(error, createMockRequest() as any, res as any, createMockNext());
+
+      expect(res.set).toHaveBeenCalledWith('Retry-After', '7');
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'AppError',
+        message: 'Slow down',
+        code: 'limit',
+      });
+    });
+
     it('should log the error', () => {
       const req = createMockRequest();
       const res = createMockResponse();
@@ -230,10 +244,10 @@ describe('errorHandler', () => {
       expect(res.json).toHaveBeenCalledWith({
         error: 'Validation Error',
         message: 'Title: must be at most 5 characters. Deviation ids: needs at least 1 item(s)',
-        fields: [
-          { field: 'title', message: 'Title: must be at most 5 characters' },
-          { field: 'deviationIds', message: 'Deviation ids: needs at least 1 item(s)' },
-        ],
+        fields: {
+          title: 'Title: must be at most 5 characters',
+          deviationIds: 'Deviation ids: needs at least 1 item(s)',
+        },
       });
     });
 
