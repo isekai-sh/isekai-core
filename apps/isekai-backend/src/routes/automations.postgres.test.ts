@@ -142,7 +142,10 @@ describe.skipIf(!databaseUrl)('automation schedules', () => {
     await toggle(id);
     expect(await listed()).toMatchObject([{ nextRunAt: '2027-01-02T04:00:00.000Z' }]);
 
-    user = { ...user, deviantArtAuthState: 'reauthorization_required' };
+    user = await prisma.user.update({
+      where: { id: 'artist' },
+      data: { deviantArtAuthState: 'reauth_required' },
+    });
     expect(await listed()).toMatchObject([{ nextRunAt: null }]);
     expect(await upcoming(5)).toEqual([]);
   });

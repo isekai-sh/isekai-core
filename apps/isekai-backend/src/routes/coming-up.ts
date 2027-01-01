@@ -15,7 +15,31 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { notBuiltRouter } from '../lib/not-built.js';
+import { Router } from 'express';
+import { z } from 'zod';
+import { toZoned } from '@isekai/shared/schedule';
+import { serverTimeZone } from '@isekai/shared/env';
+import { comingUp } from '../lib/forecast.js';
 
 /** The contract is in packages/shared/src/api/coming-up.ts. */
-export const comingUpRouter = notBuiltRouter('Coming up');
+const router = Router();
+
+const querySchema = z.object({
+  from: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a day such as 2027-01-31.')
+    .optional(),
+  days: z.coerce.number().int().min(1).max(31).default(14),
+});
+
+function today(): string {
+  const { year, month, day } = toZoned(new Date(), serverTimeZone());
+  return [year, month, day].map((part) => String(part).padStart(2, '0')).join('-');
+}
+
+router.get('/', async (req, res) => {
+  const { from = today(), days } = querySchema.parse(req.query);
+  res.json(await comingUp(req.user!.id, { from, days }));
+});
+
+export { router as comingUpRouter };
