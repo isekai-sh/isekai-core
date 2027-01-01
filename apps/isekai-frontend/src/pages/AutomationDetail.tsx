@@ -49,6 +49,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { describeRule, describeSchedule } from '@isekai/shared/schedule';
+import { formatNextRun } from '@/lib/automation-utils';
+import { formatJitterSeconds, serverTimeZone, serverZoneName } from '@/lib/timezone';
+import { useAuthStore } from '@/stores/auth';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
@@ -103,6 +107,7 @@ export function AutomationDetail() {
   const [logs, setLogs] = useState<any[]>([]);
   const [pricePresetsList, setPricePresetsList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const needsReconnect = useAuthStore().user?.tokenStatus?.needsReauth === true;
   const [showRuleDialog, setShowRuleDialog] = useState(false);
   const [showDefaultDialog, setShowDefaultDialog] = useState(false);
   const [editingRule, setEditingRule] = useState<any>(null);
@@ -171,14 +176,18 @@ export function AutomationDetail() {
     );
   }, [automation?.id, automation?.subscriptionTierName, automation?.subscriptionTargetTierNames]);
 
-  // Auto-refresh logs every 30 seconds
+  // Auto-refresh logs and next runs every 30 seconds
   useEffect(() => {
     if (!id || !automation) return;
 
     const refreshLogs = async () => {
       try {
-        const logsData = await automations.getLogs(id, { limit: 10 });
+        const [logsData, rulesData] = await Promise.all([
+          automations.getLogs(id, { limit: 10 }),
+          automationScheduleRules.list(id),
+        ]);
         setLogs(logsData.logs);
+        setRules(rulesData.rules);
       } catch (error) {
         console.error('Failed to refresh logs:', error);
       }
@@ -228,6 +237,11 @@ export function AutomationDetail() {
     try {
       const { automation: updated } = await automations.toggle(automation.id);
       setAutomation(updated);
+      // Switching it on or off changes the next runs
+      await automationScheduleRules
+        .list(automation.id)
+        .then(({ rules: updatedRules }) => setRules(updatedRules))
+        .catch(() => undefined);
       toast({
         title: updated.enabled ? 'Enabled' : 'Disabled',
         description: `Workflow is now ${updated.enabled ? 'active' : 'inactive'}`,
@@ -392,7 +406,7 @@ export function AutomationDetail() {
         type: ruleType,
         priority: ruleData.priority,
         enabled: ruleData.enabled,
-        daysOfWeek: ruleData.daysOfWeek.length > 0 ? ruleData.daysOfWeek : undefined,
+        daysOfWeek: ruleData.daysOfWeek, // Empty means every day
       };
 
       if (ruleType === 'fixed_time') {
@@ -517,18 +531,10 @@ export function AutomationDetail() {
     }
   };
 
-  const getRuleDescription = (rule: any) => {
-    switch (rule.type) {
-      case 'fixed_time':
-        return `Process ${rule.deviationsPerInterval || 1} at ${rule.timeOfDay}`;
-      case 'fixed_interval':
-        return `Post ${rule.deviationsPerInterval} every ${rule.intervalMinutes} minutes`;
-      case 'daily_quota':
-        return `Post ${rule.dailyQuota} times per day`;
-      default:
-        return 'Custom schedule';
-    }
-  };
+  const nextRunAt = rules
+    .flatMap((rule) => rule.nextRunAt ?? [])
+    .sort()
+    .at(0);
 
   if (loading) {
     return (
@@ -594,9 +600,9 @@ export function AutomationDetail() {
       </Link>
 
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-3 mb-2">
+      <div className="flex flex-col items-start justify-between gap-4 md:flex-row">
+        <div className="min-w-0 max-w-full flex-1">
+          <div className="flex flex-wrap items-center gap-3 mb-2">
             {isEditingName ? (
               <div className="flex items-center gap-2">
                 <Input
@@ -623,7 +629,7 @@ export function AutomationDetail() {
                 </Button>
               </div>
             ) : (
-              <div className="flex items-center gap-2 group">
+              <div className="flex max-w-full items-center gap-2 group">
                 <h1 className="text-4xl font-bold truncate">
                   <span className="text-gradient">{automation.name}</span>
                 </h1>
@@ -644,6 +650,14 @@ export function AutomationDetail() {
           {automation.description && (
             <p className="text-lg text-muted-foreground">{automation.description}</p>
           )}
+          <p className="mt-1 flex items-center gap-2 text-sm">
+            <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
+            {!automation.enabled
+              ? 'Turned off, so nothing runs.'
+              : needsReconnect
+                ? 'Paused until DeviantArt is reconnected.'
+                : `Next run: ${formatNextRun(nextRunAt)}`}
+          </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <Button variant="outline" onClick={testAutomation} disabled={isTesting}>
@@ -705,18 +719,18 @@ export function AutomationDetail() {
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1">
-                            <span className="font-medium">{getRuleDescription(rule)}</span>
+                            <span className="font-medium">
+                              {describeRule(rule, automation, serverTimeZone())}
+                            </span>
                             {!rule.enabled && (
                               <Badge variant="secondary" className="text-xs">
                                 Disabled
                               </Badge>
                             )}
                           </div>
-                          {rule.daysOfWeek && rule.daysOfWeek.length > 0 && (
+                          {rule.nextRunAt && (
                             <p className="text-sm text-muted-foreground">
-                              {rule.daysOfWeek
-                                .map((d: string) => d.charAt(0).toUpperCase() + d.slice(1, 3))
-                                .join(', ')}
+                              Next: {formatNextRun(rule.nextRunAt)}
                             </p>
                           )}
                         </div>
@@ -913,7 +927,9 @@ export function AutomationDetail() {
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Add random delay to make posting times less predictable
+                  Each post goes out {formatJitterSeconds(automation.jitterMinSeconds ?? 0)} to{' '}
+                  {formatJitterSeconds(automation.jitterMaxSeconds ?? 0)} after the run, so that
+                  posting times are less predictable. The Scheduled page shows the exact time.
                 </p>
               </div>
             </CardContent>
@@ -1019,8 +1035,9 @@ export function AutomationDetail() {
             {ruleType === 'fixed_time' && (
               <>
                 <div className="space-y-2">
-                  <Label>Time of Day</Label>
+                  <Label htmlFor="rule-time">Time of Day ({serverZoneName()})</Label>
                   <Input
+                    id="rule-time"
                     type="time"
                     value={ruleData.timeOfDay}
                     onChange={(e) => setRuleData({ ...ruleData, timeOfDay: e.target.value })}
@@ -1105,6 +1122,10 @@ export function AutomationDetail() {
               </div>
               <p className="text-xs text-muted-foreground">Leave empty for every day</p>
             </div>
+
+            <p className="text-sm text-muted-foreground">
+              {describeSchedule({ type: ruleType, ...ruleData }, serverTimeZone())}
+            </p>
 
             <div className="flex items-center justify-between">
               <Label>Enabled</Label>

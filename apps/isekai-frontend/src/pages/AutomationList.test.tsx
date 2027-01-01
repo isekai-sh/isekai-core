@@ -21,6 +21,7 @@ import userEvent from '@testing-library/user-event';
 import { AutomationList } from './AutomationList';
 import { automations } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { setServerTimeZone } from '@/lib/timezone';
 
 vi.mock('@/lib/api');
 vi.mock('@/hooks/use-toast');
@@ -78,6 +79,7 @@ describe('AutomationList', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(automations.getUpcoming).mockResolvedValue({ runs: [] });
     vi.mocked(useToast).mockReturnValue({
       toast: mockToast,
       toasts: [],
@@ -125,6 +127,43 @@ describe('AutomationList', () => {
     expect(screen.getByText('Weekend Posts')).toBeInTheDocument();
     expect(screen.getByText('Post daily at 9 AM')).toBeInTheDocument();
     expect(screen.getByText('Post on weekends')).toBeInTheDocument();
+  });
+
+  it('should say when each automation posts and what is up next', async () => {
+    setServerTimeZone('Asia/Jakarta');
+    const rule = {
+      id: 'rule1',
+      type: 'fixed_time',
+      timeOfDay: '11:00',
+      daysOfWeek: ['friday'],
+      deviationsPerInterval: 5,
+    };
+    const runAt = '2035-01-05T04:00:00Z';
+    vi.mocked(automations.list).mockResolvedValue({
+      automations: [{ ...mockAutomations[0], scheduleRules: [rule], nextRunAt: runAt }],
+    });
+    vi.mocked(automations.getUpcoming).mockResolvedValue({
+      runs: [
+        { automationId: 'auto1', ruleId: 'rule1', runAt, posts: 5, ready: 5 },
+        {
+          automationId: 'auto1',
+          ruleId: 'rule1',
+          runAt: '2035-01-12T04:00:00Z',
+          posts: 5,
+          ready: 2,
+        },
+      ],
+    });
+    render(<AutomationList />);
+
+    expect(await screen.findByText('Every Friday at 11:00 WIB: 5 posts')).toBeInTheDocument();
+    expect(screen.getByText('Next: Fri 5 Jan 2035, 11:00 WIB')).toBeInTheDocument();
+    const [first, second] = await screen.findAllByRole('listitem');
+    expect(first).toHaveTextContent('Fri 5 Jan 2035, 11:00 WIB');
+    expect(first).toHaveTextContent('Daily Posts · 5 posts');
+    expect(first).toHaveTextContent('Enough drafts');
+    expect(second).toHaveTextContent('Only 2 ready');
+    setServerTimeZone('UTC');
   });
 
   it('should display page header correctly', async () => {

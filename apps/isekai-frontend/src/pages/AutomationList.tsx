@@ -15,14 +15,14 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/use-toast';
-import { automations } from '@/lib/api';
+import { automations, type UpcomingRun } from '@/lib/api';
 import { CreateAutomationDialog } from '@/components/CreateAutomationDialog';
 import { Plus, Clock, Calendar, ChevronRight, Copy, Trash2, Zap } from 'lucide-react';
 import {
@@ -42,12 +42,18 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { MoreHorizontal } from 'lucide-react';
-import { formatNextRunTime } from '@/lib/automation-utils';
+import { describeRule } from '@isekai/shared/schedule';
+import { UpcomingRuns } from '@/components/UpcomingRuns';
+import { formatNextRun } from '@/lib/automation-utils';
+import { serverTimeZone } from '@/lib/timezone';
+import { useAuthStore } from '@/stores/auth';
 
 export function AutomationList() {
   const { toast } = useToast();
   const [automationList, setAutomationList] = useState<any[]>([]);
+  const [upcoming, setUpcoming] = useState<UpcomingRun[]>([]);
   const [loading, setLoading] = useState(true);
+  const needsReconnect = useAuthStore().user?.tokenStatus?.needsReauth === true;
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [deletingAutomation, setDeletingAutomation] = useState<any>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -56,11 +62,34 @@ export function AutomationList() {
     loadAutomations();
   }, []);
 
+  /** Update next runs and the switches, without the loading state. */
+  const refresh = useCallback(async () => {
+    try {
+      const [{ automations: data }, { runs }] = await Promise.all([
+        automations.list(),
+        automations.getUpcoming(),
+      ]);
+      setAutomationList(data);
+      setUpcoming(runs);
+    } catch {
+      // The next refresh tries again
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
   const loadAutomations = async () => {
     try {
       setLoading(true);
       const { automations: data } = await automations.list();
       setAutomationList(data);
+      const { runs } = await automations.getUpcoming();
+      setUpcoming(runs);
     } catch (error: any) {
       toast({
         title: 'Error',
@@ -113,6 +142,7 @@ export function AutomationList() {
         title: automation.enabled ? 'Disabled' : 'Enabled',
         description: `${automation.name} has been ${automation.enabled ? 'disabled' : 'enabled'}`,
       });
+      await refresh();
     } catch (error: any) {
       // Rollback
       setAutomationList((prev) =>
@@ -211,7 +241,7 @@ export function AutomationList() {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-4xl font-bold mb-2">
             <span className="text-gradient">Automations</span>
@@ -225,6 +255,10 @@ export function AutomationList() {
           New Workflow
         </Button>
       </div>
+
+      {automationList.length > 0 && !needsReconnect && (
+        <UpcomingRuns runs={upcoming} automations={automationList} />
+      )}
 
       {/* Automations List */}
       {automationList.length === 0 ? (
@@ -277,7 +311,7 @@ export function AutomationList() {
                     >
                       {/* Info */}
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
                           <h3 className="font-semibold truncate">{automation.name}</h3>
                           <Badge
                             variant={automation.enabled ? 'default' : 'secondary'}
@@ -297,7 +331,12 @@ export function AutomationList() {
                             {automation.description}
                           </p>
                         )}
-                        <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                        {automation.scheduleRules?.map((rule: any) => (
+                          <p key={rule.id} className="text-sm">
+                            {describeRule(rule, automation, serverTimeZone())}
+                          </p>
+                        ))}
+                        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                           <span className="flex items-center gap-1">
                             <Calendar className="h-3 w-3" />
                             {activeRulesCount} {activeRulesCount === 1 ? 'rule' : 'rules'}
@@ -309,7 +348,9 @@ export function AutomationList() {
                           )}
                           <span className="flex items-center gap-1">
                             <Clock className="h-3 w-3" />
-                            Next: {formatNextRunTime(automation)}
+                            {automation.enabled && needsReconnect
+                              ? 'Paused until DeviantArt is reconnected'
+                              : `Next: ${formatNextRun(automation.nextRunAt)}`}
                           </span>
                         </div>
                       </div>

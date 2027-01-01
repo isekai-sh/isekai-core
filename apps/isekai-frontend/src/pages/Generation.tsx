@@ -22,6 +22,9 @@ import {
   type GenerationRun,
   type GenerationRunStatus,
 } from '@/lib/api';
+import { formatNextRun } from '@/lib/automation-utils';
+import { serverTimeZone } from '@/lib/timezone';
+import { describeSchedule } from '@isekai/shared/schedule';
 import {
   ComfyConnectionDialog,
   type ComfyConnectionInput,
@@ -74,15 +77,20 @@ function recipeInput(recipe: GenerationRecipe, enabled = recipe.enabled): Genera
   };
 }
 
+function scheduleLabel({ scheduleTime, daysOfWeek }: GenerationRecipe): string {
+  const rule = { type: 'fixed_time', timeOfDay: scheduleTime, daysOfWeek };
+  return describeSchedule(rule, serverTimeZone());
+}
+
 function policyLabel(recipe: GenerationRecipe): string {
   if (recipe.triggerMode === 'inventory') {
     return `Every ${recipe.checkIntervalMinutes} min · drafts < ${recipe.lowWatermark} · generate ${recipe.targetStock}`;
   }
   if (recipe.triggerMode === 'scheduled_inventory') {
-    return `${recipe.scheduleTime} · drafts < ${recipe.lowWatermark} · generate ${recipe.targetStock}`;
+    return `${scheduleLabel(recipe)} · drafts < ${recipe.lowWatermark} · generate ${recipe.targetStock}`;
   }
   if (recipe.triggerMode === 'scheduled_batch') {
-    return `${recipe.scheduleTime} · ${recipe.scheduledQuantity} per run`;
+    return `${scheduleLabel(recipe)} · ${recipe.scheduledQuantity} per run`;
   }
   return 'Manual only';
 }
@@ -467,6 +475,11 @@ export function Generation() {
                       </Badge>
                       <Badge variant="outline">Workflow v{recipe.workflowVersion}</Badge>
                     </div>
+                    {recipe.nextRunAt && (
+                      <p className="text-sm text-muted-foreground">
+                        Next run: {formatNextRun(recipe.nextRunAt)}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between text-sm text-muted-foreground">
                       <span>{recipe.activeRunCount} active</span>
                       <span>{recipe.connection.name}</span>
