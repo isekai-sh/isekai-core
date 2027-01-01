@@ -270,8 +270,11 @@ describe('Failed', () => {
     await user.click(await box('B'));
     api.world.scenario = 'failing';
     await user.click(bar().getByRole('button', { name: 'Retry' }));
-    const reason = await screen.findByText(/Something went wrong on the server/);
-    expect(reason.closest('li')).toHaveTextContent('A, B');
+    await waitFor(() =>
+      expect(screen.getByText('A, B').closest('li')).toHaveTextContent(
+        'Something went wrong on the server'
+      )
+    );
     expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
 
