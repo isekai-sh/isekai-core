@@ -1,0 +1,235 @@
+-- Schema and data repair for the reliability release.
+--
+-- It applies completely or not at all: Prisma sends this file as one script, which
+-- Postgres runs in one transaction. An explicit BEGIN would only make Prisma report
+-- "current transaction is aborted" instead of the real error. By hand, use
+-- psql --single-transaction. Stop the services first; the altered tables stay
+-- locked until it finishes.
+--
+-- * Dropping generation_runs.workflow does not return disk space. Run
+--   VACUUM FULL generation_runs afterwards; it cannot run in a transaction.
+-- * Existing accounts keep their timezone, and timezone_confirmed_at stays empty.
+-- * updated_at is left alone on repaired rows, so old failures do not show up as
+--   new ones.
+-- ---------------------------------------------------------------------------
+-- New types, columns and tables
+-- ---------------------------------------------------------------------------
+CREATE TYPE "FilePublishState" AS ENUM ('pending', 'started', 'published', 'unknown', 'failed');
+
+ALTER TABLE "users" ADD COLUMN "timezone_confirmed_at" TIMESTAMP(3);
+
+ALTER TABLE "deviations" ADD COLUMN "trashed_from" "DeviationStatus";
+
+ALTER TABLE "deviation_files"
+  ADD COLUMN "stash_item_id" TEXT,
+  ADD COLUMN "stash_outdated" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "da_deviation_id" TEXT,
+  ADD COLUMN "da_url" TEXT,
+  ADD COLUMN "publish_state" "FilePublishState" NOT NULL DEFAULT 'pending',
+  ADD COLUMN "publish_started_at" TIMESTAMP(3);
+
+ALTER TABLE "price_presets" ADD COLUMN "archived_at" TIMESTAMP(3);
+
+ALTER TABLE "comfy_connections"
+  ADD COLUMN "last_ok_at" TIMESTAMP(3),
+  ADD COLUMN "unreachable_since" TIMESTAMP(3),
+  ADD COLUMN "last_error" TEXT;
+
+ALTER TABLE "generation_recipes"
+  ADD COLUMN "paused_at" TIMESTAMP(3),
+  ADD COLUMN "pause_reason" TEXT,
+  ADD COLUMN "consecutive_failures" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN "next_attempt_at" TIMESTAMP(3);
+
+ALTER TABLE "generation_runs" ADD COLUMN "attempt" INTEGER NOT NULL DEFAULT 1;
+
+-- Empty means "calculate from now", so this release triggers no catch-up runs.
+ALTER TABLE "automation_schedule_rules" ADD COLUMN "next_run_at" TIMESTAMP(3);
+
+ALTER TABLE "automation_execution_logs" ADD COLUMN "rule_id" TEXT;
+
+CREATE TABLE "storage_deletions" (
+  "id" TEXT NOT NULL,
+  "storage_key" TEXT NOT NULL,
+  "attempts" INTEGER NOT NULL DEFAULT 0,
+  "last_error" TEXT,
+  "next_attempt_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "storage_deletions_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "generation_workflows" (
+  "user_id" TEXT NOT NULL,
+  "workflow_hash" TEXT NOT NULL,
+  "workflow" JSONB NOT NULL,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "generation_workflows_pkey" PRIMARY KEY ("user_id", "workflow_hash")
+);
+
+-- ---------------------------------------------------------------------------
+-- Per-file publishing results, copied from the post
+-- ---------------------------------------------------------------------------
+
+-- The old code only marked a post published once every file had gone out.
+UPDATE "deviation_files" f
+SET "publish_state" = 'published'
+FROM "deviations" d
+WHERE d."id" = f."deviation_id" AND d."status" = 'published';
+
+-- Posts only kept the ids of one file, the first in publishing order. A dated
+-- draft with a Sta.sh item got as far as DeviantArt and then failed, so its file
+-- may already be live: `unknown`. This reads scheduled_at, so it must run before
+-- the dates are cleared below.
+UPDATE "deviation_files" f
+SET
+  "stash_item_id" = d."stash_item_id",
+  "da_deviation_id" = d."deviation_id",
+  "da_url" = d."deviation_url",
+  "publish_state" = CASE
+    WHEN d."status" = 'published' OR d."deviation_id" IS NOT NULL
+      THEN 'published'::"FilePublishState"
+    WHEN d."status" = 'draft' AND d."scheduled_at" IS NOT NULL
+      THEN 'unknown'::"FilePublishState"
+    ELSE f."publish_state"
+  END
+FROM (
+  SELECT DISTINCT ON ("deviation_id") "id", "deviation_id"
+  FROM "deviation_files"
+  ORDER BY "deviation_id", "sort_order", "created_at", "id"
+) first_file
+JOIN "deviations" d ON d."id" = first_file."deviation_id"
+WHERE f."id" = first_file."id"
+  AND (d."stash_item_id" IS NOT NULL OR d."deviation_id" IS NOT NULL);
+
+-- ---------------------------------------------------------------------------
+-- Drafts left with a date, which could not be scheduled, published or discarded
+-- ---------------------------------------------------------------------------
+
+-- With a saved error: a post that failed. Only clearing the date would let
+-- automations publish it unasked, so it waits as failed with its error. The
+-- execution lock goes too: nothing is running, and a stale one blocks a retry.
+UPDATE "deviations"
+SET
+  "status" = 'failed',
+  "scheduled_at" = NULL,
+  "actual_publish_at" = NULL,
+  "jitter_seconds" = 0,
+  "execution_lock_id" = NULL,
+  "execution_locked_at" = NULL
+WHERE "status" = 'draft'
+  AND "scheduled_at" IS NOT NULL
+  AND btrim(coalesce("error_message", '')) <> '';
+
+-- Without one: a date was picked but the draft was never scheduled.
+UPDATE "deviations"
+SET "scheduled_at" = NULL, "actual_publish_at" = NULL, "jitter_seconds" = 0
+WHERE "status" = 'draft'
+  AND ("scheduled_at" IS NOT NULL OR "actual_publish_at" IS NOT NULL OR "jitter_seconds" <> 0);
+
+-- ---------------------------------------------------------------------------
+-- Generators
+-- ---------------------------------------------------------------------------
+
+-- Failures in a row = failed or timed-out runs since the last completed one.
+UPDATE "generation_recipes" g
+SET "consecutive_failures" = (
+  SELECT count(*)
+  FROM "generation_runs" r
+  WHERE r."recipe_id" = g."id"
+    AND r."status" IN ('failed', 'timed_out')
+    AND r."created_at" > coalesce(
+      (
+        SELECT max(c."created_at")
+        FROM "generation_runs" c
+        WHERE c."recipe_id" = g."id" AND c."status" = 'completed'
+      ),
+      '-infinity'::timestamp
+    )
+);
+
+-- Pause every automatic generator whose last 3 finished runs all failed. Three is
+-- also the number of failures in a row after which the app pauses a generator.
+-- Finished means completed, failed or timed out; cancelled runs say nothing about
+-- the workflow. A generator with fewer than 3 finished runs is left running.
+UPDATE "generation_recipes" g
+SET
+  "paused_at" = CURRENT_TIMESTAMP AT TIME ZONE 'UTC',
+  "pause_reason" = 'The last 3 runs failed.'
+    || coalesce(' Last error: ' || left(last_runs."last_error", 500), '')
+FROM (
+  SELECT
+    recipe."id",
+    count(*) FILTER (WHERE recent."status" <> 'completed') AS "failures",
+    (array_agg(recent."error_message" ORDER BY recent."created_at" DESC, recent."id" DESC))[1]
+      AS "last_error"
+  FROM "generation_recipes" recipe
+  CROSS JOIN LATERAL (
+    SELECT r."id", r."status", r."error_message", r."created_at"
+    FROM "generation_runs" r
+    WHERE r."recipe_id" = recipe."id" AND r."status" IN ('completed', 'failed', 'timed_out')
+    ORDER BY r."created_at" DESC, r."id" DESC
+    LIMIT 3
+  ) recent
+  WHERE recipe."trigger_mode" <> 'manual'
+  GROUP BY recipe."id"
+) last_runs
+WHERE g."id" = last_runs."id" AND last_runs."failures" = 3;
+
+-- ---------------------------------------------------------------------------
+-- One stored workflow per user and hash
+-- ---------------------------------------------------------------------------
+
+-- Choose the runs by id first. Selecting or sorting the workflows themselves
+-- would read every stored copy, which can be many gigabytes.
+CREATE TEMPORARY TABLE "picked_runs" ON COMMIT DROP AS
+SELECT min("id") AS "id", min("created_at") AS "first_used_at"
+FROM "generation_runs"
+GROUP BY "user_id", "workflow_hash";
+ANALYZE "picked_runs";
+
+INSERT INTO "generation_workflows" ("user_id", "workflow_hash", "workflow", "created_at")
+SELECT r."user_id", r."workflow_hash", r."workflow", p."first_used_at"
+FROM "picked_runs" p
+JOIN "generation_runs" r ON r."id" = p."id";
+
+DO $$
+DECLARE
+  missing BIGINT;
+BEGIN
+  SELECT count(*) INTO missing
+  FROM "generation_runs" r
+  LEFT JOIN "generation_workflows" w
+    ON w."user_id" = r."user_id" AND w."workflow_hash" = r."workflow_hash"
+  WHERE w."user_id" IS NULL;
+
+  IF missing > 0 THEN
+    RAISE EXCEPTION '% generation run(s) have no stored workflow; nothing was changed', missing;
+  END IF;
+END
+$$;
+
+ALTER TABLE "generation_runs" DROP COLUMN "workflow";
+
+-- ---------------------------------------------------------------------------
+-- Indexes and foreign keys
+-- ---------------------------------------------------------------------------
+CREATE UNIQUE INDEX "storage_deletions_storage_key_key" ON "storage_deletions"("storage_key");
+CREATE INDEX "storage_deletions_next_attempt_at_idx" ON "storage_deletions"("next_attempt_at");
+CREATE UNIQUE INDEX "deviation_files_da_deviation_id_key" ON "deviation_files"("da_deviation_id");
+CREATE INDEX "generation_runs_user_id_workflow_hash_idx"
+  ON "generation_runs"("user_id", "workflow_hash");
+CREATE INDEX "automation_execution_logs_rule_id_executed_at_idx"
+  ON "automation_execution_logs"("rule_id", "executed_at");
+
+ALTER TABLE "generation_workflows"
+  ADD CONSTRAINT "generation_workflows_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "generation_runs"
+  ADD CONSTRAINT "generation_runs_user_id_workflow_hash_fkey"
+  FOREIGN KEY ("user_id", "workflow_hash")
+  REFERENCES "generation_workflows"("user_id", "workflow_hash")
+  ON DELETE NO ACTION ON UPDATE CASCADE;
+ALTER TABLE "automation_execution_logs"
+  ADD CONSTRAINT "automation_execution_logs_rule_id_fkey"
+  FOREIGN KEY ("rule_id") REFERENCES "automation_schedule_rules"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;

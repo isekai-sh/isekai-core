@@ -51,6 +51,17 @@ enum ThumbnailBackfillStatus {
   failed
 }
 
+// Where one file is in being published. `started` is written just before the
+// publish call; `unknown` means the outcome was never confirmed, so the file may
+// already be live and must not be published again without checking.
+enum FilePublishState {
+  pending
+  started
+  published
+  unknown
+  failed
+}
+
 enum UploadMode {
   single
   multiple
@@ -165,29 +176,32 @@ model User {
   refreshLeaseOwner     String?             @map("refresh_lease_owner")
   refreshLeaseExpiresAt DateTime?           @map("refresh_lease_expires_at")
 
-  // Timezone for scheduling
-  timezone String @default("UTC")
+  // Timezone for scheduling. `timezoneConfirmedAt` stays empty until the user has
+  // chosen or accepted one; until then the value is only the default.
+  timezone            String    @default("UTC")
+  timezoneConfirmedAt DateTime? @map("timezone_confirmed_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  deviations         Deviation[]
-  noteFolders        NoteFolder[]
-  noteLabels         NoteLabel[]
-  noteTemplates      NoteTemplate[]
-  templates          Template[]
-  apiKeys            ApiKey[]
-  galleriesCache     GalleryCache[]
-  browseCache        BrowseCache[]
-  adminRoles         AdminRole[]
-  pricePresets       PricePreset[]
-  saleQueues         SaleQueue[]
-  subscriptionQueues SubscriptionQueue[]
-  automations        Automation[]
-  comfyConnections   ComfyConnection[]
-  generationRecipes  GenerationRecipe[]
-  generationRuns     GenerationRun[]
+  deviations          Deviation[]
+  noteFolders         NoteFolder[]
+  noteLabels          NoteLabel[]
+  noteTemplates       NoteTemplate[]
+  templates           Template[]
+  apiKeys             ApiKey[]
+  galleriesCache      GalleryCache[]
+  browseCache         BrowseCache[]
+  adminRoles          AdminRole[]
+  pricePresets        PricePreset[]
+  saleQueues          SaleQueue[]
+  subscriptionQueues  SubscriptionQueue[]
+  automations         Automation[]
+  comfyConnections    ComfyConnection[]
+  generationRecipes   GenerationRecipe[]
+  generationRuns      GenerationRun[]
+  generationWorkflows GenerationWorkflow[]
 
   @@index([deviantArtAuthState])
   @@index([tokenExpiresAt])
@@ -207,6 +221,9 @@ model Deviation {
   discardedAt    DateTime?              @map("discarded_at")
   purgeAfter     DateTime?              @map("purge_after")
   purgeStartedAt DateTime?              @map("purge_started_at")
+  // Status to restore from the trash. Empty on rows trashed before this existed,
+  // which all came from draft.
+  trashedFrom    DeviationStatus?       @map("trashed_from")
 
   // Metadata
   title               String
@@ -303,6 +320,15 @@ model DeviationFile {
   thumbnailLeaseExpiresAt DateTime?       @map("thumbnail_lease_expires_at")
   createdAt               DateTime        @default(now()) @map("created_at")
 
+  // Publishing result of this file. In multiple mode every file becomes its own
+  // DeviantArt post, so a retry must be able to skip the finished ones.
+  stashItemId      String?          @map("stash_item_id")
+  stashOutdated    Boolean          @default(false) @map("stash_outdated") // Edited after the Sta.sh upload
+  daDeviationId    String?          @unique @map("da_deviation_id")
+  daUrl            String?          @map("da_url")
+  publishState     FilePublishState @default(pending) @map("publish_state")
+  publishStartedAt DateTime?        @map("publish_started_at")
+
   // Relations
   deviation Deviation              @relation(fields: [deviationId], references: [id], onDelete: Cascade)
   variants  DeviationFileVariant[]
@@ -328,6 +354,21 @@ model DeviationFileVariant {
   @@unique([deviationFileId, kind, version, width, format])
   @@index([deviationFileId, version])
   @@map("deviation_file_variants")
+}
+
+/// Stored objects waiting to be deleted. Rows are written in the transaction that
+/// removes the records owning the objects, and have no relations so that they
+/// outlive the post and the user.
+model StorageDeletion {
+  id            String   @id @default(uuid())
+  storageKey    String   @unique @map("storage_key")
+  attempts      Int      @default(0)
+  lastError     String?  @map("last_error")
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([nextAttemptAt])
+  @@map("storage_deletions")
 }
 
 model ThumbnailBackfillRun {
@@ -527,18 +568,19 @@ model InstanceSettings {
 }
 
 model PricePreset {
-  id          String   @id @default(uuid())
-  userId      String   @map("user_id")
+  id          String    @id @default(uuid())
+  userId      String    @map("user_id")
   name        String
   price       Int // Price in cents (5000 = $50.00)
-  minPrice    Int?     @map("min_price") // Minimum price for random range
-  maxPrice    Int?     @map("max_price") // Maximum price for random range
-  currency    String   @default("USD")
+  minPrice    Int?      @map("min_price") // Minimum price for random range
+  maxPrice    Int?      @map("max_price") // Maximum price for random range
+  currency    String    @default("USD")
   description String?
-  isDefault   Boolean  @default(false) @map("is_default")
-  sortOrder   Int      @default(0) @map("sort_order")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+  isDefault   Boolean   @default(false) @map("is_default")
+  sortOrder   Int       @default(0) @map("sort_order")
+  archivedAt  DateTime? @map("archived_at") // Kept for past sales, hidden from pickers
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
 
   // Relations
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -590,6 +632,11 @@ model ComfyConnection {
   baseUrl String  @map("base_url")
   enabled Boolean @default(true)
 
+  // Health. `unreachableSince` is empty while the server answers.
+  lastOkAt         DateTime? @map("last_ok_at")
+  unreachableSince DateTime? @map("unreachable_since")
+  lastError        String?   @map("last_error")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
@@ -629,6 +676,13 @@ model GenerationRecipe {
   cooldownMinutes Int @default(30) @map("cooldown_minutes")
   timeoutMinutes  Int @default(180) @map("timeout_minutes")
 
+  // Automatic pause after repeated failures. The count lives here so that pruning
+  // old runs cannot reset it.
+  pausedAt            DateTime? @map("paused_at")
+  pauseReason         String?   @map("pause_reason")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  nextAttemptAt       DateTime? @map("next_attempt_at")
+
   lastTriggeredAt    DateTime? @map("last_triggered_at")
   isEvaluating       Boolean   @default(false) @map("is_evaluating")
   lastEvaluationLock DateTime? @map("last_evaluation_lock")
@@ -646,6 +700,20 @@ model GenerationRecipe {
   @@map("generation_recipes")
 }
 
+/// One stored workflow per user and content hash, shared by every run that used it.
+model GenerationWorkflow {
+  userId       String   @map("user_id")
+  workflowHash String   @map("workflow_hash")
+  workflow     Json
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  runs GenerationRun[]
+
+  @@id([userId, workflowHash])
+  @@map("generation_workflows")
+}
+
 model GenerationRun {
   id        String @id @default(uuid())
   userId    String @map("user_id")
@@ -655,11 +723,11 @@ model GenerationRun {
   status  GenerationRunStatus  @default(queued)
   trigger GenerationRunTrigger
 
-  workflow        Json
   workflowHash    String                 @map("workflow_hash")
   workflowVersion Int                    @map("workflow_version")
   outputPolicy    GenerationOutputPolicy @map("output_policy")
 
+  attempt       Int       @default(1) // Manual retries count up from 1
   comfyPromptId String?   @unique @map("comfy_prompt_id")
   errorMessage  String?   @map("error_message")
   submittedAt   DateTime? @map("submitted_at")
@@ -668,12 +736,15 @@ model GenerationRun {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
-  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  recipe    GenerationRecipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
-  deviation Deviation?
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recipe         GenerationRecipe   @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  // NoAction, not Cascade: removing a workflow must never remove its runs.
+  storedWorkflow GenerationWorkflow @relation(fields: [userId, workflowHash], references: [userId, workflowHash], onDelete: NoAction)
+  deviation      Deviation?
 
   @@index([userId, status, createdAt])
   @@index([recipeId, status, createdAt])
+  @@index([userId, workflowHash])
   @@map("generation_runs")
 }
 
@@ -792,6 +863,9 @@ model AutomationScheduleRule {
   // Day of week filter (optional, JSON array like ["monday", "friday"])
   daysOfWeek Json? @map("days_of_week")
 
+  // Next planned run in UTC. Empty means "calculate from now", never "overdue".
+  nextRunAt DateTime? @map("next_run_at")
+
   // Order/priority
   priority Int     @default(0)
   enabled  Boolean @default(true)
@@ -799,8 +873,9 @@ model AutomationScheduleRule {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
-  automation  Automation                     @relation(fields: [automationId], references: [id], onDelete: Cascade)
-  occurrences AutomationScheduleOccurrence[]
+  automation    Automation                     @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  occurrences   AutomationScheduleOccurrence[]
+  executionLogs AutomationExecutionLog[]
 
   @@index([automationId, enabled])
   @@map("automation_schedule_rules")
@@ -852,9 +927,12 @@ model AutomationExecutionLog {
 
   // Which rule triggered (optional reference)
   triggeredByRuleType String? @map("triggered_by_rule_type")
+  ruleId              String? @map("rule_id")
 
-  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  automation Automation              @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  rule       AutomationScheduleRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
 
   @@index([automationId, executedAt])
+  @@index([ruleId, executedAt])
   @@map("automation_execution_logs")
 }

@@ -127,6 +127,16 @@ async function createRuns(
     });
     if (activeRuns > 0) return false;
 
+    await tx.generationWorkflow.createMany({
+      data: [
+        {
+          userId: recipe.userId,
+          workflowHash: recipe.workflowHash,
+          workflow: recipe.workflow as Prisma.InputJsonValue,
+        },
+      ],
+      skipDuplicates: true,
+    });
     await tx.generationRun.createMany({
       data: ids.map((id) => ({
         id,
@@ -134,7 +144,6 @@ async function createRuns(
         recipeId: recipe.id,
         outputKey: `${id}:0`,
         trigger,
-        workflow: recipe.workflow as Prisma.InputJsonValue,
         workflowHash: recipe.workflowHash,
         workflowVersion: recipe.workflowVersion,
         outputPolicy: recipe.outputPolicy,
@@ -256,7 +265,7 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
       id: true,
       comfyPromptId: true,
       submittedAt: true,
-      workflow: true,
+      storedWorkflow: { select: { workflow: true } },
       recipe: { select: { connection: { select: { baseUrl: true } } } },
     },
     orderBy: { submittedAt: 'asc' },
@@ -286,7 +295,7 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
           continue;
         }
 
-        const canRetryIdempotently = countIsekaiUploadNodes(run.workflow) === 1;
+        const canRetryIdempotently = countIsekaiUploadNodes(run.storedWorkflow.workflow) === 1;
         const updated = await prisma.generationRun.updateMany({
           where: { id: run.id, status: 'submitted', comfyPromptId: run.comfyPromptId },
           data: canRetryIdempotently

@@ -40,6 +40,7 @@ vi.mock('../db/index.js', () => ({
       delete: vi.fn(),
       count: vi.fn(),
     },
+    generationWorkflow: { createMany: vi.fn() },
     generationRun: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -375,6 +376,11 @@ describe('generation routes', () => {
       trigger: 'manual',
       outputPolicy: 'manual_review',
     });
+    expect(rows[0]).not.toHaveProperty('workflow');
+    expect(prisma.generationWorkflow.createMany).toHaveBeenCalledWith({
+      data: [{ userId: 'user-1', workflowHash: 'a'.repeat(64), workflow }],
+      skipDuplicates: true,
+    });
     expect(queueGenerationRunNonFatal).toHaveBeenCalledTimes(2);
     expect(response.status).toHaveBeenCalledWith(202);
   });
@@ -449,8 +455,10 @@ describe('generation routes', () => {
       id: 'run-1',
       status: 'failed',
       comfyPromptId: promptId,
-      workflow: {
-        '8': { class_type: 'IsekaiUpload', _meta: { title: 'Account upload' }, inputs: {} },
+      storedWorkflow: {
+        workflow: {
+          '8': { class_type: 'IsekaiUpload', _meta: { title: 'Account upload' }, inputs: {} },
+        },
       },
       createdAt: new Date('2026-09-04T08:00:00.000Z'),
       recipe: { connection: { name: 'GPU', baseUrl: 'http://10.0.0.5:8188' } },
@@ -530,7 +538,7 @@ describe('generation routes', () => {
       status: 'failed',
       comfyPromptId: promptId,
       errorMessage: 'Upload node rejected an input',
-      workflow: {},
+      storedWorkflow: { workflow: {} },
       createdAt: new Date('2026-09-04T08:00:00.000Z'),
       completedAt: new Date('2026-09-04T08:02:00.000Z'),
       recipe: { connection: { name: 'GPU', baseUrl: 'http://10.0.0.5:8188' } },

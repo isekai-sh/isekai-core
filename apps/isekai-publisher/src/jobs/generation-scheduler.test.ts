@@ -18,10 +18,17 @@ const { queueGenerationRun } = vi.hoisted(() => ({ queueGenerationRun: vi.fn() }
 
 vi.mock('../db/index.js', () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(),
+    generationRecipe: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    generationWorkflow: { createMany: vi.fn() },
     generationRun: {
       findMany: vi.fn(),
       updateMany: vi.fn(),
+      createMany: vi.fn(),
+      count: vi.fn(),
     },
+    deviation: { count: vi.fn() },
   },
 }));
 vi.mock('../queues/generation.js', () => ({ queueGenerationRun }));
@@ -35,13 +42,14 @@ import {
   isScheduledNow,
   readComfyHistoryOutcome,
   reconcileSubmittedRuns,
+  runGenerationScheduler,
 } from './generation-scheduler.js';
 
 const submittedRun = {
   id: 'run-1',
   comfyPromptId: 'run-1',
   submittedAt: new Date('2026-09-06T09:00:00.000Z'),
-  workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } },
+  storedWorkflow: { workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } } },
   recipe: { connection: { baseUrl: 'http://gpu.local:8188' } },
 };
 
@@ -79,9 +87,11 @@ describe('ComfyUI restart recovery', () => {
     vi.mocked(prisma.generationRun.findMany).mockResolvedValue([
       {
         ...submittedRun,
-        workflow: {
-          first: { class_type: 'IsekaiUpload', inputs: {} },
-          second: { class_type: 'IsekaiUpload', inputs: {} },
+        storedWorkflow: {
+          workflow: {
+            first: { class_type: 'IsekaiUpload', inputs: {} },
+            second: { class_type: 'IsekaiUpload', inputs: {} },
+          },
         },
       },
     ] as never);
@@ -106,6 +116,48 @@ describe('ComfyUI restart recovery', () => {
       })
     );
     expect(queueGenerationRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('scheduled runs', () => {
+  it('stores the workflow once and points every run at it', async () => {
+    vi.clearAllMocks();
+    vi.mocked(prisma.$transaction).mockImplementation(((callback: any) =>
+      callback(prisma)) as never);
+    vi.mocked(prisma.generationRecipe.updateMany).mockResolvedValue({ count: 1 } as never);
+    vi.mocked(prisma.generationRun.count).mockResolvedValue(0);
+    vi.mocked(prisma.deviation.count).mockResolvedValue(0);
+    const workflow = { upload: { class_type: 'IsekaiUpload', inputs: {} } };
+    vi.mocked(prisma.generationRecipe.findMany).mockResolvedValue([
+      {
+        id: 'recipe-1',
+        userId: 'user-1',
+        name: 'Refill',
+        triggerMode: 'inventory',
+        cooldownMinutes: 1,
+        lastEvaluationLock: null,
+        lowWatermark: 5,
+        targetStock: 3,
+        workflow,
+        workflowHash: 'hash-1',
+        workflowVersion: 2,
+        outputPolicy: 'direct_to_draft',
+        user: { timezone: 'UTC' },
+      },
+    ] as never);
+
+    await runGenerationScheduler(new Date('2026-09-06T09:01:00.000Z'));
+
+    expect(prisma.generationWorkflow.createMany).toHaveBeenCalledWith({
+      data: [{ userId: 'user-1', workflowHash: 'hash-1', workflow }],
+      skipDuplicates: true,
+    });
+    const runs = vi.mocked(prisma.generationRun.createMany).mock.calls[0][0]!.data as object[];
+    expect(runs).toHaveLength(3);
+    for (const run of runs) {
+      expect(run).toMatchObject({ userId: 'user-1', workflowHash: 'hash-1' });
+      expect(run).not.toHaveProperty('workflow');
+    }
   });
 });
 

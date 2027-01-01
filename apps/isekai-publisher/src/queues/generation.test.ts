@@ -145,7 +145,7 @@ describe('ComfyUI server pool', () => {
     status: 'queued',
     outputKey: 'run-1:0',
     outputPolicy: 'direct_to_draft' as const,
-    workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } },
+    storedWorkflow: { workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } } },
     recipe: {
       connection: {
         enabled: true,
