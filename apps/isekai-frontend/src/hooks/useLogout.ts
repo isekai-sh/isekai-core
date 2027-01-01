@@ -17,13 +17,12 @@
 
 import { toast } from '@/hooks/use-toast';
 import { errorText } from '@/lib/request';
-import { leaveTo } from '@/lib/account-address';
 import type { SignOutInput } from '@isekai/shared/api';
 import { useSessionStore } from '@/stores/session';
 
 /**
- * Signs out one account or all, and opens another one or the login. If it fails, they stay signed
- * in and the person is told.
+ * Signs out one account or all. If that was the account of this tab, another one or the login
+ * opens. If it fails, they stay signed in and the person is told.
  */
 export function useLogout(): (target: SignOutInput) => Promise<void> {
   const signOut = useSessionStore((state) => state.signOut);
@@ -36,8 +35,6 @@ export function useLogout(): (target: SignOutInput) => Promise<void> {
         description: `Signing out failed. ${errorText(error)}`,
         variant: 'destructive',
       });
-      return;
     }
-    leaveTo('/');
   };
 }

@@ -185,6 +185,40 @@ describe('the account of a tab', () => {
     expect(requests('/posts')).toBe(0);
     expect(leaveTo).not.toHaveBeenCalled();
   });
+
+  it('that was signed out in another tab is noticed with the next request', async () => {
+    await open('/@kenji/posts/ready');
+    await postsPage();
+    fake.handle({ method: 'POST', url: '/auth/sign-out', body: { accountId: 'account-kenji' } });
+    const { templates } = await import('./lib/api/saved');
+    await act(() => templates.list('tag').then(undefined, () => {}));
+
+    expect(await screen.findByRole('button', { name: 'Sign in to kenji' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Posts' })).not.toBeInTheDocument();
+    expect(leaveTo).not.toHaveBeenCalled();
+  });
+
+  it('is asked for again when Back shows the page as it was left', async () => {
+    await open('/@kenji/posts/ready');
+    await postsPage();
+    fake.world.signedOut.add('account-kenji');
+    fireEvent(window, Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(await screen.findByRole('button', { name: 'Sign in to kenji' })).toBeInTheDocument();
+  });
+
+  it('stays the same when it gets another name, also if another one takes the old name', async () => {
+    await open('/@mira/posts/ready');
+    await postsPage();
+    fake.world.accounts[0].account.username = 'mira2';
+    fake.world.accounts[1].account.username = 'mira';
+    fireEvent(window, Object.assign(new Event('pageshow'), { persisted: true }));
+    await screen.findAllByRole('button', { name: 'Account mira2' });
+    const { request } = await import('./lib/request');
+    await act(() => request('/posts/counts'));
+    expect(fetchMock.mock.calls.at(-1)![1]!.headers).toMatchObject({
+      'X-Isekai-Account': 'account-mira',
+    });
+  });
 });
 
 describe('the session (H10)', () => {
@@ -202,8 +236,9 @@ describe('the session (H10)', () => {
   it('goes to the login and keeps the page when nobody is signed in', async () => {
     answers['/auth/session'] = unauthorized;
     await open('/@mira/sales?prices=1');
-    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/login'));
-    expect(sessionStorage.getItem('isekai:return-to')).toBe('/@mira/sales?prices=1');
+    await waitFor(() =>
+      expect(leaveTo).toHaveBeenCalledWith('/login?returnTo=%2F%40mira%2Fsales%3Fprices%3D1')
+    );
   });
 
   it('goes to the login when it ends while the app is open', async () => {
@@ -214,8 +249,11 @@ describe('the session (H10)', () => {
     const { templates } = await import('./lib/api/saved');
     await act(() => templates.list('tag').then(undefined, () => {}));
 
-    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/login?error=session_expired'));
-    expect(sessionStorage.getItem('isekai:return-to')).toBe('/@mira/posts/ready');
+    await waitFor(() =>
+      expect(leaveTo).toHaveBeenCalledWith(
+        '/login?error=session_expired&returnTo=%2F%40mira%2Fposts%2Fready'
+      )
+    );
   });
 
   it('does not end when DeviantArt refuses a request', async () => {
@@ -250,15 +288,20 @@ describe('the session (H10)', () => {
     expect([...fake.world.signedOut]).toEqual(['account-mira']);
   });
 
-  it('opens the remembered page after the login', async () => {
-    sessionStorage.setItem('isekai:return-to', '/@mira/posts/failed');
-    await open('/callback');
-    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/@mira/posts/failed'));
+  it('saves nothing for all accounts but which one was used last', async () => {
+    await open('/@mira/posts/ready');
+    await postsPage();
+    const names = [localStorage, sessionStorage].flatMap((storage) =>
+      Array.from({ length: storage.length }, (_, index) => storage.key(index)!)
+    );
+    expect(names.filter((name) => !name.startsWith('isekai:account-mira:'))).toEqual([
+      'isekai:last-account',
+    ]);
   });
 });
 
 describe('the DeviantArt connection (M21)', () => {
-  const banner = 'DeviantArt needs to be reconnected';
+  const banner = 'Nothing is posted for mira until you reconnect it';
   const lose = () => {
     fake.world.accounts[0].account.needsReconnect = true;
   };

@@ -15,81 +15,90 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
-import { Callback } from './Callback';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { render, screen } from '@/test-helpers/test-utils';
+import { signInToFakeApi, type SentRequest } from '@/test-helpers/fake-api';
 import { leaveTo } from '@/lib/account-address';
-import { useSessionStore } from '@/stores/session';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Callback } from './Callback';
 
 vi.mock('@/lib/account-address', async () => ({
   ...(await vi.importActual('@/lib/account-address')),
   leaveTo: vi.fn(),
 }));
-vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return {
-    ...actual,
-    useNavigate: vi.fn(),
-    useSearchParams: vi.fn(),
-  };
+
+let sent: SentRequest[];
+const open = (params: Record<string, string>) => {
+  window.history.replaceState(null, '', `/callback?${new URLSearchParams(params)}`);
+  render(<Callback />);
+};
+
+beforeEach(() => {
+  vi.mocked(leaveTo).mockClear();
+  ({ sent } = signInToFakeApi());
 });
+afterEach(() => vi.unstubAllGlobals());
 
-describe('Callback', () => {
-  const mockNavigate = vi.fn();
-  const load = vi.fn();
+describe('the end of a login that did not work', () => {
+  it.each([{}, { intent: 'sign_in' }, { intent: 'reconnect' }])(
+    'is explained by the login if that is where it started: %o',
+    (start: Record<string, string>) => {
+      open({ error: 'access_denied', returnTo: '/@mira/sales', ...start });
+      const address = new URL(vi.mocked(leaveTo).mock.calls[0][0], 'http://isekai.test');
+      expect(address.pathname).toBe('/login');
+      expect(address.searchParams.get('error')).toBe('access_denied');
+      expect(address.searchParams.get('returnTo')).toBe('/@mira/sales');
+    }
+  );
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(useNavigate).mockReturnValue(mockNavigate);
-    load.mockResolvedValue(undefined);
-    useSessionStore.setState({ load });
+  it('opens the app without an error', () => {
+    open({});
+    expect(leaveTo).toHaveBeenCalledWith('/');
   });
 
-  it('should display loading state', () => {
-    vi.mocked(useSearchParams).mockReturnValue([new URLSearchParams(), vi.fn()]);
-
-    render(<Callback />);
-
-    expect(screen.getByText('Connecting to DeviantArt...')).toBeInTheDocument();
+  it('names the account that is already here, and leads to DeviantArt and back', async () => {
+    open({ error: 'already_added', intent: 'add', name: 'mira', returnTo: '/@mira/review' });
+    expect(
+      screen.getByText('DeviantArt is still signed in as mira. Switch there first, then add again.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open DeviantArt to switch' })).toHaveAttribute(
+      'href',
+      'https://www.deviantart.com'
+    );
+    expect(screen.getByRole('link', { name: 'Back to Isekai' })).toHaveAttribute(
+      'href',
+      '/@mira/review'
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'I switched, try again' }));
+    expect(sent.at(-1)).toMatchObject({
+      url: '/auth/start',
+      body: { intent: 'add', returnTo: '/@mira/review' },
+    });
+    expect(leaveTo).not.toHaveBeenCalled();
   });
 
-  it('should navigate to login with error when error param exists', async () => {
-    const searchParams = new URLSearchParams({ error: 'access_denied' });
-    vi.mocked(useSearchParams).mockReturnValue([searchParams, vi.fn()]);
-
-    render(<Callback />);
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/login?error=access_denied');
+  it('tries the same account again after a reconnect with another one', async () => {
+    open({
+      error: 'wrong_account',
+      intent: 'reconnect',
+      accountId: 'account-mira',
+      name: 'kenji',
+      returnTo: '/@mira/',
+    });
+    expect(screen.getByText(/signed in as kenji, so nothing changed/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'I switched, try again' }));
+    expect(sent.at(-1)!.body).toEqual({
+      intent: 'reconnect',
+      accountId: 'account-mira',
+      returnTo: '/@mira/',
     });
   });
 
-  it('should load the accounts and open Home, as a new page', async () => {
-    vi.mocked(useSearchParams).mockReturnValue([new URLSearchParams(), vi.fn()]);
-    load.mockResolvedValue(undefined);
-
-    render(<Callback />);
-
-    await waitFor(() => {
-      expect(load).toHaveBeenCalled();
-    });
-
-    await waitFor(() => {
-      expect(leaveTo).toHaveBeenCalledWith('/');
-    });
-  });
-
-  it('should encode error message in URL', async () => {
-    const searchParams = new URLSearchParams({
-      error: 'Invalid OAuth token',
-    });
-    vi.mocked(useSearchParams).mockReturnValue([searchParams, vi.fn()]);
-
-    render(<Callback />);
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/login?error=Invalid%20OAuth%20token');
-    });
-  });
+  it.each(['https://evil.test/', '//evil.test/', '/\\evil.test', 'javascript:alert(1)'])(
+    'never leads to %s',
+    (returnTo) => {
+      open({ error: 'access_denied', intent: 'add', returnTo });
+      expect(screen.getByRole('link', { name: 'Back to Isekai' })).toHaveAttribute('href', '/');
+    }
+  );
 });

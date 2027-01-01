@@ -74,7 +74,10 @@ const isRead = ({ method = 'GET' }: RequestOptions) => method.toUpperCase() === 
 
 let refused = () => {};
 
-/** Called when the server answers 401. That can also be DeviantArt refusing, so check first. */
+/**
+ * Called when the server answers that nobody is signed in, or not this account. A 401 can also be
+ * DeviantArt refusing, so check first.
+ */
 export function onUnauthorized(handler: () => void): void {
   refused = handler;
 }
@@ -187,7 +190,10 @@ export async function request<T>(endpoint: string, options: RequestOptions = {})
     try {
       return await send<T>(endpoint, options);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) refused();
+      const isRefused =
+        error instanceof ApiError &&
+        (error.status === 401 || error.code === 'account_not_signed_in');
+      if (isRefused) refused();
       const delay = isRead(options) ? retryDelay(error, retries) : undefined;
       if (delay === undefined) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));

@@ -49,10 +49,14 @@ export function useSessionRefresh(): void {
     const timer = setInterval(refresh, hasFailed ? RETRY_INTERVAL_MS : REFRESH_INTERVAL_MS);
     window.addEventListener('focus', refreshIfOld);
     document.addEventListener('visibilitychange', refreshIfOld);
+    // Back can show a page as it was left, also of an account that was signed out since
+    const refreshIfRestored = (event: PageTransitionEvent) => event.persisted && refresh();
+    window.addEventListener('pageshow', refreshIfRestored);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', refreshIfOld);
       document.removeEventListener('visibilitychange', refreshIfOld);
+      window.removeEventListener('pageshow', refreshIfRestored);
     };
   }, [isSignedIn, hasFailed, load]);
 }

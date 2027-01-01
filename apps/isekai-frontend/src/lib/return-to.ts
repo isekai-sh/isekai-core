@@ -15,19 +15,21 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Not under an account: the page after the login can be of another one
-const KEY = 'isekai:return-to';
-const isAuthPage = (path: string) => /^\/(login|callback)\b/.test(path);
+import { openAddress } from './account-address';
 
-/** Keeps the open page over a login, which leaves the app for DeviantArt. */
-export function rememberPage(): void {
-  const { pathname, search, hash } = window.location;
-  if (!isAuthPage(pathname)) sessionStorage.setItem(KEY, pathname + search + hash);
+/** A page of an account. The server checks it again before it sends the browser there. */
+const isPage = (address: string | null): address is string => /^\/@[^/]/.test(address ?? '');
+
+/** The login, which goes on to the open page afterwards. */
+export function loginAddress(error?: string, returnTo = openAddress()): string {
+  const params = new URLSearchParams();
+  if (error) params.set('error', error);
+  if (isPage(returnTo)) params.set('returnTo', returnTo);
+  return params.size > 0 ? `/login?${params}` : '/login';
 }
 
-/** The address to open after a login, with the account in it. Works once. */
-export function takeRememberedPage(): string {
-  const path = sessionStorage.getItem(KEY);
-  sessionStorage.removeItem(KEY);
-  return path && /^\/(?![/\\])/.test(path) ? path : '/';
+/** The page to open after a login, from the address of the login. */
+export function pageAfterLogin(params: URLSearchParams): string {
+  const returnTo = params.get('returnTo');
+  return isPage(returnTo) ? returnTo : '/';
 }
