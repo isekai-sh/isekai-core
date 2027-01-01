@@ -32,6 +32,7 @@ import {
   MAY_BE_LIVE_MESSAGE,
   MayBeLiveError,
 } from './file-state.js';
+import { notBeingPublished } from './execution-lock.js';
 import {
   interruptedMessage,
   markFailed,
@@ -95,10 +96,7 @@ async function acquireExecutionLock(
       where: {
         id: deviationId,
         status: { in: PUBLISHABLE_STATUSES },
-        OR: [
-          { executionLockId: null }, // No lock exists
-          { executionLockedAt: { lt: new Date(Date.now() - 30 * 60 * 1000) } }, // Stale lock (30 min)
-        ],
+        ...notBeingPublished(),
       },
       data: {
         executionLockId: lockId,

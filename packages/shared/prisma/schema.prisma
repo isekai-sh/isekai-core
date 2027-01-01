@@ -361,7 +361,8 @@ model DeviationFileVariant {
 
 /// Stored objects waiting to be deleted. Rows are written in the transaction that
 /// removes the records owning the objects, and have no relations so that they
-/// outlive the post and the user.
+/// outlive the post and the user. An upload that is not attached to a file yet has a
+/// row with a later time, which attaching it removes.
 model StorageDeletion {
   id            String   @id @default(uuid())
   storageKey    String   @unique @map("storage_key")
