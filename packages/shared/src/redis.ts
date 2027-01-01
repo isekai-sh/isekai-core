@@ -16,6 +16,7 @@
  */
 
 import { Redis, type RedisOptions } from 'ioredis';
+import { createOutageLog } from './service/outage.js';
 
 /** How long a request waits for one answer from Redis. */
 const COMMAND_TIMEOUT_MS = 2_000;
@@ -31,20 +32,12 @@ function connect(name: string, url: string, options: RedisOptions) {
     ...options,
   });
 
-  let isDown = false;
-  const reportDown = (reason: string) => {
-    if (isDown) return;
-    isDown = true;
-    console.error(`[Redis] ${name}: no connection, trying again: ${reason}`);
-  };
+  const outage = createOutageLog(`[Redis] ${name}`);
   redis.on('error', (error: Error & { code?: string }) =>
-    reportDown(error.message || error.code || 'unknown error')
+    outage.down(error.message || error.code || 'unknown error')
   );
-  redis.on('ready', () => {
-    if (isDown) console.log(`[Redis] ${name}: connected again`);
-    isDown = false;
-  });
-  return { redis, reportDown };
+  redis.on('ready', outage.up);
+  return { redis, reportDown: outage.down };
 }
 
 /**

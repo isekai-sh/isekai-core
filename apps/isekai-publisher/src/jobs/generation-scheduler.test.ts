@@ -117,6 +117,24 @@ describe('ComfyUI restart recovery', () => {
     );
     expect(queueGenerationRun).not.toHaveBeenCalled();
   });
+
+  it('logs once that ComfyUI is offline and once that it is back', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(prisma.generationRun.findMany).mockResolvedValue([submittedRun] as never);
+    const offline = new TypeError('fetch failed', { cause: { code: 'EHOSTUNREACH' } });
+    const fetch = vi.fn().mockRejectedValue(offline);
+    vi.stubGlobal('fetch', fetch);
+
+    for (let i = 0; i < 3; i++) await reconcileSubmittedRuns(new Date());
+    expect(error.mock.calls).toEqual([[expect.stringMatching(/gpu\.local.*EHOSTUNREACH$/)]]);
+
+    fetch.mockImplementation(async () => new Response('', { status: 502 }));
+    for (let i = 0; i < 2; i++) await reconcileSubmittedRuns(new Date());
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/gpu\.local.*connected again$/)]]);
+    vi.restoreAllMocks();
+  });
 });
 
 describe('scheduled runs', () => {

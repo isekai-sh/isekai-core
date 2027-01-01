@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { buildInfo } from './build-info.js';
+
 const TIMEOUT_MS = 2_000;
 
 /** Fails or returns false if the thing it checks is not usable. */
@@ -80,12 +82,13 @@ interface JsonResponse {
   status(code: number): { json(body: unknown): unknown };
 }
 
-/** `/health`: the process runs and answers. It looks at nothing else. */
+/** `/health`: the process runs and answers, and which build it is. It looks at nothing else. */
 export function healthHandler(service: string) {
   return (_request: unknown, response: JsonResponse) => {
     response.status(200).json({
       status: 'healthy',
       service,
+      ...buildInfo(),
       uptime: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     });

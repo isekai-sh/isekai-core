@@ -154,12 +154,21 @@ git commit -m "feat(db): add tags array to Deviation model"
 
 ```yaml
 services:
-  backend:
-    build: ./apps/isekai-backend
-    command: sh -c "npx prisma migrate deploy && node dist/index.js"
+  # Runs once and ends. Every application service waits for it.
+  migrate:
+    image: isekai-backend
+    working_dir: /app/packages/shared
+    command: ['./node_modules/.bin/prisma', 'migrate', 'deploy']
     environment:
       DATABASE_URL: postgresql://...
+  backend:
+    image: isekai-backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 ```
+
+The image itself starts only the API.
 
 **What `migrate deploy` does:**
 

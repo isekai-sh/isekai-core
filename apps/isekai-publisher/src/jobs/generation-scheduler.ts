@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import * as dateFnsTz from 'date-fns-tz';
+import { createOutageLog, logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
@@ -24,6 +25,18 @@ export { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
 const ORPHANED_PROMPT_GRACE_MS = 30_000;
+
+/** One per ComfyUI server. It is asked every minute and can be off for weeks. */
+const comfyOutages = new Map<string, ReturnType<typeof createOutageLog>>();
+
+function comfyOutage(baseUrl: string) {
+  let outage = comfyOutages.get(baseUrl);
+  if (!outage) {
+    outage = createOutageLog(`[Generation] ComfyUI at ${baseUrl}`);
+    comfyOutages.set(baseUrl, outage);
+  }
+  return outage;
+}
 const DAY_NAMES = [
   'sunday',
   'monday',
@@ -254,7 +267,7 @@ async function recoverQueuedRuns(): Promise<void> {
     try {
       await queueGenerationRun(run.id);
     } catch (error) {
-      console.error(`[Generation] Could not recover queued run ${run.id}:`, error);
+      logFailure(`[Generation] Could not recover queued run ${run.id}:`, error);
     }
   }
 }
@@ -275,6 +288,7 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
 
   for (const run of runs) {
     if (!run.comfyPromptId) continue;
+    const outage = comfyOutage(run.recipe.connection.baseUrl);
     try {
       const [historyResponse, queueResponse] = await Promise.all([
         fetch(`${run.recipe.connection.baseUrl}/history/${encodeURIComponent(run.comfyPromptId)}`, {
@@ -283,7 +297,12 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
         fetch(`${run.recipe.connection.baseUrl}/queue`, {
           signal: AbortSignal.timeout(5000),
         }),
-      ]);
+      ]).catch((error) => {
+        outage.down(error.cause?.code ?? error.message);
+        return [];
+      });
+      if (!historyResponse || !queueResponse) continue;
+      outage.up();
       if (!historyResponse.ok || !queueResponse.ok) continue;
 
       const [history, queue] = await Promise.all([historyResponse.json(), queueResponse.json()]);
@@ -336,7 +355,7 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
             : { status: 'failed', completedAt: now, errorMessage: outcome.errorMessage },
       });
     } catch (error) {
-      console.error(`[Generation] Could not reconcile submitted run ${run.id}:`, error);
+      logFailure(`[Generation] Could not reconcile submitted run ${run.id}:`, error);
     }
   }
 }
@@ -359,7 +378,7 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
     try {
       await processRecipe(recipe, now);
     } catch (error) {
-      console.error(`[Generation] Failed to evaluate ${recipe.id}:`, error);
+      logFailure(`[Generation] Failed to evaluate ${recipe.id}:`, error);
     }
   }
 }

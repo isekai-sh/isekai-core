@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { DelayedError, Job, Queue, Worker } from 'bullmq';
 import { logQueueError } from '@isekai/shared/redis';
+import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 import { queueRedis } from '../lib/queue-redis.js';
@@ -311,5 +312,5 @@ generationWorker.on('completed', (job) => {
 });
 
 generationWorker.on('failed', (job, error) => {
-  console.error(`[Generation] Failed to dispatch run ${job?.data.runId ?? 'unknown'}:`, error);
+  logFailure(`[Generation] Failed to dispatch run ${job?.data.runId ?? 'unknown'}:`, error);
 });

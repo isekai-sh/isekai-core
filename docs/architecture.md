@@ -85,7 +85,7 @@ flowchart TB
 
 The publisher box is one process containing several workers and schedulers. The media worker has its own entry point and process, although it shares the publisher package and container image. The API submits worker jobs through Redis and shared records; it does not call a publisher HTTP execution endpoint.
 
-The [API entry point](../apps/isekai-backend/src/index.ts), [publisher entry point](../apps/isekai-publisher/src/index.ts), and [media entry point](../apps/isekai-publisher/src/media-worker.ts) define these boundaries. [Production Compose](../docker-compose.prod.yml) declares all three processes. [Source-build Compose](../docker-compose.yml) currently omits the media worker; see the [README](../README.md#develop-locally) for running it separately.
+The [API entry point](../apps/isekai-backend/src/index.ts), [publisher entry point](../apps/isekai-publisher/src/index.ts), and [media entry point](../apps/isekai-publisher/src/media-worker.ts) define these boundaries. [Production Compose](../docker-compose.prod.yml) declares all three processes, which start after its one-off `migrate` service has updated the database. [Source-build Compose](../docker-compose.yml) currently omits the media worker; see the [README](../README.md#develop-locally) for running it separately.
 
 ### External integration paths
 

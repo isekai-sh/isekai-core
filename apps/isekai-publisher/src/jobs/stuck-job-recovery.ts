@@ -1,4 +1,5 @@
 import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { logFailure } from '@isekai/shared/service';
 import { prisma, Deviation, DeviationFile, User } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
@@ -120,7 +121,7 @@ async function recoverStuckJobs(): Promise<void> {
           recovered++;
         }
       } catch (error) {
-        console.error(`[Stuck Job Recovery] Failed to recover deviation ${deviation.id}:`, error);
+        logFailure(`[Stuck Job Recovery] Failed to recover deviation ${deviation.id}:`, error);
         failed++;
       }
     }
@@ -134,7 +135,7 @@ async function recoverStuckJobs(): Promise<void> {
       );
     }
   } catch (error) {
-    console.error('[Stuck Job Recovery] Critical error in recovery process:', error);
+    logFailure('[Stuck Job Recovery] Critical error in recovery process:', error);
   }
 }
 

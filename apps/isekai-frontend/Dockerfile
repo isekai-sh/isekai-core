@@ -58,6 +58,10 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.description="Isekai frontend service with runtime configuration" \
       org.opencontainers.image.licenses="AGPL-3.0"
 
+# What /health answers, like the other services
+RUN printf '{"status":"healthy","service":"isekai-frontend","version":"%s","commit":"%s"}\n' \
+    "${VERSION}" "${VCS_REF:-unknown}" > /etc/nginx/health.json
+
 # Copy custom nginx config for SPA support
 RUN echo 'server { \
     listen 80; \
@@ -66,6 +70,12 @@ RUN echo 'server { \
     index index.html; \
     location / { \
         try_files $uri $uri/ /index.html; \
+    } \
+    location = /health { \
+        root /etc/nginx; \
+        default_type application/json; \
+        add_header Cache-Control "no-store"; \
+        try_files /health.json =404; \
     } \
     location /config.js { \
         expires -1; \

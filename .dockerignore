@@ -1,0 +1,16 @@
+# For the images, which all use the repository root as context. Without it a local .env and local
+# node_modules end up in an image.
+**/node_modules
+**/dist
+**/coverage
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log
+**/*.tsbuildinfo
+.git
+.github
+.context
+.pnpm-store
+docs
+screenshots

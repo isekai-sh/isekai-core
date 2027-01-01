@@ -1,4 +1,5 @@
 import cron, { type ScheduledTask } from 'node-cron';
+import { logFailure } from '@isekai/shared/service';
 
 /**
  * Runs the work that starts by the clock, so that all of it can be stopped in one place.
@@ -20,7 +21,7 @@ function run(label: string, what: string, work: Work): Promise<void> {
     try {
       await work();
     } catch (error) {
-      console.error(`[${label}] ${what} failed:`, error);
+      logFailure(`[${label}] ${what} failed:`, error);
     } finally {
       running.delete(label);
     }

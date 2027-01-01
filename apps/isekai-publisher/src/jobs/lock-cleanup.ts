@@ -1,3 +1,4 @@
+import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { runAfterStart, runOnCron } from './background.js';
 
@@ -39,7 +40,7 @@ async function cleanupStaleLocks(): Promise<void> {
       console.log(`[Lock Cleanup] Released ${result.count} stale locks`);
     }
   } catch (error) {
-    console.error('[Lock Cleanup] Failed to cleanup stale locks:', error);
+    logFailure('[Lock Cleanup] Failed to cleanup stale locks:', error);
   }
 }
 

@@ -1,5 +1,6 @@
 import { Queue, Worker, Job } from 'bullmq';
 import { logQueueError } from '@isekai/shared/redis';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { refreshTokenIfNeeded } from '../lib/deviantart.js';
 import { queueRedis } from '../lib/queue-redis.js';
@@ -98,5 +99,7 @@ tokenMaintenanceWorker.on('completed', (_job, result) => {
   console.log('[Token Maintenance] Job completed:', result);
 });
 tokenMaintenanceWorker.on('failed', (_job, error) => {
-  console.error('[Token Maintenance] Job failed:', error.message);
+  if (!reportDatabaseOutage(error)) {
+    console.error('[Token Maintenance] Job failed:', error.message);
+  }
 });

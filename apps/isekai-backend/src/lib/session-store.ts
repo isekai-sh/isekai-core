@@ -19,6 +19,7 @@ import RedisStore from 'connect-redis';
 import connectPgSimple from 'connect-pg-simple';
 import session from 'express-session';
 import { Pool } from 'pg';
+import { createOutageLog } from '@isekai/shared/service';
 import { RedisClientManager } from './redis-client.js';
 
 const PgSession = connectPgSimple(session);
@@ -63,9 +64,9 @@ function createPostgresStore(): session.Store {
   }
 
   const pool = new Pool({ connectionString: databaseUrl });
-  pool.on('error', (err) => {
-    console.error('[SessionStore] Error:', err.message);
-  });
+  const outage = createOutageLog('[SessionStore] PostgreSQL');
+  pool.on('error', (error) => outage.down(error.message));
+  pool.on('acquire', outage.up);
 
   const store = new PgSession({
     pool,
