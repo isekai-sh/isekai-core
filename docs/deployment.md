@@ -11,6 +11,7 @@ Copy `.env.example` to `.env` next to the compose file. Besides the settings in 
 | `ISEKAI_VERSION`                                                             | none, required      | The release that all services run, such as `0.1.0-alpha.13`. Without it, Compose stops with an error. |
 | `ISEKAI_IMAGE_PREFIX`                                                        | `ghcr.io/isekai-sh` | Where the images come from.                                                                           |
 | `TZ`                                                                         | `UTC`               | The time zone of the instance.                                                                        |
+| `MCP_ALLOWED_HOSTS`                                                          | empty               | More names under which [agents](mcp.md#mcp_allowed_hosts) reach the API.                              |
 | `POSTGRES_BIND`, `REDIS_BIND`, `PUBLISHER_HEALTH_BIND`, `MINIO_CONSOLE_BIND` | `127.0.0.1`         | The address on which each of these ports answers.                                                     |
 | `POSTGRES_IMAGE`, `REDIS_IMAGE`, `MINIO_IMAGE`, `MINIO_MC_IMAGE`             | pinned in the file  | Other images for the data services.                                                                   |
 
@@ -20,7 +21,14 @@ A variable in the shell wins over `.env`. Check the result with `docker compose 
 
 The instance has one time zone, set with `TZ` for the migrations, the API, the publisher and the media worker. Every time in the app is in that zone, whatever the zone of the browser. The database stores UTC.
 
-Use a name such as `Asia/Jakarta`. After a change, run `docker compose -f docker-compose.prod.yml up -d`, because a restart alone keeps the old value. The hours in automation rules stay as typed: a rule for 11:00 then runs at 11:00 in the new zone.
+Use a name such as `Asia/Jakarta`. After a change, run `docker compose -f docker-compose.prod.yml up -d`, because a restart alone keeps the old value. A change of `TZ` on a running installation keeps the hours of automations as typed: a rule for 11:00 then runs at 11:00 in the new zone.
+
+The upgrade from a version before 2027-01 is different, because there the typed hours were in the time zone of each account, normally UTC. You choose what they meant:
+
+- **Keep the real moment.** 13:00 typed in UTC ran at 20:00 in Jakarta and stays at 20:00 in Jakarta: the script `convert-times` rewrites the hours once.
+- **Keep the typed hours.** 13:00 then runs at 13:00 in the zone of `TZ`.
+
+Decide before the new publisher first starts. [The times of automations](operations.md#the-times-of-automations) has the command and the details.
 
 ### Ports
 
@@ -32,7 +40,11 @@ Docker keeps at most five files of 50 MB per service. A lost connection to Postg
 
 ## Upgrade
 
-1. Take a dump of the database. Migrations are not undone by going back to an older version.
+**The upgrade to the 2027-01 release changes a lot of the database. Follow [Checks and repairs for the 2027-01 update](operations.md) instead of the short steps below**: it checks that nothing is lost, converts the times of automations and shows the way back. Everybody may have to sign in once more, and a compose file or proxy of your own needs the settings above.
+
+For other upgrades:
+
+1. Take a dump of the database. Migrations are not undone by going back to an older version. [The way back](operations.md#back-to-the-version-before) from 2027-01 has its own script.
 2. Set `ISEKAI_VERSION` in `.env`.
 3. Stop the old application services, so that none of them works on the database while it changes. Running posts get time to finish.
 
