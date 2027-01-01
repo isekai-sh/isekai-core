@@ -27,6 +27,12 @@ const isConfigured = vi.hoisted(() => {
 vi.mock('../lib/env.js', () => ({
   env: { REFRESH_TOKEN_EXPIRY_DAYS: 90, DRAFT_TRASH_RETENTION_DAYS: 7 },
 }));
+// What stops an automation has its own tests
+const statuses = vi.hoisted(() => new Map<string, object>());
+vi.mock('../lib/forecast.js', async (original) => ({
+  ...(await original<typeof import('../lib/forecast.js')>()),
+  automationStatuses: async () => statuses,
+}));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => ({
   agentBadKeyLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -865,45 +871,58 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
 
   it('describes automations', async () => {
     await fill('artist', 'MINE');
-    await prisma.automation.create({
+    const weekly = await prisma.automation.create({
       data: {
         userId: 'artist',
         name: 'Weekly',
+        enabled: true,
         kind: 'subscription',
         subscriptionTierName: 'Gold',
         subscriptionTargetTierNames: ['Gold', 'Silver'],
-        subscriptionDryRun: true,
         draftSelectionMethod: 'random',
+        jitterMaxSeconds: 0,
         scheduleRules: {
           create: [
             { type: 'fixed_interval', intervalMinutes: 60, deviationsPerInterval: 2 },
-            { type: 'daily_quota', dailyQuota: 5, daysOfWeek: [], priority: 1 },
+            { type: 'fixed_time', timeOfDay: '18:00', priority: 1 },
+            { type: 'fixed_time', timeOfDay: '19:00', enabled: false },
           ],
         },
       },
     });
     const client = await connect((await makeKey(['artist'])).key);
+    const first = await prisma.automation.findFirst({ where: { name: 'Automation MINE' } });
+    const nextAt = '2030-01-04T04:00:00.000Z';
+    statuses.set(first.id, { nextAt, block: null, warning: 'Only 1 image left' });
+    const block = { reason: 'helper_silent', text: 'Helper not seen for 6 days', fix: 'helper' };
+    statuses.set(weekly.id, { nextAt: null, block, warning: null });
+
     const { automations, total } = await call(client, 'list_automations');
     expect(total).toBe(2);
     expect(automations[0]).toMatchObject({
       enabled: true,
-      does: 'publish',
-      takes_drafts: 'oldest first',
-      rules: [{ type: 'fixed_time', time: '11:00', days: ['friday'] }],
+      status: 'on',
+      warning: 'Only 1 image left',
+      does: '1 post every Friday at 11:00, up to 5 minutes later. Oldest first.',
+      for: 'everyone',
+      takes: 'oldest first',
+      schedule: [{ posts: 1, times: ['11:00'], days: ['friday'] }],
       next_run: '2030-01-04T11:00:00+07:00',
-      last_run: { posts: 0, problem: 'Log MINE' },
+      last_run: { posts: 0 },
     });
     expect(automations[1]).toMatchObject({
-      enabled: false,
-      does: 'submit to a subscription tier',
-      subscription_tiers: ['Gold', 'Silver'],
-      practice_run: true,
-      rules: [
-        { every_minutes: 60, posts_each_time: 2, days: 'every day' },
-        { posts_per_day: 5, days: 'every day' },
+      enabled: true,
+      status: 'cannot_post',
+      reason: 'Helper not seen for 6 days',
+      for: { subscribers_of: ['Gold', 'Silver'] },
+      takes: 'random',
+      schedule: [
+        { posts: 2, every_minutes: 60, days: [] },
+        { posts: 1, times: ['18:00'], days: [] },
       ],
     });
     expect(automations[1].next_run).toBeUndefined();
+    await prisma.automation.update({ where: { id: weekly.id }, data: { enabled: false } });
     expect((await call(client, 'list_automations', { enabled: false })).total).toBe(1);
   });
 

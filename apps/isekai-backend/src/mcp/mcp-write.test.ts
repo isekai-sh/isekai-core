@@ -38,6 +38,14 @@ vi.mock('../db/index.js', async (original) => {
   return { ...(await original<object>()), prisma: world.prisma };
 });
 vi.mock('../queues/deviation-publisher.js', () => queue);
+vi.mock('../lib/forecast.js', async (original) => ({
+  ...(await original<typeof import('../lib/forecast.js')>()),
+  automationStatuses: async () => {
+    const rules = await world.prisma.automationScheduleRule.findMany();
+    const nextAt = rules.map((rule: any) => rule.nextRunAt.toISOString()).sort()[0];
+    return new Map([['a', { nextAt, block: null, warning: null }]]);
+  },
+}));
 vi.mock('../queues/thumbnails.js', () => ({ queueThumbnailGenerationNonFatal: vi.fn() }));
 vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
@@ -261,18 +269,27 @@ describe('MCP write tools', () => {
   });
 
   it('changes the schedule of an automation', async () => {
-    await world.prisma.automation.create({ data: { id: 'a', userId: 'artist', enabled: false } });
+    await world.prisma.automation.create({
+      data: { id: 'a', userId: 'artist', name: 'Daily', enabled: false, jitterMaxSeconds: 0 },
+    });
     const change = (args: object) => call('update_automation', { automation_id: 'a', ...args });
-    expect((await change({ enabled: true })).error).toContain('schedule rule');
+    expect((await change({ enabled: true })).error).toContain('Add a time');
     const schedule = [
       { posts: 2, times: ['09:00', '18:00'], days: ['monday'] },
       { posts: 1, every_minutes: 60 },
     ];
     const changed = await change({ schedule, enabled: true });
-    expect(changed).toMatchObject({ enabled: true, next_run: expect.any(String) });
+    expect(changed).toMatchObject({
+      enabled: true,
+      status: 'on',
+      does: '4 posts every Monday, 2 each at 09:00 and 18:00; 1 post every hour. Oldest first.',
+      next_run: expect.any(String),
+    });
     expect(Date.parse(changed.next_run)).toBeGreaterThan(Date.now() + HOUR_MS - 1000);
-    expect((await change({ schedule })).rules).toEqual(changed.rules);
-    expect((await change({ schedule: [schedule[1]] })).rules).toHaveLength(1);
+    const rules = await world.prisma.automationScheduleRule.findMany();
+    expect((await change({ schedule })).schedule).toEqual(changed.schedule);
+    expect(await world.prisma.automationScheduleRule.findMany()).toEqual(rules);
+    expect((await change({ schedule: [schedule[1]] })).schedule).toHaveLength(1);
     expect((await change({ schedule: [{ posts: 1 }] })).error).toContain('either times');
     expect(
       (await call('update_automation', { automation_id: 'x', enabled: true })).error

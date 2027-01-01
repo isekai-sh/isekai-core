@@ -47,6 +47,11 @@ const isConfigured = vi.hoisted(() => {
 vi.mock('../lib/env.js', () => ({
   env: { REFRESH_TOKEN_EXPIRY_DAYS: 90, DRAFT_TRASH_RETENTION_DAYS: 7 },
 }));
+// What stops an automation has its own tests
+vi.mock('../lib/forecast.js', async (original) => ({
+  ...(await original<typeof import('../lib/forecast.js')>()),
+  automationStatuses: async () => new Map(),
+}));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => ({
   agentBadKeyLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -773,7 +778,7 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
         scheduleRules: {
           create: [
             { type: 'fixed_time', timeOfDay: clock(soon) },
-            { type: 'daily_quota', dailyQuota: 50 },
+            { type: 'fixed_interval', intervalMinutes: 30, deviationsPerInterval: 1 },
           ],
         },
       });
@@ -790,7 +795,13 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
         line({ every_minutes: 15, posts: 3 }),
       ];
       const answer = await change({ schedule });
-      expect(answer.rules).toHaveLength(3);
+      expect(answer.schedule).toHaveLength(2);
+      expect(answer.schedule).toEqual(
+        expect.arrayContaining([
+          { posts: 1, times: [clock(soon), '23:30'].sort(), days: ['monday', 'friday'] },
+          { posts: 3, every_minutes: 15, days: [] },
+        ])
+      );
       const rules = await rulesOf(automation.id);
       expect(rules.map((rule: any) => rule.type).sort()).toEqual([
         'fixed_interval',
@@ -807,7 +818,38 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
       expect(more).toHaveLength(4);
       expect(more).toEqual(expect.arrayContaining(rules));
 
-      expect(await change({ enabled: false })).toMatchObject({ enabled: false });
+      expect(await change({ enabled: false })).toMatchObject({ enabled: false, status: 'off' });
+    });
+
+    it('moves a time within the hour if it takes more posts, and stops with the key', async () => {
+      const soon = new Date(Date.now() + 20 * MINUTE_MS);
+      const clock = soon.toTimeString().slice(0, 5);
+      const rule = { type: 'fixed_time', timeOfDay: clock, nextRunAt: soon };
+      const automation = await makeAutomation('artist', {
+        enabled: true,
+        scheduleRules: { create: { ...rule, nextRunTimezone: 'Asia/Jakarta' } },
+      });
+      const { id, key } = await makeKey();
+      const client = await connect(key);
+      const schedule = [line({ times: [clock], posts: 50 })];
+      const args = { automation_id: automation.id, schedule };
+      expect((await call(client, 'update_automation', args)).schedule[0].posts).toBe(50);
+      const [{ nextRunAt }] = await rulesOf(automation.id);
+      expect(nextRunAt.getTime()).toBeGreaterThan(Date.now() + HOUR_MS - 5000);
+
+      // Revoked between the check of the key and the save
+      const { updateAutomation } = await import('../lib/automation-service.js');
+      const { assertStillAllowed } = agentAccess;
+      await prisma.agentKey.update({ where: { id }, data: { revokedAt: new Date() } });
+      const { getSettings } = await import('../lib/automation-service.js');
+      const settings = await getSettings('artist', automation.id);
+      const before = async (tx: any) => {
+        await assertStillAllowed(tx, id, { permission: 'automations', accountId: 'artist' });
+      };
+      await expect(
+        updateAutomation('artist', automation.id, { ...settings, name: 'New' }, { before })
+      ).rejects.toThrow('revoked');
+      expect((await getSettings('artist', automation.id)).name).toBe('Daily');
     });
 
     it('refuses while it runs, without times and for unclear lines', async () => {
@@ -819,8 +861,10 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
       const client = await connectNew();
       const change = async (automation: any, args: object) =>
         (await call(client, 'update_automation', { automation_id: automation.id, ...args })).error;
-      expect(await change(running, { enabled: false })).toContain('running right now');
-      expect(await change(empty, { enabled: true })).toContain('schedule rule');
+      const schedule = [line({ times: ['10:00'] })];
+      expect(await change(running, { schedule })).toContain('running right now');
+      expect(await change(running, { enabled: false })).toBeUndefined();
+      expect(await change(empty, { enabled: true })).toContain('Add a time');
       expect(await change(empty, {})).toContain('what to change');
       for (const bad of [{}, { times: ['10:00'], every_minutes: 60 }]) {
         expect(await change(empty, { schedule: [line(bad)] })).toContain('either times');
