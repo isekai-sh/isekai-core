@@ -24,6 +24,7 @@
 | **Notes**      | NoteFolder, NoteLabel, NoteFolderLabel, NoteTemplate                               | DeviantArt notes management            |
 | **Templates**  | Template                                                                           | Reusable metadata templates            |
 | **Auth**       | ApiKey, AdminRole                                                                  | Authentication & authorization         |
+| **MCP agents** | AgentKey, AgentKeyAccount, AgentRequest, AgentActivity, AgentActivityAccount       | Keys, covered accounts, requests, log  |
 | **SaaS**       | InstanceUser, InstanceSettings                                                     | Multi-tenant support (v0.1.0-alpha.3+) |
 
 ---
@@ -589,6 +590,19 @@ model ApiKey {
 
 **Format:** `isk_live_{random}` or `isk_test_{random}`
 **Security:** Only hash stored, never plain text
+
+### Agent keys
+
+| Model                  | One row per                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `AgentKey`             | Key, with permissions, limits, expiry and the posts used today. `userId` is who created it        |
+| `AgentKeyAccount`      | Account that a key covers. With `optedOutAt` the artist left, and the row keeps them out          |
+| `AgentRequest`         | Request with an id chosen by the agent, unique per key. Publish requests wait here for a decision |
+| `AgentActivity`        | Tool call, kept for 90 days                                                                       |
+| `AgentActivityAccount` | Account that a call touched, with the posts                                                       |
+
+`Deviation.scheduledByAgentKeyId` names the key that scheduled a post. Removing a member deletes their
+keys and every row about their account in other keys.
 
 ### AdminRole (deprecated - use InstanceUser for SaaS)
 

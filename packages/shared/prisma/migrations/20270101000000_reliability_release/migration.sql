@@ -292,3 +292,126 @@ ALTER TABLE "automation_execution_logs"
   ADD CONSTRAINT "automation_execution_logs_rule_id_fkey"
   FOREIGN KEY ("rule_id") REFERENCES "automation_schedule_rules"("id")
   ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- ---------------------------------------------------------------------------
+-- MCP agents: keys, the accounts they cover, requests and activity
+-- ---------------------------------------------------------------------------
+-- Only additions. No key exists until somebody creates one, so nothing opens by itself.
+CREATE TYPE "AgentPermission" AS ENUM ('edit', 'schedule', 'publish', 'automations');
+CREATE TYPE "AgentRequestKind" AS ENUM ('publish_now', 'upload');
+CREATE TYPE "AgentRequestState" AS ENUM ('waiting', 'approved', 'refused', 'expired', 'cancelled', 'done', 'failed');
+CREATE TYPE "AgentCallResult" AS ENUM ('running', 'done', 'partial', 'refused', 'failed');
+ALTER TABLE "deviations" ADD COLUMN "scheduled_by_agent_key_id" TEXT;
+
+CREATE TABLE "agent_keys" (
+  "id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  "key_hash" TEXT NOT NULL,
+  "key_prefix" TEXT NOT NULL,
+  "permissions" "AgentPermission"[],
+  "calls_per_minute" INTEGER NOT NULL DEFAULT 120,
+  "posts_per_day" INTEGER NOT NULL DEFAULT 50,
+  "publish_needs_approval" BOOLEAN NOT NULL DEFAULT true,
+  "posts_used" INTEGER NOT NULL DEFAULT 0,
+  "posts_used_on" DATE,
+  "expires_at" TIMESTAMP(3) NOT NULL,
+  "last_used_at" TIMESTAMP(3),
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "revoked_at" TIMESTAMP(3),
+  CONSTRAINT "agent_keys_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_key_accounts" (
+  "key_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "opted_out_at" TIMESTAMP(3),
+  CONSTRAINT "agent_key_accounts_pkey" PRIMARY KEY ("key_id","user_id")
+);
+
+CREATE TABLE "agent_requests" (
+  "id" TEXT NOT NULL,
+  "key_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "request_id" TEXT NOT NULL,
+  "kind" "AgentRequestKind" NOT NULL,
+  "state" "AgentRequestState" NOT NULL DEFAULT 'waiting',
+  "post_ids" TEXT[],
+  "result" JSONB,
+  "expires_at" TIMESTAMP(3) NOT NULL,
+  "decided_by_id" TEXT,
+  "decided_at" TIMESTAMP(3),
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "agent_requests_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_activity" (
+  "id" TEXT NOT NULL,
+  "key_id" TEXT NOT NULL,
+  "tool" TEXT NOT NULL,
+  "result" "AgentCallResult" NOT NULL DEFAULT 'running',
+  "message" TEXT,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "finished_at" TIMESTAMP(3),
+  CONSTRAINT "agent_activity_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_activity_accounts" (
+  "activity_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "post_ids" TEXT[],
+  "refused_post_ids" TEXT[],
+  CONSTRAINT "agent_activity_accounts_pkey" PRIMARY KEY ("activity_id","user_id")
+);
+
+CREATE UNIQUE INDEX "agent_keys_key_hash_key" ON "agent_keys"("key_hash");
+CREATE INDEX "agent_keys_user_id_idx" ON "agent_keys"("user_id");
+CREATE INDEX "agent_key_accounts_user_id_idx" ON "agent_key_accounts"("user_id");
+CREATE INDEX "agent_requests_user_id_state_idx" ON "agent_requests"("user_id", "state");
+CREATE INDEX "agent_requests_state_expires_at_idx" ON "agent_requests"("state", "expires_at");
+CREATE UNIQUE INDEX "agent_requests_key_id_request_id_key" ON "agent_requests"("key_id", "request_id");
+CREATE INDEX "agent_activity_key_id_created_at_idx" ON "agent_activity"("key_id", "created_at");
+CREATE INDEX "agent_activity_created_at_idx" ON "agent_activity"("created_at");
+CREATE INDEX "agent_activity_accounts_user_id_idx" ON "agent_activity_accounts"("user_id");
+CREATE INDEX "deviations_scheduled_by_agent_key_id_idx" ON "deviations"("scheduled_by_agent_key_id");
+ALTER TABLE "deviations"
+  ADD CONSTRAINT "deviations_scheduled_by_agent_key_id_fkey"
+  FOREIGN KEY ("scheduled_by_agent_key_id") REFERENCES "agent_keys"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "agent_keys"
+  ADD CONSTRAINT "agent_keys_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_key_accounts"
+  ADD CONSTRAINT "agent_key_accounts_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_key_accounts"
+  ADD CONSTRAINT "agent_key_accounts_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_decided_by_id_fkey"
+  FOREIGN KEY ("decided_by_id") REFERENCES "users"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "agent_activity"
+  ADD CONSTRAINT "agent_activity_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_activity_accounts"
+  ADD CONSTRAINT "agent_activity_accounts_activity_id_fkey"
+  FOREIGN KEY ("activity_id") REFERENCES "agent_activity"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_activity_accounts"
+  ADD CONSTRAINT "agent_activity_accounts_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;

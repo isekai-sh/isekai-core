@@ -101,6 +101,17 @@ async function deleteUserRecords(tx: Tx, userId: string): Promise<number> {
   await tx.noteTemplate.deleteMany(owned);
   await tx.template.deleteMany(owned);
   await tx.apiKey.deleteMany(owned);
+
+  // Their own agent keys with all that hangs on them, then what other keys did to this account.
+  // A logged call goes if it touched no other account.
+  await tx.agentKey.deleteMany(owned);
+  await tx.agentRequest.deleteMany(owned);
+  await tx.agentActivity.deleteMany({
+    where: { accounts: { some: { userId }, every: { userId } } },
+  });
+  await tx.agentActivityAccount.deleteMany(owned);
+  await tx.agentKeyAccount.deleteMany(owned);
+
   await tx.adminRole.deleteMany(owned);
 
   await tx.user.delete({ where: { id: userId } });

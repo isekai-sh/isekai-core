@@ -65,6 +65,18 @@ export const comfyUIBadKeyLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Requests to the MCP endpoint without a valid agent key, per IP. Only those are counted.
+export const agentBadKeyLimiter = rateLimit({
+  windowMs: UPLOAD_WINDOW_MS,
+  limit: 30,
+  message: {
+    error: 'Too Many Requests',
+    message: 'Too many requests without a valid agent key. Try again later.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // API key creation rate limit - 10 keys per hour
 export const apiKeyCreationLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour

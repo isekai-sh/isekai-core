@@ -34,6 +34,7 @@ import { templatesRouter } from './routes/templates.js';
 import { healthRouter } from './routes/health.js';
 import { cacheRouter } from './routes/cache.js';
 import { apiKeysRouter } from './routes/api-keys.js';
+import { agentKeysRouter } from './routes/agent-keys.js';
 import { comfyuiRouter } from './routes/comfyui.js';
 import { reviewRouter } from './routes/review.js';
 import { pricePresetsRouter } from './routes/price-presets.js';
@@ -149,6 +150,7 @@ async function startServer() {
   app.use('/api/templates', authMiddleware, templatesRouter);
   app.use('/api/cache', authMiddleware, cacheRouter); // Cache management
   app.use('/api/api-keys', authMiddleware, apiKeysRouter); // API key management
+  app.use('/api/agent-keys', authMiddleware, agentKeysRouter); // Keys for MCP agents
   app.use('/api/review', authMiddleware, reviewRouter); // Review management
   app.use('/api/curation', authMiddleware, curationRouter); // Draft curation and trash
   app.use('/api/dashboard', authMiddleware, dashboardRouter); // Operational dashboard
