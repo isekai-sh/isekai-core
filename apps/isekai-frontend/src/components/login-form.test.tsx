@@ -15,35 +15,75 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { render, screen } from '@/test-helpers/test-utils';
-import { anAccount } from '@/fixtures/rows';
+import { signInToFakeApi, type SentRequest } from '@/test-helpers/fake-api';
 import { useSessionStore } from '@/stores/session';
 import { LoginForm } from './login-form';
 
-const open = (error: string) => {
-  window.history.replaceState(null, '', `/login?error=${error}`);
+let sent: SentRequest[];
+const open = (query = '') => {
+  window.history.replaceState(null, '', `/login${query}`);
   render(<LoginForm />);
 };
 
-describe('LoginForm (FL15)', () => {
-  afterEach(() => useSessionStore.setState({ accounts: [] }));
+beforeEach(() => {
+  ({ sent } = signInToFakeApi());
+  useSessionStore.setState({ status: 'signed_out', accounts: [], account: null });
+});
+afterEach(() => vi.unstubAllGlobals());
 
-  it.each([
-    ['wrong_account', /another account/],
-    ['invalid_state', /took too long/],
-    ['access_denied', /did not give Isekai access/],
-    ['session_expired', /where you left off/],
-  ])('explains %s', (error, explanation) => {
-    open(error);
-    expect(screen.getByText(explanation)).toBeInTheDocument();
-    expect(screen.queryByText(new RegExp(error))).not.toBeInTheDocument();
+describe('the login', () => {
+  it('says what Isekai does, and that nothing is published by itself', () => {
+    open();
+    expect(screen.getByText(/Nothing is published unless/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Back to Isekai' })).not.toBeInTheDocument();
   });
 
-  it('offers a way back after a reconnect with another account', () => {
-    useSessionStore.setState({ accounts: [anAccount()] });
-    open('wrong_account');
+  // FL15
+  it.each([
+    ['access_denied', /needs your permission/],
+    ['account_limit_reached', /as many DeviantArt accounts as it allows/],
+    ['invalid_state', /took too long/],
+    ['missing_code', /was incomplete/],
+    ['oauth_failed', /could not be reached or refused/],
+    ['session_ended', /signed out in another tab/],
+    ['session_expired', /where you left off/],
+    ['team_invites_disabled', /Ask an admin of this server to let you in/],
+    ['too_many_accounts', /Sign out of one of them/],
+    ['<script>', /could not be reached or refused/],
+  ])('explains %s', (error, explanation) => {
+    open(`?error=${encodeURIComponent(error)}`);
+    expect(screen.getByRole('alert')).toHaveTextContent(explanation);
+    expect(screen.queryByText(new RegExp(error))).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['?returnTo=%2F%40mira%2Fsales%3Fprices%3D1', '/@mira/sales?prices=1'],
+    ['?returnTo=https%3A%2F%2Fevil.test', '/'],
+    ['', '/'],
+  ])('with %s goes on to %s', async (query, returnTo) => {
+    open(query);
+    await userEvent.click(screen.getByRole('button', { name: 'Continue with DeviantArt' }));
+    expect(sent.at(-1)).toMatchObject({
+      url: '/auth/start',
+      body: { intent: 'sign_in', returnTo },
+    });
+  });
+
+  it('says so if the login cannot start, and lets you try again', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{"message":"Restarting"}', { status: 503 }));
+    open();
+    const button = screen.getByRole('button', { name: 'Continue with DeviantArt' });
+    await userEvent.click(button);
+    expect(await screen.findByRole('button', { name: 'Continue with DeviantArt' })).toBeEnabled();
+  });
+
+  it('offers a way back to somebody who is signed in', () => {
+    useSessionStore.setState({ accounts: [signInToFakeApi().data.account] });
+    open();
     expect(screen.getByRole('link', { name: 'Back to Isekai' })).toBeInTheDocument();
   });
 });

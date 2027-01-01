@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Session } from '@isekai/shared/api';
+import type { AuthStartInput, Session, SessionAccount } from '@isekai/shared/api';
 import type { World } from '../world';
 import { FakeError, type Routes } from './server';
 
@@ -31,15 +31,31 @@ function sessionOf(world: World): Session {
   return { accounts };
 }
 
+const accountsOf = (world: World, isSignedIn: boolean) =>
+  world.accounts
+    .map(({ account }) => account)
+    .filter(({ id }) => world.signedOut.has(id) !== isSignedIn);
+
 export const sessionRoutes: Routes = {
   'GET /auth/session': ({ world }) => sessionOf(world),
-  // DeviantArt agrees at once, and the browser comes back
+  // DeviantArt agrees at once: to the account in the address, or to the next one
   'POST /auth/start': ({ world, body }) => {
-    world.signedOut.clear();
-    for (const { account } of world.accounts) {
-      if (account.id === body.accountId) account.needsReconnect = false;
+    const { intent, accountId, returnTo } = body as AuthStartInput;
+    const isPageOf = ({ username }: SessionAccount) => returnTo.startsWith(`/@${username}/`);
+    if (intent === 'reconnect') {
+      const account = accountsOf(world, true).find(({ id }) => id === accountId);
+      if (account) account.needsReconnect = false;
+      return { url: returnTo };
     }
-    return { url: body.returnTo };
+    const others = accountsOf(world, false);
+    const next = others.find(isPageOf) ?? others[0];
+    if (!next) {
+      const [{ username: name }] = accountsOf(world, true);
+      const answer = { error: 'already_added', intent, name, returnTo };
+      return { url: `/callback?${new URLSearchParams(answer)}` };
+    }
+    world.signedOut.delete(next.id);
+    return { url: isPageOf(next) ? returnTo : `/@${next.username}/` };
   },
   'POST /auth/sign-out': ({ world, body }) => {
     for (const { account } of world.accounts) {

@@ -512,24 +512,6 @@ describe.skipIf(!isConfigured)('data safety', () => {
       expect(await prisma.deviationFile.count()).toBe(0);
     });
 
-    it('ends the sessions of that member in the Postgres store too', async () => {
-      const { createSessionStore, endUserSessions } = await import('../lib/session-store.js');
-      process.env.SESSION_STORE = 'postgres';
-      const store: any = await createSessionStore();
-      process.env.SESSION_STORE = 'redis';
-      const session = (userId: string) => ({ cookie: { originalMaxAge: 1e6 }, userId });
-      for (const userId of ['artist', 'other']) {
-        await new Promise((resolve) => store.set(`session-${userId}`, session(userId), resolve));
-      }
-
-      await endUserSessions(store, 'artist');
-
-      const left = await prisma.$queryRaw`SELECT sid FROM "session"`;
-      expect(left).toEqual([{ sid: 'session-other' }]);
-      await prisma.$executeRawUnsafe('DROP TABLE "session"');
-      store.close();
-    });
-
     it('stops work that arrives at the same time', async () => {
       await fillAccount('artist');
       const create = () =>

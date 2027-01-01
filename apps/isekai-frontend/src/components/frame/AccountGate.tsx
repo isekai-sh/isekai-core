@@ -16,6 +16,7 @@
  */
 
 import { useEffect, type ReactNode } from 'react';
+import type { SessionAccount } from '@isekai/shared/api';
 import { ErrorState } from '@/components/ErrorState';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,13 +24,15 @@ import {
   addressOf,
   lastAccountId,
   leaveTo,
+  openAddress,
   rememberAccount,
 } from '@/lib/account-address';
-import { session } from '@/lib/api/session';
-import { errorText } from '@/lib/request';
-import { notify } from '@/components/shared/notify';
+import { useLogin } from '@/hooks/useLogin';
+import { accountColor } from '@/lib/account-color';
+import { loginAddress } from '@/lib/return-to';
 import { useServerTimeStore } from '@/stores/server-time';
 import { useSessionStore } from '@/stores/session';
+import { AccountPicture } from './AccountPicture';
 
 const Loading = () => (
   <div className="flex h-screen items-center justify-center" role="status">
@@ -37,9 +40,6 @@ const Loading = () => (
     <span className="sr-only">Loading</span>
   </div>
 );
-
-/** The page that is open, for the same page of another account. */
-const openPage = () => window.location.pathname + window.location.search + window.location.hash;
 
 /**
  * Shows the pages only when it is certain whose they are. Without an account in the address it
@@ -66,8 +66,8 @@ export function AccountGate({ children }: { children: ReactNode }) {
     : (accounts.find(({ id }) => id === lastAccountId()) ?? accounts[0]);
   useEffect(() => {
     // The login and the pages of an account are not below each other, so load them anew
-    if (status === 'signed_out') leaveTo(hasExpired ? '/login?error=session_expired' : '/login');
-    else if (target) leaveTo(addressOf(target.username, openPage()));
+    if (status === 'signed_out') leaveTo(loginAddress(hasExpired ? 'session_expired' : undefined));
+    else if (target) leaveTo(addressOf(target.username, openAddress()));
   }, [status, hasExpired, target]);
 
   // A server that does not answer is no reason to sign in again
@@ -95,31 +95,61 @@ export function AccountGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <>{children}</>;
+  return (
+    <>
+      {/* Tells tabs of different accounts apart at a glance */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[3px]"
+        style={{ backgroundColor: accountColor(account.id, accounts) }}
+      />
+      {children}
+    </>
+  );
 }
 
-/** For an address of an account that is not signed in here. */
-function SignInAgain({ username, others }: { username: string; others: { username: string }[] }) {
-  const signIn = async () => {
-    try {
-      const { url } = await session.start({ intent: 'add', returnTo: openPage() });
-      window.location.assign(url);
-    } catch (error) {
-      notify(errorText(error), { tone: 'error' });
-    }
-  };
+/** For an address of an account that is not signed in here, or was signed out in another tab. */
+function SignInAgain({ username, others }: { username: string; others: SessionAccount[] }) {
+  const { start, isStarting } = useLogin();
+  useEffect(() => {
+    document.title = `Sign in to ${username} · Isekai`;
+  }, [username]);
+
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 p-4">
-      <h1 className="text-xl font-semibold">{username} is not signed in here</h1>
+    <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center gap-4 p-4">
+      <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">
+        {username} is not signed in here
+      </h1>
       <p className="text-sm text-muted-foreground">
-        Sign in to this account again, or open another one.
+        Sign in to this account again to go on with this page. Being signed out here does not stop
+        scheduled posts.
       </p>
-      <Button onClick={() => void signIn()}>Sign in to {username}</Button>
-      {others.map((other) => (
-        <Button key={other.username} variant="outline" asChild>
-          <a href={addressOf(other.username)}>Open {other.username}</a>
-        </Button>
-      ))}
+      <Button
+        size="lg"
+        className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere]"
+        disabled={isStarting}
+        onClick={() => void start({ intent: 'add', returnTo: openAddress() })}
+      >
+        Sign in to {username}
+      </Button>
+      {others.length > 0 && (
+        <nav aria-label="Other accounts" className="mt-4">
+          <h2 className="mb-2 text-sm text-muted-foreground">Or go to another account</h2>
+          <ul className="divide-y rounded-md border">
+            {others.map((other) => (
+              <li key={other.id}>
+                <a
+                  href={addressOf(other.username)}
+                  className="flex min-h-11 items-center gap-3 px-3 py-2 text-sm font-medium hover:bg-secondary"
+                >
+                  <AccountPicture account={other} />
+                  <span className="truncate">Open {other.username}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
     </main>
   );
 }

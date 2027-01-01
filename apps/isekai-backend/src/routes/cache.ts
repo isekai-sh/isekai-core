@@ -19,8 +19,12 @@ import { Router } from 'express';
 import { CacheStats } from '../lib/cache-stats.js';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { RedisCache } from '../lib/redis-cache.js';
+import { requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
+
+// The cache holds data of every account
+router.use(requireAdmin);
 
 /**
  * GET /cache/stats - Get detailed cache statistics

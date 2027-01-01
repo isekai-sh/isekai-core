@@ -121,7 +121,7 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
   async function person(userId: string, method: string, path = '', headers: object = {}) {
     const response = await fetch(`${url}/agent-requests${path}`, {
       method,
-      headers: { 'x-user': userId, ...headers },
+      headers: { 'X-Isekai-Account': userId, ...headers },
     });
     return { status: response.status, body: await response.json() };
   }
@@ -205,7 +205,10 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
     const app = express();
     app.use('/mcp', createMcpEndpoint({ hosts: ['127.0.0.1'] }));
     const session: express.RequestHandler = (req, _res, next) => {
-      (req as any).session = { userId: req.headers['x-user'] };
+      const userId = req.headers['x-isekai-account'];
+      (req as any).session = {
+        accounts: userId ? [{ userId, addedAt: new Date().toISOString() }] : [],
+      };
       next();
     };
     app.use('/agent-requests', session, authMiddleware, agentRequestsRouter);
