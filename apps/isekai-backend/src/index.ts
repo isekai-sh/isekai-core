@@ -47,11 +47,7 @@ import { configRouter } from './routes/config.js';
 import { curationRouter } from './routes/curation.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { errorHandler } from './middleware/error.js';
-import {
-  defaultJsonBodyParser,
-  generationJsonBodyParser,
-  jsonBodyErrorHandler,
-} from './middleware/json-body.js';
+import { applyJsonBodyParsers } from './middleware/json-body.js';
 import { authMiddleware } from './middleware/auth.js';
 import { hybridAuthMiddleware } from './middleware/hybrid-auth.js';
 import { createSessionStore, closeSessionStore } from './lib/session-store.js';
@@ -115,9 +111,7 @@ async function startServer() {
   );
   app.use(cookieParser());
 
-  app.use('/api/generation', generationJsonBodyParser);
-  app.use(defaultJsonBodyParser);
-  app.use(jsonBodyErrorHandler);
+  applyJsonBodyParsers(app);
 
   // Session with persistent store
   app.use(
