@@ -20,6 +20,7 @@
  * offset is refused, not guessed.
  */
 
+import { savedNextRun } from '@isekai/shared';
 import { z } from 'zod4';
 
 /** The one timezone of this instance, which the `TZ` variable sets. */
@@ -53,12 +54,19 @@ export const agentEarliest = () => new Date(Date.now() + AGENT_LEAD_MS);
 
 interface PlannedAutomation {
   enabled: boolean;
-  scheduleRules: { enabled: boolean; nextRunAt: Date | null }[];
+  scheduleRules: {
+    enabled: boolean;
+    nextRunAt: Date | null;
+    nextRunTimezone: string | null;
+  }[];
 }
 
 /** When an automation runs next. Null if it is off, or if the scheduler has not planned it yet. */
 export function nextRunOf({ enabled, scheduleRules }: PlannedAutomation): Date | null {
   if (!enabled) return null;
-  const times = scheduleRules.flatMap((rule) => (rule.enabled && rule.nextRunAt) || []);
+  const timeZone = serverTimezone();
+  const times = scheduleRules.flatMap(
+    (rule) => (rule.enabled && savedNextRun(rule, timeZone)) || []
+  );
   return times.length > 0 ? new Date(Math.min(...times.map(Number))) : null;
 }

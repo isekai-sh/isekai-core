@@ -773,7 +773,7 @@ describe.skipIf(!isConfigured)('MCP write tools', () => {
         scheduleRules: {
           create: [
             { type: 'fixed_time', timeOfDay: clock(soon) },
-            { type: 'daily_quota', dailyQuota: 50 },
+            { type: 'fixed_interval', intervalMinutes: 15 },
           ],
         },
       });

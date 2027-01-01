@@ -283,6 +283,7 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
             timeOfDay: '11:00',
             daysOfWeek: ['friday'],
             nextRunAt: new Date('2030-01-04T04:00:00Z'),
+            nextRunTimezone: 'Asia/Jakarta',
           },
         },
         executionLogs: { create: { scheduledCount: 0, errorMessage: `Log ${mark}` } },
