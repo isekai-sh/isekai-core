@@ -143,18 +143,10 @@ const user = await prisma.user.update({
 
 ### Step 6: Create Session
 
-**Set Session Cookie:**
-
-```typescript
-req.session.user = {
-  id: user.id,
-  deviantartId: user.deviantartId,
-  deviantartUsername: user.deviantartUsername,
-};
-
-// Redirect to frontend
-res.redirect(`${process.env.FRONTEND_URL}/dashboard`);
-```
+The session holds a list of accounts, `session.accounts: { userId, addedAt }[]`, at most 10, and no
+current account. Each login regenerates the session id and carries the list over; then the browser
+is sent to the page the login started from. `lib/session-accounts.ts` is the only code that reads or
+changes the list.
 
 **Session Cookie:**
 
@@ -263,215 +255,27 @@ app.use(
 
 ### Session Data
 
-**Stored in Session:**
-
-```typescript
-req.session.user = {
-  id: 'user-uuid',
-  deviantartId: '123456',
-  deviantartUsername: 'artist',
-};
-```
-
-**Not stored:** Sensitive data (tokens, email). Loaded from database on each request.
+`accounts`, and while a login is under way `login` (intent, state, PKCE verifier, 10 minutes). No
+tokens and no role: both are read from the database.
 
 ### Session Lifecycle
 
-**Creation:** OAuth callback sets session.
-
-**Renewal:** Session renewed on each request (sliding expiration).
-
-**Expiration:**
-
-- **Idle timeout:** 30 days without activity
-- **Absolute timeout:** None (slides indefinitely while active)
-
-**Destruction:**
-
-```typescript
-// GET /api/auth/logout
-req.session.destroy((err) => {
-  res.clearCookie('connect.sid');
-  res.json({ message: 'Logged out successfully' });
-});
-```
-
----
-
-## Multi-Tenant Support (v0.1.0-alpha.3+)
-
-### InstanceUser Model
-
-**Purpose:** Track which DeviantArt users can access this instance.
-
-**Fields:**
-
-```typescript
-{
-  id: string,
-  daUserId: string,        // Links to User.deviantartId
-  daUsername: string,
-  role: "admin" | "member",
-  createdAt: DateTime,
-  lastLoginAt: DateTime?
-}
-```
-
-**First User = Admin:**
-
-```typescript
-const instanceUserCount = await prisma.instanceUser.count();
-const isFirstUser = instanceUserCount === 0;
-
-const role = isFirstUser ? 'admin' : 'member';
-
-await prisma.instanceUser.create({
-  data: {
-    daUserId: userData.userid,
-    daUsername: userData.username,
-    role,
-  },
-});
-```
-
-**Team Invites:**
-
-If `teamInvitesEnabled: false` in InstanceSettings:
-
-```typescript
-if (!isFirstUser && !instanceSettings?.teamInvitesEnabled) {
-  return res.redirect(`${env.FRONTEND_URL}/callback?error=invites_disabled`);
-}
-```
-
----
-
-## Account Limits
-
-### Max DeviantArt Accounts
-
-**Environment Variable:**
-
-```bash
-MAX_DA_ACCOUNTS=5  # 0 = unlimited
-```
-
-**Enforcement:**
-
-```typescript
-if (env.MAX_DA_ACCOUNTS > 0) {
-  const currentAccountCount = await prisma.user.count();
-  if (currentAccountCount >= env.MAX_DA_ACCOUNTS) {
-    return res.redirect(`${env.FRONTEND_URL}/callback?error=account_limit_reached`);
-  }
-}
-```
-
-**Use Case:** Enforce subscription tier limits (e.g., Pro = 5 accounts, Agency = 50 accounts).
+Each account ends `SESSION_MAX_AGE_DAYS` after its own login, also if the cookie was renewed.
+`POST /api/auth/sign-out` removes one account or all. Removing a member takes the account out of
+every session. Old sessions with `userId` become a list of one.
 
 ---
 
 ## Authentication Middleware
 
-### Session Auth Middleware
-
-**Applied to most routes:**
-
-```typescript
-export function authMiddleware(req, res, next) {
-  if (!req.session?.user) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      code: 'UNAUTHORIZED',
-    });
-  }
-
-  // Load full user from database
-  const user = await prisma.user.findUnique({
-    where: { id: req.session.user.id },
-  });
-
-  if (!user) {
-    req.session.destroy();
-    return res.status(401).json({ error: 'User not found' });
-  }
-
-  req.user = user;
-  next();
-}
-```
-
-### API Key Auth Middleware
-
-**Applied to ComfyUI routes:**
-
-```typescript
-export async function apiKeyAuthMiddleware(req, res, next) {
-  const apiKey = req.headers['x-api-key'];
-
-  if (!apiKey || typeof apiKey !== 'string') {
-    return res.status(401).json({
-      error: 'Missing API key',
-      code: 'UNAUTHORIZED',
-    });
-  }
-
-  // Lookup by prefix
-  const keyPrefix = apiKey.substring(0, 16);
-  const apiKeyRecord = await prisma.apiKey.findFirst({
-    where: { keyPrefix, revokedAt: null },
-    include: { user: true },
-  });
-
-  if (!apiKeyRecord) {
-    return res.status(401).json({ error: 'Invalid API key' });
-  }
-
-  // Verify full key
-  const isValid = await bcrypt.compare(apiKey, apiKeyRecord.keyHash);
-  if (!isValid) {
-    return res.status(401).json({ error: 'Invalid API key' });
-  }
-
-  // Update last used
-  await prisma.apiKey.update({
-    where: { id: apiKeyRecord.id },
-    data: { lastUsed: new Date() },
-  });
-
-  req.user = apiKeyRecord.user;
-  next();
-}
-```
-
-### Hybrid Auth Middleware
-
-**Tries session, falls back to API key:**
-
-```typescript
-export async function hybridAuthMiddleware(req, res, next) {
-  // Try session first
-  if (req.session?.user) {
-    const user = await prisma.user.findUnique({
-      where: { id: req.session.user.id },
-    });
-    if (user) {
-      req.user = user;
-      return next();
-    }
-  }
-
-  // Fall back to API key
-  const apiKey = req.headers['x-api-key'];
-  if (apiKey) {
-    return apiKeyAuthMiddleware(req, res, next);
-  }
-
-  return res.status(401).json({ error: 'Unauthorized' });
-}
-```
-
-**Used by:** `/api/sale-queue` routes.
+- `authMiddleware`: the request names its account in `X-Isekai-Account`; it must be in the session
+  (400 `account_required`, 403 `account_not_signed_in`, 401 if the session is empty). No default.
+- `requireAdmin`: the role of the named account, read from the database on every request.
+- `apiKeyAuthMiddleware` (ComfyUI, helper): `Authorization: Bearer isk_...`, looked up by hash, only
+  for the account of the key.
+- `hybridAuthMiddleware` (`/api/sale-queue`, `/api/subscription-queue`): a Bearer key if present,
+  otherwise the session.
+- `/mcp`: agent keys (`isa_...`) only, see `lib/agent-access.ts`.
 
 ---
 

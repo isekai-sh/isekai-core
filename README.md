@@ -5,20 +5,22 @@
 
 Isekai Core is an open-source, self-hosted workspace for managing artwork and artist workflows on DeviantArt. It brings an account's artwork catalog, publishing rules, galleries, commercial queues, and reusable metadata into one application. Optional ComfyUI generation feeds the same catalog as manual uploads.
 
-<img src="screenshots/isekai-dashboard.png" alt="Isekai Core dashboard showing attention items, artwork inventory, generation activity, connections, and automation status" width="1200" />
+Two sentences explain the app. New images go to **Review**; what you keep is **Ready**. Ready posts go out when you schedule them or when an automation takes them, and **Coming up** shows when.
 
 ## What you can do
 
-| Area                        | Capabilities                                                                                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Artwork workspace           | Upload images and videos; review, curate, and edit drafts; apply bulk metadata changes; schedule, reschedule, or publish; recover discarded drafts from Trash.            |
-| Automations                 | Select drafts using FIFO, LIFO, or random ordering; apply metadata defaults; configure fixed times, intervals, or daily quotas; inspect test previews and execution logs. |
-| Commercial queues           | Prepare exclusive listings with price presets and subscription posts with target tiers; track browser jobs, retry failures, and test subscription actions with dry runs.  |
-| Galleries                   | Browse DeviantArt galleries and their contents; create, edit, delete, and reorder folders.                                                                                |
-| Templates and pricing       | Reuse tags and descriptions across artwork; save fixed prices or price ranges for exclusive listings.                                                                     |
-| Generation                  | Connect ComfyUI servers, save workflow recipes, trigger manual or inventory/scheduled runs, and inspect their results.                                                    |
-| Accounts and administration | Sign in through DeviantArt OAuth, manage integration API keys, inspect authorization health, and administer team access and instance settings.                            |
-| Home                        | See what needs you, such as failed posts, blocked automations and images to review, what goes out next, and what went out in the last 24 hours.                           |
+| Page        | What it is for                                                                                                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home        | What needs you (failed posts, posts that may already be live, automations that cannot post, agent requests, images to review), what goes out next, and what went out in the last 24 hours.                             |
+| Review      | Judge new images in sets or one by one: keep or reject, and tag what you keep.                                                                                                                                         |
+| Posts       | Ready, Coming up, Published and Failed, with search over all of them and Trash. Schedule one post or 500, spread over days. Pause posting for an account.                                                              |
+| Automations | What posts by itself: times of the day or every few hours, for everyone or for subscribers, oldest, newest or random. A preview of what will happen, and a history of every run with the reason when nothing went out. |
+| Sales       | Put published posts up as exclusives with typed or saved prices, through the browser helper.                                                                                                                           |
+| Folders     | Create, edit, delete and reorder DeviantArt gallery folders.                                                                                                                                                           |
+| Generate    | Let this server run ComfyUI workflows on a schedule or to keep a stock of images.                                                                                                                                      |
+| Settings    | Accounts, upload keys, the browser helper, agents, saved tags and descriptions; people and server for admins.                                                                                                          |
+
+One browser can be signed in to up to 10 DeviantArt accounts at once. Each page address names its account, so two tabs can work on two accounts. All times are server time (`TZ`), in every browser. A published post keeps a small picture, so you can see what went out. AI agents such as Claude Code can work for you over [MCP](docs/mcp.md), within what you allow.
 
 Commercial website actions use the separate [Isekai Chrome Extension](https://github.com/isekai-sh/isekai-chrome-extension). Generation uses a ComfyUI server with [Isekai Comfy Node](https://github.com/isekai-sh/isekai-comfy-node) installed. Neither integration is required to manage manually uploaded artwork or galleries.
 
@@ -28,11 +30,12 @@ The React frontend calls an Express API. PostgreSQL stores artwork, account, tem
 
 Different actions take different paths:
 
-- Catalog and template edits update records through the API.
-- Gallery operations call DeviantArt directly through the API.
+- Edits to posts, automations and saved text update records through the API.
+- Gallery folder operations call DeviantArt directly through the API.
+- Agents connect to the API at `/mcp` with their own keys.
 - Publishing, generation dispatch, and maintenance run in the publisher process.
 - Subscription and exclusive jobs live in PostgreSQL and are claimed through the API by the Chrome extension.
-- ComfyUI executes models externally and uploads results into Core's Review or Draft workspace.
+- ComfyUI executes models externally and uploads results into Review or Ready.
 
 See [Architecture](docs/architecture.md) for editable Mermaid capability and runtime diagrams, execution paths, and source references.
 
@@ -52,7 +55,8 @@ Edit `.env` before starting:
 - Replace `SESSION_SECRET` and `ENCRYPTION_KEY` with independently generated values. Use `openssl rand -base64 32` for the session secret and `openssl rand -hex 32` for the encryption key.
 - ComfyUI uploads are limited to 1,000 per API key every 15 minutes. Change it with `COMFYUI_UPLOAD_RATE_LIMIT`.
 - On/off settings accept `true`, `false`, `1` or `0`. An empty value means the default, and any other value stops startup with the setting's name.
-- Set `TZ` to the time zone of the instance, such as `Asia/Jakarta`. All times in the app are in it, for every user. The default is UTC.
+- Set `TZ` to the time zone of the instance, such as `Asia/Jakarta`. All times in the app are in it, for every user. The default is UTC. If automations exist from an older version, read [the times of automations](docs/operations.md#the-times-of-automations) first.
+- To let agents connect from another computer, add its address for this server to `MCP_ALLOWED_HOSTS` (see [agents](docs/mcp.md#mcp_allowed_hosts)).
 - For local HTTP, set `COOKIE_SECURE=false`. Use `true` with HTTPS.
 - Keep the bundled MinIO settings for local use. `S3_ENDPOINT` is the server-facing address; `S3_PRESIGNED_ENDPOINT` and `S3_PUBLIC_URL` must be reachable by the browser.
 
@@ -126,17 +130,17 @@ The relative dotenv path is resolved from the publisher package's working direct
 
 Useful commands:
 
-| Command                                                       | Purpose                                                              |
-| ------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `pnpm dev:frontend`, `pnpm dev:backend`, `pnpm dev:publisher` | Start an individual application.                                     |
-| `pnpm build`                                                  | Build the shared package and applications.                           |
-| `pnpm db:generate`                                            | Generate the Prisma client.                                          |
-| `pnpm db:migrate`                                             | Run Prisma development migrations.                                   |
-| `pnpm db:studio`                                              | Inspect the configured database with Prisma Studio.                  |
-| `pnpm test`                                                   | Run package test scripts; the frontend script currently skips tests. |
-| `pnpm --filter isekai-frontend exec vitest run`               | Run the frontend tests explicitly.                                   |
-| `pnpm lint`                                                   | Run repository ESLint checks.                                        |
-| `pnpm format:check`                                           | Check formatting.                                                    |
+| Command                                                       | Purpose                                                                                                                                         |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev:frontend`, `pnpm dev:backend`, `pnpm dev:publisher` | Start an individual application.                                                                                                                |
+| `pnpm build`                                                  | Build the shared package and applications.                                                                                                      |
+| `pnpm db:generate`                                            | Generate the Prisma client.                                                                                                                     |
+| `pnpm db:migrate`                                             | Run Prisma development migrations.                                                                                                              |
+| `pnpm db:studio`                                              | Inspect the configured database with Prisma Studio.                                                                                             |
+| `pnpm test`                                                   | Run the tests of every package. Tests that need a real PostgreSQL or Redis skip without `INTEGRATION_DATABASE_URL` and `INTEGRATION_REDIS_URL`. |
+| `pnpm --filter isekai-frontend dev:fake`                      | Run the app with made-up data and no backend.                                                                                                   |
+| `pnpm lint`                                                   | Run repository ESLint checks.                                                                                                                   |
+| `pnpm format:check`                                           | Check formatting.                                                                                                                               |
 
 Keep the database URL exported when running Prisma CLI commands. Use a development database for `db:migrate`; deployed environments use `prisma migrate deploy` with their release's migrations.
 
@@ -148,12 +152,12 @@ apps/
   isekai-backend/     Express API, authentication, domain routes, job producers
   isekai-publisher/   Publisher/schedulers and separate media-worker entry point
 packages/shared/     Prisma schema/client, types, storage, publishing and token logic
-docs/                Architecture with Mermaid diagrams, deployment
-scripts/             Build of the release images
+docs/                Architecture, deployment, upgrade and rollback, agents
+scripts/             Release images; upgrade checks and rollback (ops/)
 .context/            Implementation notes and contributor workflows
 ```
 
-`packages/shared` is imported by the applications; it is not a separate service. The [Prisma schema](packages/shared/prisma/schema.prisma) and [application scripts](package.json) describe the current data model and commands. Some `.context` notes describe older releases; use the [current architecture](docs/architecture.md) and source when they differ.
+`packages/shared` is imported by the applications; it is not a separate service. The [Prisma schema](packages/shared/prisma/schema.prisma) and [application scripts](package.json) describe the current data model and commands. When `.context` notes and the source differ, the source is right.
 
 ## Contributing and support
 

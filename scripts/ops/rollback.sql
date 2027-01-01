@@ -287,7 +287,10 @@ UNION ALL SELECT 'KEPT ASIDE: stored images that are not deleted until a second 
 -- Checks of foreign keys that wait for the end would block the changes below
 SET CONSTRAINTS ALL IMMEDIATE;
 
-DROP INDEX deviations_user_id_status_actual_publish_at_idx, deviations_user_id_status_published_at_idx,
+-- Every index the migration added to a table that stays, or a second update fails on it
+DROP INDEX deviations_user_id_status_created_at_idx,
+  deviations_user_id_status_actual_publish_at_idx, deviations_user_id_status_published_at_idx,
+  deviation_files_deviation_id_idx, subscription_queue_deviation_id_idx,
   generation_runs_user_id_workflow_hash_idx;
 ALTER TABLE deviations
   DROP COLUMN automation_run_id, DROP COLUMN upload_batch_id, DROP COLUMN thumbnail_key,

@@ -31,31 +31,29 @@ The **Publishing System** manages the complete lifecycle of deviations from crea
 
 ```
 review
-  ↓ (user attaches files)
-draft
-  ↓ (user schedules OR automation schedules)
+  ↓ (keep)
+draft  ("Ready" in the app)
+  ↓ (a person, an agent or an automation gives it a time)
 scheduled
   ↓ (actualPublishAt reached, job picked up by worker)
-uploading
-  ↓ (files uploaded to DeviantArt)
-publishing
-  ↓ (metadata submitted to DeviantArt)
-published ✅
-  OR
-failed ❌ (out of tries, or refused)
+uploading → publishing → published
+  or failed (out of tries, or refused)
 ```
 
 **Status Definitions:**
 
-| Status       | Description                        | User Actions                           |
-| ------------ | ---------------------------------- | -------------------------------------- |
-| `review`     | Initial state, needs files         | Attach files, edit metadata            |
-| `draft`      | Ready but not scheduled            | Schedule, publish now, edit, delete    |
-| `scheduled`  | Queued for future publishing       | Unschedule, view queue position        |
-| `uploading`  | Files being uploaded to DeviantArt | View progress (via logs)               |
-| `publishing` | Metadata being submitted           | View progress (via logs)               |
-| `published`  | Successfully posted                | View on DeviantArt, cannot edit        |
-| `failed`     | Could not be published             | Retry, schedule, back to draft, delete |
+| Status                    | In the app    | What can be done                            |
+| ------------------------- | ------------- | ------------------------------------------- |
+| `review`                  | Review        | Keep, reject, edit                          |
+| `draft`                   | Ready         | Schedule, publish now, edit, move to Trash  |
+| `scheduled`               | Coming up     | Change time, unschedule, publish now        |
+| `uploading`, `publishing` | Going out now | Nothing until it ends                       |
+| `published`               | Published     | View on DeviantArt, put up for sale         |
+| `failed`                  | Failed        | Retry, fix, schedule, back to Ready, delete |
+| `trashed`                 | Trash         | Restore (7 days), delete for good           |
+
+`lib/post-row.ts` in the API derives the one state the app shows; a Ready post with an open
+subscriber job counts as waiting for the browser helper.
 
 ### Field Tracking
 
@@ -168,76 +166,23 @@ curl -X PUT "${uploadUrl}" \
 
 **Status:** Still `review` (can attach more files or proceed to draft)
 
-### Step 3: Mark as Draft
+### Step 3: Keep
 
-**PATCH /api/deviations/:id**
-
-```json
-{
-  "status": "draft"
-}
-```
-
-**Validation:**
-
-- Must have at least 1 file
-- Required fields: `title`
-
-**Status:** `draft` (ready to schedule or publish)
+A post added with destination `review` is kept with `POST /api/posts/keep`; one added to Ready
+is already there.
 
 ### Step 4: Schedule
 
-**POST /api/deviations/:id/schedule**
-
-```json
-{
-  "scheduledAt": "2025-01-10T14:00:00Z"
-}
-```
-
-**Validation:**
-
-```typescript
-const scheduledDate = new Date(scheduledAt);
-const oneHourFromNow = new Date(Date.now() + 60 * 60 * 1000);
-const maxScheduleTime = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-
-if (scheduledDate < oneHourFromNow) {
-  throw new AppError(400, 'Scheduled time must be at least 1 hour in the future');
-}
-
-if (scheduledDate > maxScheduleTime) {
-  throw new AppError(400, 'Cannot schedule more than 365 days in the future');
-}
-```
-
-**Jitter Calculation:**
-
-```typescript
-// Generate random jitter (0-300 seconds = 0-5 minutes)
-const jitterSeconds = Math.floor(Math.random() * 301);
-const actualPublishAt = new Date(scheduledDate.getTime() + jitterSeconds * 1000);
-
-// Update deviation
-await prisma.deviation.update({
-  where: { id },
-  data: {
-    status: 'scheduled',
-    scheduledAt: scheduledDate,
-    jitterSeconds,
-    actualPublishAt,
-  },
-});
-
-// Queue for publisher
-await scheduleDeviation(id, userId, actualPublishAt, uploadMode);
-```
-
-**Status:** `scheduled` (queued in BullMQ with delay)
+`POST /api/posts/schedule` with `{ items: [{ id, at }] }`: any future minute up to 365 days ahead,
+at most 100 posts per request. A time chosen by a person has no random delay. Automations add up to
+`lateByUpTo` minutes, agents up to 5, and agents need at least an hour's lead.
+`lib/post-actions.ts` and `lib/deviation-actions.ts` save the time and queue the job.
 
 ### Step 5: Publishing Queue Processes
 
-**Worker picks up job** when `actualPublishAt` is reached.
+**Worker picks up job** when `actualPublishAt` is reached. A paused account publishes nothing: the
+publish lock refuses it and the post waits; on resume, overdue posts get new times at least 30
+minutes apart (`publisher/resume-times.ts`).
 
 ---
 
@@ -467,70 +412,22 @@ the app (`AuthHealthBanner`) asks for that. No email is sent.
 post. The publisher and the recovery jobs all use it.
 
 - The post becomes `failed`, with `errorMessage` and `failedAt`, and its schedule is cleared.
-  Automations, generators and curation only take drafts, so nothing publishes it by itself.
-- A draft that only went to Sta.sh (`stashOnly`) is a draft again, with the reason on its
-  `SubscriptionQueue` row.
+  Automations, generators and review only take Ready posts, so nothing publishes it by itself.
+- A private copy that failed (`stashOnly`) ends as `failed` with its reason, on Failed.
 
-**User Actions, on the Failed page:**
-
-- Retry, Schedule, Back to draft or Delete, for one or several posts
-- For a post that may already be live, only its two questions and Delete. See "Deviations that may
-  already be live" in `.context/api/endpoints.md`.
-
-`lib/failure-reason.ts` in the frontend turns `errorMessage` into words. `failedAt` only means
-something while the status is `failed`; `updatedAt` also moves when a failed post is edited.
+**On the Failed page:** posts grouped by cause, with Retry, a fix of the title, tags or file, Check
+(may already be live), or Reconnect. A post that may already be live has only its two questions and
+Delete: see "Posts that may already be live" in `.context/api/endpoints.md`. The words come from
+`apps/isekai-backend/src/lib/failure.ts`. `failedAt` only means something while the status is
+`failed`.
 
 ---
 
 ## Validation Rules
 
-### Scheduling Validation
-
-**Minimum Schedule Time:**
-
-```typescript
-const oneHourFromNow = new Date(Date.now() + 60 * 60 * 1000);
-if (scheduledDate < oneHourFromNow) {
-  throw new AppError(400, 'Scheduled time must be at least 1 hour in the future');
-}
-```
-
-**Maximum Schedule Time:**
-
-```typescript
-const maxScheduleTime = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year
-if (scheduledDate > maxScheduleTime) {
-  throw new AppError(400, 'Cannot schedule more than 365 days in the future');
-}
-```
-
-### Status Validation
-
-**Only Drafts and Failed Deviations Can Be Scheduled:**
-
-```typescript
-if (deviation.status !== 'draft' && deviation.status !== 'failed') {
-  throw new AppError(400, 'Only drafts and failed deviations can be scheduled');
-}
-```
-
-**Cannot Edit Published Deviations:**
-
-```typescript
-if (deviation.status === 'published') {
-  throw new AppError(400, 'Cannot edit published deviation');
-}
-```
-
-### File Validation
-
-**Must Have Files:**
-
-```typescript
-if (!deviation.files || deviation.files.length === 0) {
-  throw new AppError(400, 'Deviation must have at least one file');
-}
-```
+Batches answer per post: `refused` says which and why. A time must be in the future and within 365
+days; a published post and one that is being sent cannot be edited; publishing needs at least one
+file and is refused while posting is paused.
 
 ---
 
@@ -563,7 +460,7 @@ if (existingJob) {
 
 ### Immediate Publishing
 
-**POST /api/deviations/:id/publish**
+**POST /api/posts/publish** `{ ids }`
 
 ```typescript
 // Queue with delay=0
@@ -584,7 +481,7 @@ await deviationPublisherQueue.add(
 
 ### Cancellation
 
-**DELETE /api/deviations/:id** (while scheduled)
+**POST /api/posts/unschedule** `{ ids }`
 
 ```typescript
 // Cancel scheduled job

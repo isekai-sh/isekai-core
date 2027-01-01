@@ -354,7 +354,7 @@ model AutomationScheduleRule {
   id           String @id @default(uuid())
   automationId String
 
-  type String  // "fixed_time", "fixed_interval", "daily_quota"
+  type String  // "fixed_time" or "fixed_interval"
 
   // Fixed time (e.g., "14:00", "09:30" in the server's timezone)
   timeOfDay String?
@@ -392,7 +392,6 @@ model AutomationScheduleRule {
 { "type": "fixed_interval", "intervalMinutes": 240, "deviationsPerInterval": 2 }
 
 // Maximum 5 posts per day
-{ "type": "daily_quota", "dailyQuota": 5 }
 ```
 
 ### AutomationDefaultValue
@@ -669,6 +668,22 @@ model InstanceSettings {
 ```
 
 **Singleton Pattern:** Only one row (id="singleton")
+
+---
+
+## Columns of the 2027-01 release
+
+Migration `20270101000000_reliability_release`. Rollback and checks: `docs/operations.md`.
+
+| Table                       | Added                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`                     | `posting_paused_at`, `posting_paused_until`, `helper_last_seen_at`                                                                                |
+| `deviations`                | `thumbnail_key` (kept picture after publishing), `upload_batch_id`, `automation_run_id`, `trashed_from`, `failed_at`, `scheduled_by_agent_key_id` |
+| `deviation_files`           | publish state per file, Sta.sh and DeviantArt ids                                                                                                 |
+| `automations`               | `notice`, `run_now_posts`, `run_now_log_id`                                                                                                       |
+| `automation_execution_logs` | `planned_for`, `planned_until`, `missed_count`, `requested_count`, `outcome`, `reason_code`, `is_manual`                                          |
+| `sale_queue`                | `currency`; `price_preset_id` may be empty                                                                                                        |
+| New tables                  | `storage_deletions`, `generation_workflows`, `agent_keys`, `agent_key_accounts`, `agent_requests`, `agent_activity`, `agent_activity_accounts`    |
 
 ---
 

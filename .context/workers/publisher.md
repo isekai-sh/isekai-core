@@ -198,11 +198,10 @@ refresh tokens that expire within 60 days.
 **Schedule:** Every minute
 **Location:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
 
-**Purpose:** Execute automation workflows - select drafts and schedule them
+**Purpose:** Run automations at their planned times and end pauses. See
+`.context/features/automation.md` and `.context/workers/background-jobs.md`.
 
-**See:** `.context/features/automation.md` for detailed workflow
-
-Each rule stores its next run. A run is claimed in one transaction before drafts are taken, so a planned
+Each rule stores its next run. A run is claimed in one transaction before images are taken, so a planned
 time runs at most once, also with several publishers.
 
 ### 2. Stuck Job Recovery
