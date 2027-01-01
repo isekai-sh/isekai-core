@@ -126,14 +126,14 @@ Titles, descriptions and tags can contain anything somebody typed. Agents are to
 
 ## Reaching Isekai from another computer
 
-The agent connects to the **API**, which is port 4000 in both compose files, not to the web page on port 3000. Use the address of the computer that runs Isekai, for example `http://192.168.1.20:4000/mcp`. If the command from Isekai says `localhost`, which is right only on the same computer, replace that.
+The agent connects to the **API**, which is port 4000 in both compose files, not to the web page on port 3000. Use the address of the computer that runs Isekai, for example `http://192.0.2.10:4000/mcp`. If the command from Isekai says `localhost`, which is right only on the same computer, replace that.
 
 ### MCP_ALLOWED_HOSTS
 
 Isekai answers agents only under names it knows. This stops a website from pointing its own name at your server. Known are `localhost`, `127.0.0.1` and the host names in `FRONTEND_URL` and `DEVIANTART_REDIRECT_URI`. Add every other name or address you connect with to `.env`, without `http://` and without a port, separated by commas:
 
 ```dotenv
-MCP_ALLOWED_HOSTS=192.168.1.20,isekai.home.example
+MCP_ALLOWED_HOSTS=192.0.2.10,isekai.home.example
 ```
 
 Then run `docker compose up -d` (with `-f docker-compose.prod.yml` if that is your file) so that the backend reads it.
