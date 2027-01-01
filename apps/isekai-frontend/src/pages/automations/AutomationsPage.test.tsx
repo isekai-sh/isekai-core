@@ -154,6 +154,9 @@ describe('AutomationsPage', () => {
     expect(dialog).toHaveTextContent('public at once');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Post 5 images to mira' }));
     await said('Daily gallery takes 5 images within a minute');
+    expect(
+      await (await row('Daily gallery')).findByText('Run now: starts within a minute')
+    ).toBeVisible();
     expect(writes()).toMatchObject([{ url: '/automations/mira-a1/run', body: { posts: 5 } }]);
   });
 
