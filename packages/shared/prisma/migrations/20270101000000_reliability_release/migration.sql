@@ -18,7 +18,9 @@ CREATE TYPE "FilePublishState" AS ENUM ('pending', 'started', 'published', 'unkn
 
 ALTER TABLE "users" ADD COLUMN "timezone_confirmed_at" TIMESTAMP(3);
 
-ALTER TABLE "deviations" ADD COLUMN "trashed_from" "DeviationStatus";
+ALTER TABLE "deviations"
+  ADD COLUMN "trashed_from" "DeviationStatus",
+  ADD COLUMN "failed_at" TIMESTAMP(3);
 
 ALTER TABLE "deviation_files"
   ADD COLUMN "stash_item_id" TEXT,
@@ -165,6 +167,11 @@ SET
 WHERE "status" = 'draft'
   AND "scheduled_at" IS NOT NULL
   AND btrim(coalesce("error_message", '')) <> '';
+
+-- The last try is the best known time of an old failure.
+UPDATE "deviations"
+SET "failed_at" = coalesce("last_retry_at", "updated_at")
+WHERE "status" = 'failed';
 
 -- Without one: a date was picked but the draft was never scheduled.
 UPDATE "deviations"

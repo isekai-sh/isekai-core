@@ -138,6 +138,8 @@ export interface Deviation {
   errorMessage: string | null;
   retryCount: number;
   lastRetryAt: string | null;
+  /** When it last failed. Only says something while the status is `failed`. */
+  failedAt?: string | null;
   files: DeviationFile[];
   /**
    * The post may already be live on DeviantArt without Core knowing. Nothing publishes it

@@ -175,11 +175,12 @@ describe('stuck-job-recovery', () => {
       startStuckJobRecovery();
       await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
 
-      // Should reset to draft instead
+      // Should end as failed instead
       expect(prisma.deviation.updateMany).toHaveBeenCalledWith({
         where: { id: 'dev-1', status: { in: ['scheduled', 'uploading', 'publishing'] } },
         data: {
-          status: 'draft',
+          status: 'failed',
+          failedAt: expect.any(Date),
           scheduledAt: null,
           actualPublishAt: null,
           jitterSeconds: 0,
@@ -192,7 +193,7 @@ describe('stuck-job-recovery', () => {
       });
 
       expect(mockScheduleDeviation).not.toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Reset to draft'));
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Gave up'));
     });
 
     it('dates an undated post it retries, so past-due recovery can see it', async () => {

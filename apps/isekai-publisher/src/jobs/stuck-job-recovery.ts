@@ -15,14 +15,14 @@ import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-
  * 2. A file that is or may be live → Queue it, however often it was tried. The job settles
  *    what may be live before it sends anything, and only saves a post that is fully live.
  * 3. Interrupted before that → Reset and retry
- * 4. Retried too many times → Reset to draft
+ * 4. Retried too many times → End it as failed, or as a draft if it only went to Sta.sh
  */
 
 const STUCK_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 const BATCH_SIZE = 100; // Process in batches to avoid overwhelming DB
 
 /**
- * True if a job for this post will still run. Returning its post to draft would make
+ * True if a job for this post will still run. Ending its post would make
  * the publisher refuse that job.
  */
 async function hasPendingJob(deviationId: string): Promise<boolean> {
@@ -137,8 +137,7 @@ async function recoverStuckJobs(): Promise<void> {
         }
         // Case 4: Retried too many times
         else {
-          await resetToDraft(deviation);
-          console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
+          await giveUp(deviation);
           recovered++;
         }
       } catch (error) {
@@ -189,15 +188,13 @@ async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
 }
 
 /**
- * Case 4: Reset to draft
+ * Case 4: Give up
  * Retrying did not help
  */
-async function resetToDraft(deviation: DeviationWithUser): Promise<void> {
-  console.log(`[Stuck Job Recovery] Resetting to draft: ${deviation.id}`);
-
+async function giveUp(deviation: DeviationWithUser): Promise<void> {
   await stopPublishing(prisma, deviation, interruptedMessage(deviation.retryCount));
 
-  console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
+  console.log(`[Stuck Job Recovery] Gave up: ${deviation.id}`);
 }
 
 /**

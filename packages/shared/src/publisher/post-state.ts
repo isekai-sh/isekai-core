@@ -40,14 +40,16 @@ export function returnToDraft(errorMessage?: string | null) {
   };
 }
 
-/** Failed posts are left out of automations and wait for the artist. */
-export function markFailed(errorMessage: string) {
-  return { status: 'failed' as const, ...UNSCHEDULED, errorMessage };
+/** Failed posts are left out of automations and wait on the Failed page for the artist. */
+export function markFailed(errorMessage: string, failedAt = new Date()) {
+  return { status: 'failed' as const, ...UNSCHEDULED, errorMessage, failedAt };
 }
 
 /**
  * End a post that will not be retried, with the reason. Shared by the publisher and
- * the recovery jobs, so every way of giving up leaves the same state.
+ * the recovery jobs, so every way of giving up leaves the same state: a post that should
+ * have been published waits as failed. A draft that only went to Sta.sh was never meant to
+ * be published by itself, so it is a draft again, with the reason on its subscription row.
  *
  * @returns false if the post is no longer on its way out, for example cancelled
  */
@@ -59,7 +61,7 @@ export async function stopPublishing(
   const stopped = await prisma.deviation.updateMany({
     where: { id: post.id, status: { in: ['scheduled', 'uploading', 'publishing'] } },
     data: {
-      ...returnToDraft(errorMessage),
+      ...(post.stashOnly ? returnToDraft(errorMessage) : markFailed(errorMessage)),
       stashOnly: false,
       // A lock left by a dead worker would block the artist's next try
       executionLockId: null,

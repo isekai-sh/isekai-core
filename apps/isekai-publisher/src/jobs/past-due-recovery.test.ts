@@ -226,7 +226,7 @@ describe('past-due-recovery', () => {
 
       expect(mockScheduleDeviation).not.toHaveBeenCalled();
       expect(prisma.deviation.updateMany.mock.calls[0][0].data).toMatchObject({
-        status: 'draft',
+        status: 'failed',
         scheduledAt: null,
         errorMessage: expect.stringContaining('7 tries'),
       });

@@ -262,6 +262,8 @@ model Deviation {
   deviationId  String? @map("deviation_id")
   deviationUrl String? @map("deviation_url")
   errorMessage String? @map("error_message")
+  // When it last failed. `updatedAt` also moves when a failed post is edited.
+  failedAt     DateTime? @map("failed_at")
 
   // Retry tracking
   retryCount  Int       @default(0) @map("retry_count")

@@ -479,7 +479,7 @@ export async function publishDeviationJob(
       if (!shouldRetry) {
         // Authentication failures are account-level. Preserve the scheduled
         // item so reconnecting can resume it instead of silently losing the
-        // intended schedule. Other terminal failures return to Draft.
+        // intended schedule. Other posts end as failed.
         if (isAuthBlocked) {
           await deps.prisma.deviation.update({
             where: { id: deviationId },
@@ -507,7 +507,7 @@ export async function publishDeviationJob(
         logger.error(
           isAuthBlocked
             ? 'Publishing blocked by account authorization; scheduled item preserved'
-            : 'Job reached its retry limit; status reset to draft'
+            : 'Job will not be retried; the post waits for the artist'
         );
       } else {
         // Reset to scheduled status for retry

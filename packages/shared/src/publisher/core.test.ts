@@ -859,7 +859,7 @@ describe('publishDeviationJob', () => {
   });
 
   describe('error handling', () => {
-    it('should handle publish errors and reset to draft on final attempt', async () => {
+    it('should end as failed with the reason when a publish error is final', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 }) // Lock still held
@@ -869,7 +869,7 @@ describe('publishDeviationJob', () => {
 
       mockPrisma.deviation.update
         .mockResolvedValueOnce({ retryCount: 1 })
-        .mockResolvedValueOnce({}); // Status update to draft
+        .mockResolvedValueOnce({}); // Status update to failed
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -888,11 +888,12 @@ describe('publishDeviationJob', () => {
 
       await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow('DeviantArt API error');
 
-      // Returned to draft with the whole schedule cleared, so it can be scheduled again
+      // With the whole schedule cleared, so it can be scheduled again
       expect(mockPrisma.deviation.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            status: 'draft',
+            status: 'failed',
+            failedAt: expect.any(Date),
             scheduledAt: null,
             actualPublishAt: null,
             jitterSeconds: 0,

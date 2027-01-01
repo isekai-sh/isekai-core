@@ -36,7 +36,11 @@ vi.mock('../db/index.js', async () => {
         world.subscriptionJobs.push(...data);
         return { count: data.length };
       },
-      updateMany: async () => ({ count: 0 }),
+      updateMany: async ({ where, data }: Row) => {
+        const found = world.subscriptionJobs.filter((job) => job.deviationId === where.deviationId);
+        found.forEach((job) => Object.assign(job, data));
+        return { count: found.length };
+      },
     },
     $transaction: async (callback: (tx: Row) => Promise<unknown>) => {
       const before = world.posts.map((post) => ({ ...post }));
@@ -175,6 +179,18 @@ function addPost(id: string, fields: Row = {}) {
 }
 const findPost = (id: string) => world.posts.find((post) => post.id === id)!;
 
+const publishingAutomation = () => ({
+  id: 'automation',
+  userId: 'artist',
+  kind: 'publishing',
+  draftSelectionMethod: 'fifo',
+  jitterMinSeconds: 0,
+  jitterMaxSeconds: 0,
+  user: { id: 'artist', timezone: 'UTC' },
+  scheduleRules: [{ id: 'rule', type: 'fixed_interval', intervalMinutes: 60 }],
+  defaultValues: [],
+});
+
 describe('posts that were scheduled but not queued', () => {
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2030-01-01T10:00:00Z') });
@@ -185,19 +201,7 @@ describe('posts that were scheduled but not queued', () => {
     world.jobs.clear();
     Object.assign(world, { posts: [], subscriptionJobs: [], commitFails: false, queue: 'up' });
     world.users = { artist: { id: 'artist', deviantArtAuthState: 'active' } };
-    world.automations = [
-      {
-        id: 'automation',
-        userId: 'artist',
-        kind: 'publishing',
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 0,
-        user: { id: 'artist', timezone: 'UTC' },
-        scheduleRules: [{ id: 'rule', type: 'fixed_interval', intervalMinutes: 60 }],
-        defaultValues: [],
-      },
-    ];
+    world.automations = [publishingAutomation()];
   });
 
   afterEach(() => {
@@ -258,6 +262,29 @@ describe('posts that were scheduled but not queued', () => {
 
     expect(findPost('post')).toMatchObject({ status: 'draft', stashItemId: 'stash-1' });
     expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('returns a draft that Sta.sh refused, with the reason on its subscription', async () => {
+    addPost('post');
+    Object.assign(world.automations[0], {
+      kind: 'subscription',
+      subscriptionDryRun: true,
+      subscriptionTierName: 'Supporters',
+    });
+    publish.mockRejectedValue(Object.assign(new Error('Title too long'), { status: 400 }));
+
+    await runScheduler();
+    wait(1);
+    await runDueJobs();
+
+    expect(findPost('post')).toMatchObject({
+      status: 'draft',
+      stashOnly: false,
+      scheduledAt: null,
+    });
+    expect(world.subscriptionJobs).toMatchObject([
+      { status: 'failed', errorMessage: 'Title too long' },
+    ]);
   });
 
   describe.each(['started', 'unknown'])('a draft with a %s file', (publishState) => {
@@ -461,10 +488,32 @@ describe('posts that cannot be published right away', () => {
 
     expect(publish).toHaveBeenCalledTimes(6);
     expect(findPost('post')).toMatchObject({
-      status: 'draft',
+      status: 'failed',
       scheduledAt: null,
       errorMessage: 'HTTP 503',
     });
+  });
+
+  it('leaves a failed post alone until the artist retries it', async () => {
+    publish.mockRejectedValue(httpError(503));
+    await live(150);
+    expect(findPost('post').status).toBe('failed');
+    publish.mockReset().mockImplementation(succeed);
+    world.automations = [publishingAutomation()];
+
+    await runScheduler();
+    await live(24 * 60);
+    expect(findPost('post').status).toBe('failed');
+    expect(publish).not.toHaveBeenCalled();
+
+    // What Retry saves
+    const now = new Date();
+    const dates = { scheduledAt: now, actualPublishAt: now };
+    Object.assign(findPost('post'), { status: 'publishing', retryCount: 0, ...dates });
+    queueJob();
+    await live(2);
+    expect(findPost('post')).toMatchObject({ status: 'published', deviationId: 'da-1' });
+    expect(publish).toHaveBeenCalledOnce();
   });
 
   it('keeps counting, and waiting longer, when the job is lost between tries', async () => {
@@ -482,7 +531,7 @@ describe('posts that cannot be published right away', () => {
 
     expect(attempts).toHaveLength(6);
     expect(attempts[5] - attempts[4]).toBeGreaterThanOrEqual(16);
-    expect(findPost('post').status).toBe('draft');
+    expect(findPost('post').status).toBe('failed');
   });
 
   it('stops a post whose worker dies every time', async () => {
@@ -492,7 +541,7 @@ describe('posts that cannot be published right away', () => {
 
     expect(publish).toHaveBeenCalledTimes(7);
     expect(findPost('post')).toMatchObject({
-      status: 'draft',
+      status: 'failed',
       scheduledAt: null,
       executionLockId: null,
       errorMessage: expect.stringContaining('7 tries that did not finish'),
