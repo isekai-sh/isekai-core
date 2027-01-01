@@ -67,15 +67,16 @@ beforeEach(() => {
 });
 
 describe('GET /api/dashboard/overview', () => {
-  it('uses rolling 24-hour windows for publishing and exclusive failures', async () => {
+  it('counts the posts on each page and uses rolling windows for the rest', async () => {
     mockDeviationGroupBy.mockResolvedValue([
       { status: 'review', _count: { _all: 3 } },
       { status: 'scheduled', _count: { _all: 5 } },
+      { status: 'publishing', _count: { _all: 1 } },
+      { status: 'failed', _count: { _all: 2 } },
     ] as never);
     mockDeviationCount
       .mockResolvedValueOnce(7)
       .mockResolvedValueOnce(11)
-      .mockResolvedValueOnce(2)
       .mockResolvedValueOnce(4)
       .mockResolvedValueOnce(16);
     mockSaleQueueGroupBy.mockResolvedValue([
@@ -97,7 +98,7 @@ describe('GET /api/dashboard/overview', () => {
       review: 3,
       uncurated: 7,
       curatedDrafts: 11,
-      scheduled: 5,
+      scheduled: 6, // The Scheduled page lists the one being published too
       failed: 2,
       published24Hours: 4,
       published7Days: 16,
@@ -115,13 +116,15 @@ describe('GET /api/dashboard/overview', () => {
     expect(mockDeviationCount).toHaveBeenNthCalledWith(2, {
       where: { userId: USER_ID, status: 'draft', ...curationScopeFilter('curated') },
     });
-    expect(mockDeviationCount).toHaveBeenNthCalledWith(3, {
-      where: {
-        userId: USER_ID,
-        status: 'failed',
-        updatedAt: { gte: new Date('2026-09-03T08:00:00.000Z'), lte: NOW },
-      },
-    });
+    // However long ago they failed: they wait until the artist does something
+    expect(mockDeviationGroupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: USER_ID,
+          status: { in: ['review', 'scheduled', 'uploading', 'publishing', 'failed'] },
+        },
+      })
+    );
     expect(mockSaleQueueCount).toHaveBeenCalledWith({
       where: {
         userId: USER_ID,

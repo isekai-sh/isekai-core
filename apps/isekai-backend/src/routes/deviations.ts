@@ -16,21 +16,22 @@
  */
 
 import { Router } from 'express';
+import { DeviationStatus } from '@isekai/shared';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
 import { cancelScheduledDeviation } from '../queues/deviation-publisher.js';
 import { scheduleRateLimit, batchRateLimit } from '../middleware/rate-limit.js';
-import type { DeviationStatus, MatureLevel, UploadMode } from '../db/index.js';
+import type { MatureLevel, Prisma, UploadMode } from '../db/index.js';
+import { assertMayLoseOriginal, deleteRestingPost } from '../lib/delete-post.js';
 import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
 import {
-  batchOutcome,
   cancelPost,
-  loadBatch,
   parseScheduleDate,
   publishPostNow,
   reschedulePost,
+  returnPostToDraft,
   runBatch,
   schedulePost,
   serializeDeviation,
@@ -74,6 +75,16 @@ const createDeviationSchema = z.object({
   scheduledAt: z.string().optional(),
 });
 
+const statusListSchema = z.array(z.nativeEnum(DeviationStatus));
+
+/** One status, or several separated by commas. */
+function parseStatuses(status: unknown): DeviationStatus[] {
+  if (!status || typeof status !== 'string') return [];
+  const parsed = statusListSchema.safeParse(status.split(','));
+  if (!parsed.success) throw new AppError(400, `Unknown status: ${status}`);
+  return parsed.data;
+}
+
 // List deviations
 router.get('/', async (req, res) => {
   const { status, page = '1', limit = '20', curation = 'all' } = req.query;
@@ -84,16 +95,24 @@ router.get('/', async (req, res) => {
   const limitNum = parseInt(limit as string, 10);
   const offset = (pageNum - 1) * limitNum;
 
-  const whereClause = {
+  const statuses = parseStatuses(status);
+  const whereClause: Prisma.DeviationWhereInput = {
     userId,
-    ...(status && typeof status === 'string' ? { status: status as DeviationStatus } : {}),
+    ...(statuses.length > 0
+      ? { status: statuses.length === 1 ? statuses[0] : { in: statuses } }
+      : {}),
     ...curationScopeFilter(curationScope),
   };
+  const isFailedList = statuses.length === 1 && statuses[0] === 'failed';
 
   const [userDeviations, total] = await Promise.all([
     prisma.deviation.findMany({
       where: whereClause,
-      orderBy: { createdAt: 'desc' },
+      // Failures newest first. Posts of one batch can fail in the same moment, so the id
+      // keeps the pages apart.
+      orderBy: isFailedList
+        ? [{ failedAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }]
+        : { createdAt: 'desc' },
       take: limitNum,
       skip: offset,
       include: {
@@ -231,7 +250,8 @@ router.patch('/:id', async (req, res) => {
   });
 });
 
-// Delete deviation
+// Delete deviation. `mayBeLive=true` says that the artist was warned about a post that may
+// already be live.
 router.delete('/:id', async (req, res) => {
   const { id } = req.params;
   const userId = req.user!.id;
@@ -244,6 +264,13 @@ router.delete('/:id', async (req, res) => {
   if (!deviation) {
     throw new AppError(404, 'Deviation not found');
   }
+
+  const isWarned = req.query.mayBeLive === 'true';
+  if (deviation.status === 'draft' || deviation.status === 'failed') {
+    await deleteRestingPost(deviation, { isWarned });
+    return res.status(204).send();
+  }
+  assertMayLoseOriginal(deviation, isWarned);
 
   // Delete files from storage
   if (deviation.files && deviation.files.length > 0) {
@@ -284,6 +311,12 @@ router.post('/:id/reschedule', scheduleRateLimit, async (req, res) => {
 router.post('/:id/cancel', async (req, res) => {
   const deviation = await findOwnDeviation(req.params.id, req.user!.id);
   res.json(await cancelPost(deviation));
+});
+
+// Move a failed deviation back to drafts
+router.post('/:id/return-to-draft', async (req, res) => {
+  const deviation = await findOwnDeviation(req.params.id, req.user!.id);
+  res.json(await returnPostToDraft(deviation));
 });
 
 const fileIdSchema = z.string().min(1).optional();
@@ -337,29 +370,15 @@ router.patch('/:id/files/reorder', async (req, res) => {
 // Every batch route answers 200 with what succeeded, plus `errors` (id and reason) and
 // `summary` for what was refused.
 
-// Batch delete deviations
+// Batch delete drafts and failed deviations. Ones that may already be live are refused: each
+// of those needs its own warning.
 router.post('/batch-delete', batchRateLimit, async (req, res) => {
-  const user = req.user!;
-  const { total, deviations, errors } = await loadBatch(req.body.deviationIds, user.id);
-
-  const drafts = deviations.filter((deviation) => deviation.status === 'draft');
-  for (const deviation of deviations) {
-    if (deviation.status !== 'draft') {
-      errors.push({ id: deviation.id, error: 'Only draft deviations can be deleted' });
-    }
-  }
-
-  if (drafts.length > 0) {
-    // Delete files from storage
-    await deleteStoredDeviationFiles(drafts.flatMap((draft) => draft.files));
-
-    // Delete from DB (cascade removes files)
-    await prisma.deviation.deleteMany({
-      where: { id: { in: drafts.map((draft) => draft.id) }, userId: user.id },
-    });
-  }
-
-  res.json({ success: true, deletedCount: drafts.length, ...batchOutcome(total, errors) });
+  const { deviations, ...outcome } = await runBatch(
+    req.body.deviationIds,
+    req.user!.id,
+    (deviation) => deleteRestingPost(deviation)
+  );
+  res.json({ success: true, deletedCount: deviations.length, ...outcome });
 });
 
 // Batch reschedule deviations
@@ -375,6 +394,11 @@ router.post('/batch-reschedule', batchRateLimit, async (req, res) => {
 // Batch cancel scheduled deviations
 router.post('/batch-cancel', batchRateLimit, async (req, res) => {
   res.json(await runBatch(req.body.deviationIds, req.user!.id, cancelPost));
+});
+
+// Batch move failed deviations back to drafts
+router.post('/batch-return-to-draft', batchRateLimit, async (req, res) => {
+  res.json(await runBatch(req.body.deviationIds, req.user!.id, returnPostToDraft));
 });
 
 // Batch schedule deviations

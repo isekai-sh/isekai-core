@@ -16,6 +16,7 @@
  */
 
 import {
+  isFullyLive,
   MAY_BE_LIVE_MESSAGE,
   markFailed,
   mayBeLive,
@@ -85,6 +86,7 @@ export function serializeDeviation(deviation: Deviation, files: DeviationWithFil
     actualPublishAt: deviation.actualPublishAt?.toISOString() ?? null,
     publishedAt: deviation.publishedAt?.toISOString() ?? null,
     lastRetryAt: deviation.lastRetryAt?.toISOString() ?? null,
+    failedAt: deviation.failedAt?.toISOString() ?? null,
     createdAt: deviation.createdAt.toISOString(),
     updatedAt: deviation.updatedAt.toISOString(),
   };
@@ -244,6 +246,23 @@ export async function cancelPost(deviation: DeviationWithFiles) {
   return serializeDeviation(updated, deviation.files);
 }
 
+/** "Back to draft" for a failed post. From there automations can pick it up again. */
+export async function returnPostToDraft(deviation: DeviationWithFiles) {
+  if (deviation.status !== 'failed') {
+    throw new AppError(400, 'Only failed deviations can be moved back to drafts');
+  }
+  assertNotMaybeLive(deviation);
+  if (isFullyLive(deviation.files, deviation.uploadMode)) {
+    throw new AppError(
+      409,
+      'This post is already live on DeviantArt, so it cannot be a draft again. Retry to finish it; nothing is sent again.'
+    );
+  }
+
+  const updated = await updateUnlessChanged(deviation, returnToDraft(null), NO_FILE_MAY_BE_LIVE);
+  return serializeDeviation(updated, deviation.files);
+}
+
 export async function publishPostNow(deviation: DeviationWithFiles) {
   if (deviation.status === 'scheduled' && deviation.executionLockId) {
     throw new AppError(409, 'This deviation is currently being published. Please wait.');
@@ -290,7 +309,7 @@ export interface BatchError {
 }
 
 /** Counts for a batch response. `errors` is left out when there are none. */
-export function batchOutcome(total: number, errors: BatchError[]) {
+function batchOutcome(total: number, errors: BatchError[]) {
   return {
     errors: errors.length > 0 ? errors : undefined,
     summary: { total, succeeded: total - errors.length, failed: errors.length },
@@ -298,7 +317,7 @@ export function batchOutcome(total: number, errors: BatchError[]) {
 }
 
 /** Load the requested posts. Ids that are unknown or someone else's become errors. */
-export async function loadBatch(deviationIds: unknown, userId: string) {
+async function loadBatch(deviationIds: unknown, userId: string) {
   if (!Array.isArray(deviationIds) || deviationIds.length === 0) {
     throw new AppError(400, 'deviationIds array is required');
   }

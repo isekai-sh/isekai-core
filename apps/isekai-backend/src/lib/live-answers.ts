@@ -103,7 +103,7 @@ async function keepAsFailed(post: DeviationWithFiles) {
     : `${live} of ${post.files.length} files are live. Retry to publish the rest.`;
   const updated = await prisma.deviation.update({
     where: { id: post.id },
-    data: { ...markFailed(message), updatedAt: new Date() },
+    data: { ...markFailed(message, post.failedAt ?? undefined), updatedAt: new Date() },
   });
   return serializeDeviation(updated, post.files);
 }

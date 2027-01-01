@@ -16,8 +16,8 @@
  */
 
 /**
- * The routes around posts that may be live and drafts staged for subscribers, on a real
- * Postgres. Needs an empty, migrated database:
+ * The routes around failed posts, posts that may be live and drafts staged for subscribers,
+ * on a real Postgres. Needs an empty, migrated database:
  *   INTEGRATION_DATABASE_URL=postgresql://... pnpm --filter isekai-backend exec vitest run postgres
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,11 +36,13 @@ const queue = vi.hoisted(() => ({
 vi.mock('../queues/deviation-publisher.js', () => queue);
 vi.mock('../queues/storage-cleanup.js', () => queue);
 vi.mock('../queues/thumbnails.js', () => ({ queueThumbnailGenerationNonFatal: vi.fn() }));
+const deleteStoredDeviationFiles = vi.hoisted(() => vi.fn());
 vi.mock('../lib/deviation-files.js', () => ({
-  deleteStoredDeviationFiles: vi.fn(),
+  deleteStoredDeviationFiles,
   serializeDeviationFiles: (files: unknown) => files,
 }));
 vi.mock('../lib/upload-service.js', () => ({ getPublicUrl: (key: string) => key }));
+vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => ({
   scheduleRateLimit: vi.fn(),
@@ -68,6 +70,7 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
       status: (value: number) => ((code = value), res),
       json: (value: unknown) => ((response = value), res),
       send: () => res,
+      set: () => res,
     };
     try {
       await layer.route.stack.at(-1).handle({ user: { id: userId }, params, body, query }, res);
@@ -117,6 +120,8 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     ({ prisma } = await import('../db/index.js'));
     routers = {
       posts: (await import('./deviations.js')).deviationsRouter,
+      dashboard: (await import('./dashboard.js')).dashboardRouter,
+      curation: (await import('./curation.js')).curationRouter,
       uploads: (await import('./uploads.js')).uploadsRouter,
       subscriptions: (await import('./subscription-queue.js')).subscriptionQueueRouter,
     };
@@ -144,6 +149,79 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     await prisma.deviation.deleteMany({});
     await prisma.user.deleteMany({});
     await prisma.$disconnect();
+  });
+
+  describe('a failed post', () => {
+    const listIds = async (status: string, page = 1, limit = 20) =>
+      (
+        await call('posts', 'get', '/', { query: { status, page: `${page}`, limit: `${limit}` } })
+      ).body.deviations.map((post: any) => post.id);
+
+    it('is on the Failed page and in the count, not in curation, until it is retried', async () => {
+      const id = await addPost({
+        status: 'failed',
+        errorMessage: 'HTTP 503',
+        failedAt: new Date(),
+      });
+      const countFailed = async () =>
+        (await call('dashboard', 'get', '/overview')).body.counts.failed;
+      expect(await listIds('failed')).toEqual([id]);
+      expect(await countFailed()).toBe(1);
+      expect((await call('curation', 'get', '/')).body.total).toBe(0);
+
+      const retried = await call('posts', 'post', '/:id/publish-now', { params: { id } });
+
+      expect(retried.body).toMatchObject({ status: 'publishing', retryCount: 0 });
+      expect(queue.publishDeviationNow).toHaveBeenCalledWith(id, 'artist', 'single');
+      expect(await listIds('failed')).toEqual([]);
+      expect(await countFailed()).toBe(0);
+      expect(await listIds('scheduled,publishing,uploading')).toEqual([id]);
+    });
+
+    it('is listed by when it failed, without repeats across pages', async () => {
+      const at = (minute: number) => ({
+        status: 'failed',
+        failedAt: new Date(2030, 0, 1, 0, minute),
+      });
+      const first = await addPost(at(1));
+      const same = [await addPost(at(5)), await addPost(at(5)), await addPost(at(5))];
+      const last = await addPost(at(9));
+      await prisma.deviation.update({ where: { id: first }, data: { title: 'Edited later' } });
+
+      const pages = [
+        ...(await listIds('failed', 1, 2)),
+        ...(await listIds('failed', 2, 2)),
+        ...(await listIds('failed', 3, 2)),
+      ];
+
+      expect(pages[0]).toBe(last);
+      expect(pages[4]).toBe(first);
+      expect(new Set(pages)).toEqual(new Set([last, ...same, first]));
+    });
+
+    it('is either deleted or retried, not both', async () => {
+      const id = await addPost({ status: 'failed' });
+
+      const [deleted, retried] = await Promise.all([
+        call('posts', 'post', '/batch-delete', { body: { deviationIds: [id] } }),
+        call('posts', 'post', '/:id/publish-now', { params: { id } }),
+      ]);
+
+      const isDeleted = deleted.body.deletedCount === 1;
+      expect(retried.code).toBe(isDeleted ? 409 : 200);
+      expect(await getPost(id)).toEqual(
+        isDeleted ? null : expect.objectContaining({ status: 'publishing' })
+      );
+      expect(deleteStoredDeviationFiles).toHaveBeenCalledTimes(isDeleted ? 1 : 0);
+    });
+
+    it('goes back to drafts', async () => {
+      const id = await addPost({ status: 'failed', errorMessage: 'HTTP 503' });
+
+      await call('posts', 'post', '/batch-return-to-draft', { body: { deviationIds: [id] } });
+
+      expect(await getPost(id)).toMatchObject({ status: 'draft', errorMessage: null });
+    });
   });
 
   it.each(['confirm-live', 'publish-again'])('hides %s from other accounts', async (answer) => {
