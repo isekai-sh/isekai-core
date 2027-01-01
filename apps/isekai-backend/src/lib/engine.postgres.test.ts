@@ -32,10 +32,13 @@ const databaseUrl = vi.hoisted(() => {
 });
 const queue = vi.hoisted(() => ({ scheduleDeviation: vi.fn(), publishDeviationNow: vi.fn() }));
 vi.mock('../queues/deviation-publisher.js', () => queue);
-vi.mock('./post-row.js', () => ({
+vi.mock('./upload-service.js', () => ({ getPublicUrl: (key: string) => key }));
+vi.mock('./post-row.js', async (original) => ({
+  ...(await original<object>()),
   postRowsByIds: async (_user: string, ids: string[]) =>
     ids.map((id) => ({ id, title: id, picture: `${id}.webp`, problem: null })),
 }));
+vi.mock('./env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const HOUR = 3_600_000;

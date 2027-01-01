@@ -93,13 +93,18 @@ describe('AutomationPage', () => {
     expect(within(section).getAllByRole('listitem')).toHaveLength(8);
 
     // The sentence follows at once, the server is asked after the last change
-    const asked = sent.length;
+    const previews = () => sent.filter(({ url }) => url === '/automations/preview');
+    const asked = previews().length;
     for (const time of ['0700', '0800', '0900']) {
       type(screen.getAllByLabelText('Time')[0], time);
     }
     expect(within(section).getByText(/at 09:00, 15:30 and 20:30/)).toBeVisible();
-    await waitFor(() => expect(sent.length).toBeGreaterThan(asked));
-    expect(sent.slice(asked).map(({ body }) => body.schedule[0].times[0])).toEqual(['09:00']);
+    await waitFor(() => expect(previews().length).toBeGreaterThan(asked));
+    expect(
+      previews()
+        .slice(asked)
+        .map(({ body }) => body.schedule[0].times[0])
+    ).toEqual(['09:00']);
     expect(saved()).toHaveLength(0);
   });
 

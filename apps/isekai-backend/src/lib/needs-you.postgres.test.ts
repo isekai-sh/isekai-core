@@ -30,6 +30,7 @@ vi.mock('./agent-request-rows.js', () => ({
   listRequests: async () => ({ items: [], next: null }),
 }));
 vi.mock('./upload-service.js', () => ({ getPublicUrl: (key: string) => key }));
+vi.mock('../queues/deviation-publisher.js', () => ({}));
 
 const HOUR = 60 * 60_000;
 const ago = (ms: number) => new Date(Date.now() - ms);

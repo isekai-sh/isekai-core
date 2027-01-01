@@ -60,13 +60,13 @@ vi.mock('../queues/deviation-publisher.js', () => ({}));
 vi.mock('../lib/forecast.js', async (original) => ({
   ...(await original<typeof import('../lib/forecast.js')>()),
   automationStatuses: async () => mocks.statuses,
+  nextComingItems: mocks.nextComingItems,
 }));
 vi.mock('../queues/thumbnails.js', () => ({}));
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.token }));
 vi.mock('../lib/needs-you.js', () => ({ needsYou: mocks.needsYou }));
 vi.mock('../lib/pause.js', () => ({ getPause: mocks.getPause }));
-vi.mock('../lib/forecast.js', () => ({ nextComingItems: mocks.nextComingItems }));
 vi.mock('../lib/helper-state.js', () => ({
   getHelperState: async () => ({ state: 'silent', lastSeenAt: '2026-12-25T04:00:00Z' }),
 }));
