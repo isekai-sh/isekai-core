@@ -73,9 +73,10 @@ export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
       attemptNumber,
     });
 
-    // Query all files for this deviation
+    // Only files that are confirmed live. Without its original, a file that did not go out
+    // could not be published again.
     const files = await prisma.deviationFile.findMany({
-      where: { deviationId },
+      where: { deviationId, publishState: 'published' },
       include: { variants: true },
     });
 
@@ -153,7 +154,7 @@ export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
 
     // Delete file records (storage tracking removed in open-source version)
     await prisma.deviationFile.deleteMany({
-      where: { deviationId },
+      where: { id: { in: files.map((file) => file.id) } },
     });
 
     logger.info('Storage cleanup completed successfully', {
