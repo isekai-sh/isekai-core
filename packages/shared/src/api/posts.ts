@@ -32,6 +32,18 @@ export type PostState =
   | 'failed'
   | 'trash';
 
+/** The one tab that shows a post in this state. */
+export const TAB_OF_STATE = {
+  review: 'review',
+  ready: 'ready',
+  scheduled: 'coming',
+  sending: 'coming',
+  waiting_helper: 'coming',
+  published: 'published',
+  failed: 'failed',
+  trash: 'trash',
+} as const satisfies Record<PostState, Tab>;
+
 export interface PostProblem {
   text: string;
   /** `edit`: DeviantArt refused the content. `answer`: it may already be live. */
@@ -40,6 +52,12 @@ export interface PostProblem {
   /** Posts with the same group failed for the same cause */
   group: string;
   at: string;
+}
+
+/** What the visual check of a generator said about the image. */
+export interface QualityCheck {
+  passed: boolean;
+  reasons: string[];
 }
 
 /** A post in any list. Times are ISO strings in UTC. */
@@ -75,6 +93,8 @@ export interface PostRow {
   privateCopy: boolean;
   inSales: SaleState | null;
   trashUntil: string | null;
+  /** Null: nothing has checked it */
+  check: QualityCheck | null;
   problem: PostProblem | null;
 }
 
@@ -82,6 +102,9 @@ export interface PostFile {
   id: string;
   name: string;
   picture: string | null;
+  /** The file as it was added. Null once it is removed after publishing. */
+  original: string | null;
+  isVideo: boolean;
   width: number | null;
   height: number | null;
   bytes: number;
@@ -213,6 +236,17 @@ export interface PostIdsInput {
 export interface KeepInput extends PostIdsInput {
   addTags?: string[];
 }
+/** What a post was before it was kept. POST /posts/undo-keep takes it back -> BatchResult */
+export interface KeptBefore {
+  id: string;
+  state: 'review' | 'ready';
+  lookedAt: boolean;
+  tags: string[];
+}
+export type KeepResult = BatchResult & { before: KeptBefore[] };
+export interface UndoKeepInput {
+  items: KeptBefore[];
+}
 /** POST /posts/edit */
 export interface EditInput extends PostIdsInput {
   addTags?: string[];
@@ -220,9 +254,12 @@ export interface EditInput extends PostIdsInput {
   folderIds?: string[];
   description?: string;
 }
-export type EditResult = BatchResult & {
-  before: { id: string; tags: string[]; folderIds: string[]; description: string }[];
-};
+/** The text of a post before an edit. POST /posts/undo-edit takes it back -> BatchResult */
+export type EditedBefore = Pick<PostDetail, 'id' | 'tags' | 'folderIds' | 'description'>;
+export type EditResult = BatchResult & { before: EditedBefore[] };
+export interface UndoEditInput {
+  items: EditedBefore[];
+}
 /** POST /posts/schedule: any future minute, up to MAX_DAYS_AHEAD */
 export interface ScheduleInput {
   items: { id: string; at: string }[];
@@ -230,7 +267,7 @@ export interface ScheduleInput {
 export const MAX_DAYS_AHEAD = 365;
 /** Of /posts/schedule and /posts/unschedule. `at` is null for a post that had no time. */
 export type ScheduleResult = BatchResult & { before: { id: string; at: string | null }[] };
-/** POST /posts/remove */
+/** POST /posts/remove -> BatchResult, with the deleted posts as they were */
 export interface RemoveInput extends PostIdsInput {
   /** Only with one post: the person was warned that it may be live */
   mayBeLive?: boolean;

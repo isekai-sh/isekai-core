@@ -30,6 +30,10 @@
       "types": "./dist/schedule.d.ts",
       "import": "./dist/schedule.js"
     },
+    "./post-text": {
+      "types": "./dist/post-text.d.ts",
+      "import": "./dist/post-text.js"
+    },
     "./redis": {
       "types": "./dist/redis.d.ts",
       "import": "./dist/redis.js"
