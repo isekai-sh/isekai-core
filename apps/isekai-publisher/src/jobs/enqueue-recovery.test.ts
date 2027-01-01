@@ -3,6 +3,7 @@
  * whatever happens to a post on its way out, it is published once or ends with a reason.
  */
 import { publishDeviationJob, PublishDeferredError } from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorCategorizer } from '../lib/error-categorizer.js';
 import { publishBackoff } from '../lib/publish-retry.js';
@@ -13,63 +14,36 @@ const world = vi.hoisted(() => ({
   posts: [] as Row[],
   users: {} as Record<string, Row>,
   automations: [] as Row[],
-  subscriptionJobs: [] as Row[],
+  logs: [] as Row[],
+  occurrences: [] as Row[],
+  jobs: [] as Row[],
   commitFails: false,
-  jobs: new Map<string, Row>(),
+  queued: new Map<string, Row>(),
   queue: 'up' as 'up' | 'down' | 'hangs',
 }));
 
 vi.mock('../db/index.js', async () => {
-  const { memoryDeviations } = await import('../test-helpers/memory-db.js');
-  const prisma: Row = {
-    deviation: memoryDeviations(world),
-    user: { findUnique: async ({ where }: Row) => world.users[where.id] ?? null },
-    automation: {
-      findMany: async () => world.automations,
-      updateMany: async () => ({ count: 1 }),
-    },
-    automationScheduleRule: {
-      findMany: async () => [],
-      updateMany: async () => ({ count: 1 }),
-    },
-    automationScheduleOccurrence: { createMany: async () => ({ count: 1 }) },
-    automationExecutionLog: { create: async () => ({ id: 'log' }), update: async () => ({}) },
-    subscriptionQueue: {
-      create: async ({ data }: Row) => void world.subscriptionJobs.push(data),
-      createMany: async ({ data }: Row) => {
-        world.subscriptionJobs.push(...data);
-        return { count: data.length };
-      },
-      updateMany: async ({ where, data }: Row) => {
-        const found = world.subscriptionJobs.filter((job) => job.deviationId === where.deviationId);
-        found.forEach((job) => Object.assign(job, data));
-        return { count: found.length };
-      },
-    },
-    $transaction: async (callback: (tx: Row) => Promise<unknown>) => {
-      const before = world.posts.map((post) => ({ ...post }));
-      try {
-        const result = await callback(prisma);
-        if (world.commitFails) throw new Error('Transaction expired');
-        return result;
-      } catch (error) {
-        world.posts = before;
-        throw error;
-      }
-    },
-  };
+  const { memoryEngine } = await import('../test-helpers/memory-db.js');
+  const prisma = memoryEngine(world);
+  const transaction = prisma.$transaction;
+  prisma.$transaction = (work: (tx: Row) => Promise<unknown>) =>
+    transaction(async (tx: Row) => {
+      const result = await work(tx);
+      if (world.commitFails) throw new Error('Transaction expired');
+      return result;
+    });
   return { prisma };
 });
 
 vi.mock('../queues/deviation-publisher.js', () => ({
   deviationPublisherQueue: {
     getJob: async (id: string) => {
-      const job = world.jobs.get(id);
+      const job = world.queued.get(id);
       return (
         job && {
           attemptsMade: job.attemptsMade,
           getState: async () => job.state,
-          remove: async () => void world.jobs.delete(id),
+          remove: async () => void world.queued.delete(id),
         }
       );
     },
@@ -77,7 +51,7 @@ vi.mock('../queues/deviation-publisher.js', () => ({
   scheduleDeviation: async (deviationId: string, userId: string, at: Date, uploadMode: string) => {
     if (world.queue === 'down') throw new Error('Queue is down');
     if (world.queue === 'hangs') return new Promise(() => {});
-    world.jobs.set(`deviation-${deviationId}`, {
+    world.queued.set(`deviation-${deviationId}`, {
       state: 'delayed',
       runAt: at.getTime(),
       attemptsMade: 0,
@@ -95,7 +69,7 @@ const wait = (minutes: number) => vi.setSystemTime(Date.now() + minutes * MINUTE
 /** Run a job and then do with it what BullMQ would. */
 async function runJob(id: string) {
   const { prisma } = await import('../db/index.js');
-  const job = world.jobs.get(id)!;
+  const job = world.queued.get(id)!;
   const log = { info() {}, warn() {}, error() {} };
   const limiter = new AdaptiveRateLimiter(null);
   job.state = 'active';
@@ -141,7 +115,7 @@ async function runJob(id: string) {
 }
 
 async function runDueJobs() {
-  for (const [id, job] of world.jobs) {
+  for (const [id, job] of world.queued) {
     if (job.state === 'delayed' && job.runAt <= Date.now()) await runJob(id);
   }
 }
@@ -155,8 +129,8 @@ async function recover() {
 }
 
 async function runScheduler() {
-  const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-  await runAutoSchedulerManually();
+  const { runAutoScheduler } = await import('./auto-scheduler.js');
+  await runAutoScheduler();
 }
 
 function addPost(id: string, fields: Row = {}) {
@@ -176,7 +150,6 @@ function addPost(id: string, fields: Row = {}) {
     createdAt: new Date(),
     uploadMode: 'single',
     files: [{ id: `file-${id}` }],
-    subscriptionQueues: [],
     ...fields,
   };
   world.posts.push(post);
@@ -187,12 +160,26 @@ const findPost = (id: string) => world.posts.find((post) => post.id === id)!;
 const publishingAutomation = () => ({
   id: 'automation',
   userId: 'artist',
+  enabled: true,
+  isExecuting: false,
+  lastExecutionLock: null,
+  runNowPosts: null,
   kind: 'publishing',
   draftSelectionMethod: 'fifo',
+  subscriptionTargetTierNames: [],
   jitterMinSeconds: 0,
   jitterMaxSeconds: 0,
   scheduleRules: [
-    { id: 'rule', type: 'fixed_interval', intervalMinutes: 60, nextRunAt: new Date() },
+    {
+      id: 'rule',
+      automationId: 'automation',
+      enabled: true,
+      type: 'fixed_interval',
+      intervalMinutes: 60,
+      nextRunAt: new Date(),
+      nextRunTimezone: serverTimeZone(),
+      updatedAt: new Date(),
+    },
   ],
   defaultValues: [],
 });
@@ -204,8 +191,8 @@ describe('posts that were scheduled but not queued', () => {
       vi.spyOn(console, method).mockImplementation(() => {});
     }
     publish.mockReset().mockResolvedValue({ deviationId: 'da-1', url: 'https://example.com/1' });
-    world.jobs.clear();
-    Object.assign(world, { posts: [], subscriptionJobs: [], commitFails: false, queue: 'up' });
+    world.queued.clear();
+    Object.assign(world, { posts: [], jobs: [], logs: [], commitFails: false, queue: 'up' });
     world.users = { artist: { id: 'artist', deviantArtAuthState: 'active' } };
     world.automations = [publishingAutomation()];
   });
@@ -222,7 +209,7 @@ describe('posts that were scheduled but not queued', () => {
     await runScheduler();
 
     expect(findPost('post').status).toBe('draft');
-    expect(world.jobs.size).toBe(0);
+    expect(world.queued.size).toBe(0);
   });
 
   it.each(['down', 'hangs'] as const)(
@@ -235,7 +222,7 @@ describe('posts that were scheduled but not queued', () => {
       if (queue === 'down') await run;
       else await vi.advanceTimersByTimeAsync(0);
       expect(findPost('post')).toMatchObject({ status: 'scheduled', retryCount: 0 });
-      expect(world.jobs.size).toBe(0);
+      expect(world.queued.size).toBe(0);
 
       world.queue = 'up';
       wait(10);
@@ -255,12 +242,11 @@ describe('posts that were scheduled but not queued', () => {
   it('still stages a draft for subscribers when the queue is down', async () => {
     addPost('post');
     world.automations[0].kind = 'subscription';
-    world.automations[0].subscriptionDryRun = true;
     world.automations[0].subscriptionTierName = 'Supporters';
     publish.mockResolvedValue({ deviationId: 'stash-1', url: '' });
     world.queue = 'down';
     await runScheduler();
-    expect(world.subscriptionJobs).toHaveLength(1);
+    expect(world.jobs).toHaveLength(1);
 
     world.queue = 'up';
     wait(10);
@@ -270,11 +256,10 @@ describe('posts that were scheduled but not queued', () => {
     expect(publish).toHaveBeenCalledOnce();
   });
 
-  it('returns a draft that Sta.sh refused, with the reason on its subscription', async () => {
+  it('shows a private copy that Sta.sh refused as failed, and why on its run', async () => {
     addPost('post');
     Object.assign(world.automations[0], {
       kind: 'subscription',
-      subscriptionDryRun: true,
       subscriptionTierName: 'Supporters',
     });
     publish.mockRejectedValue(Object.assign(new Error('Title too long'), { status: 400 }));
@@ -284,13 +269,13 @@ describe('posts that were scheduled but not queued', () => {
     await runDueJobs();
 
     expect(findPost('post')).toMatchObject({
-      status: 'draft',
-      stashOnly: false,
+      status: 'failed',
+      stashOnly: true, // A retry must not make it public
       scheduledAt: null,
+      errorMessage: 'Title too long',
     });
-    expect(world.subscriptionJobs).toMatchObject([
-      { status: 'failed', errorMessage: 'Title too long' },
-    ]);
+    expect(world.logs).toMatchObject([{ reasonCode: 'upload_failed' }]);
+    expect(world.jobs).toMatchObject([{ status: 'failed', errorMessage: 'Title too long' }]);
   });
 
   describe.each(['started', 'unknown'])('a draft with a %s file', (publishState) => {
@@ -300,29 +285,37 @@ describe('posts that were scheduled but not queued', () => {
       await runScheduler();
 
       expect(findPost('post').status).toBe('draft');
-      expect(world.jobs.size).toBe(0);
+      expect(world.queued.size).toBe(0);
     });
 
     it.each([
-      ['staged', '900', true],
-      ['staged', '900', false],
-      ['not yet staged', null, true],
-    ])('is not picked by a subscription automation when %s', async (_name, stashItemId, dryRun) => {
+      ['uploaded', '900', false],
+      ['checked', '900', true],
+      ['not uploaded', null, false],
+    ])('is not picked for subscribers when %s', async (_name, stashItemId, isChecked) => {
       Object.assign(world.automations[0], {
         kind: 'subscription',
-        subscriptionDryRun: dryRun,
         subscriptionTierName: 'Supporters',
       });
-      const dryRunDone = { targetTierName: 'Supporters', dryRun: true, status: 'completed' };
       addPost('post', {
         stashItemId,
         files: [{ id: 'file-post', publishState }],
-        subscriptionQueues: dryRun ? [] : [{ ...dryRunDone, targetTierNames: ['Supporters'] }],
       });
+      const jobs = [
+        {
+          id: 'check',
+          deviationId: 'post',
+          targetTierName: 'Supporters',
+          targetTierNames: ['Supporters'],
+          dryRun: true,
+          status: 'completed',
+        },
+      ];
+      world.jobs = isChecked ? jobs : [];
 
       await runScheduler();
 
-      expect(world.subscriptionJobs).toHaveLength(0);
+      expect(world.jobs).toHaveLength(isChecked ? 1 : 0);
       expect(findPost('post').status).toBe('draft');
     });
   });
@@ -350,7 +343,7 @@ describe('posts that were scheduled but not queued', () => {
         executionLockedAt: now,
       });
       const data = { deviationId: 'post', userId: 'artist', uploadMode: 'single' };
-      world.jobs.set('deviation-post', {
+      world.queued.set('deviation-post', {
         state: 'active',
         runAt: 0,
         attemptsMade: 0,
@@ -389,7 +382,7 @@ describe('posts that were scheduled but not queued', () => {
     await recover();
 
     expect(findPost('post').status).toBe('published');
-    expect([...world.jobs.keys()]).toEqual(['deviation-post']);
+    expect([...world.queued.keys()]).toEqual(['deviation-post']);
   });
 });
 
@@ -403,8 +396,8 @@ describe('posts that cannot be published right away', () => {
       vi.spyOn(console, method).mockImplementation(() => {});
     }
     publish.mockReset();
-    world.jobs.clear();
-    Object.assign(world, { posts: [], commitFails: false, queue: 'up' });
+    world.queued.clear();
+    Object.assign(world, { posts: [], jobs: [], logs: [], commitFails: false, queue: 'up' });
     world.users = { artist: { id: 'artist', deviantArtAuthState: 'active' } };
     const now = new Date();
     addPost('post', { status: 'scheduled', scheduledAt: now, actualPublishAt: now });
@@ -417,7 +410,7 @@ describe('posts that cannot be published right away', () => {
   });
 
   function queueJob() {
-    world.jobs.set('deviation-post', {
+    world.queued.set('deviation-post', {
       state: 'delayed',
       runAt: Date.now(),
       attemptsMade: 0,
@@ -430,7 +423,7 @@ describe('posts that cannot be published right away', () => {
   async function live(minutes: number) {
     const { runPastDueRecovery } = await import('./past-due-recovery.js');
     for (let minute = 1; minute <= minutes; minute++) {
-      for (const [id, job] of world.jobs) {
+      for (const [id, job] of world.queued) {
         if (job.state === 'delayed' && job.runAt <= Date.now()) {
           void runJob(id);
           await vi.advanceTimersByTimeAsync(0);
@@ -462,7 +455,7 @@ describe('posts that cannot be published right away', () => {
     await live(44);
     // Recovery ran four times while the job was waiting and did not touch it
     expect(publish).toHaveBeenCalledOnce();
-    expect(world.jobs.get('deviation-post')).toMatchObject({ state: 'delayed', attemptsMade: 0 });
+    expect(world.queued.get('deviation-post')).toMatchObject({ state: 'delayed', attemptsMade: 0 });
     expect(findPost('post')).toMatchObject({ executionLockId: null, retryCount: 0 });
 
     await live(8 * 45 + 10);
@@ -531,7 +524,7 @@ describe('posts that cannot be published right away', () => {
 
     for (let hour = 0; hour < 12; hour++) {
       await live(12);
-      world.jobs.clear();
+      world.queued.clear();
       await live(48);
     }
 
@@ -552,6 +545,6 @@ describe('posts that cannot be published right away', () => {
       executionLockId: null,
       errorMessage: expect.stringContaining('7 tries that did not finish'),
     });
-    expect(['active', 'delayed']).not.toContain(world.jobs.get('deviation-post')?.state);
+    expect(['active', 'delayed']).not.toContain(world.queued.get('deviation-post')?.state);
   });
 });

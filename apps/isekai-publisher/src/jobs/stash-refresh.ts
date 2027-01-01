@@ -1,4 +1,4 @@
-import { NO_FILE_WAS_PUBLISHED } from '@isekai/shared';
+import { NO_FILE_WAS_PUBLISHED, NOT_PAUSED } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { scheduleDeviation } from '../queues/deviation-publisher.js';
 import { runOnCron } from './background.js';
@@ -18,6 +18,7 @@ const BATCH_SIZE = 50;
 export async function refreshOutdatedStashItems(): Promise<void> {
   const isOutdated = {
     status: 'draft' as const,
+    user: { deviantArtAuthState: 'active' as const, ...NOT_PAUSED },
     scheduledAt: null,
     executionLockId: null,
     stashItemId: { not: null },
