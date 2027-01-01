@@ -15,7 +15,7 @@ flowchart LR
     commercial["Commercial queues<br/>Exclusives and subscriptions<br/>Prices, target tiers, dry runs"]
     gallery["Gallery management<br/>DeviantArt folders and contents"]
     accounts["Accounts and administration<br/>OAuth, API keys, auth health<br/>Team and instance settings"]
-    dashboard["Dashboard<br/>Inventory, failures, queues<br/>Automations and active runs"]
+    home["Home<br/>What needs a person<br/>What comes up, what went out"]
 
     generation -->|uploads| artwork
     templates -->|metadata| artwork
@@ -26,17 +26,17 @@ flowchart LR
     artwork -->|published items| commercial
     gallery -->|publishing destinations| artwork
     accounts -.->|account context| artwork
-    artwork -.->|status counts| dashboard
-    automation -.->|enabled rules| dashboard
-    generation -.->|active runs| dashboard
+    artwork -.->|failures, images to review| home
+    automation -.->|next runs, blocked automations| home
+    generation -.->|paused generators, silent servers| home
 
     classDef catalog fill:#e7f5ff,stroke:#1971c2,color:#102a43;
     classDef capability fill:#f8f9fa,stroke:#868e96,color:#212529;
     class artwork catalog;
-    class templates,generation,automation,commercial,gallery,accounts,dashboard capability;
+    class templates,generation,automation,commercial,gallery,accounts,home capability;
 ```
 
-The cards are capabilities within one application. Account context applies across the workspace, and the dashboard reads existing state. The commercial card covers two distinct workflows: exclusive listings for published items, and subscription submission for drafts staged in Sta.sh.
+The cards are capabilities within one application. Account context applies across the workspace, and Home reads existing state. The commercial card covers two distinct workflows: exclusive listings for published items, and subscription submission for drafts staged in Sta.sh.
 
 | Capability                  | Implementation                                                                                                                                                                                                                                                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -47,7 +47,7 @@ The cards are capabilities within one application. Account context applies acros
 | Templates and pricing       | [Templates screen](../apps/isekai-frontend/src/pages/Templates.tsx), [template records](../apps/isekai-backend/src/routes/templates.ts), and [price presets](../apps/isekai-backend/src/routes/price-presets.ts).                                                                                                        |
 | Generation                  | [Connections, recipes, and runs](../apps/isekai-backend/src/routes/generation.ts), [dispatcher](../apps/isekai-publisher/src/queues/generation.ts), and [generation scheduler/monitor](../apps/isekai-publisher/src/jobs/generation-scheduler.ts).                                                                       |
 | Accounts and administration | [OAuth](../apps/isekai-backend/src/routes/auth.ts), [API keys](../apps/isekai-backend/src/routes/api-keys.ts), [admin routes](../apps/isekai-backend/src/routes/admin.ts), and [Settings](../apps/isekai-frontend/src/pages/Settings.tsx).                                                                               |
-| Dashboard                   | [Operational aggregation](../apps/isekai-backend/src/routes/dashboard.ts) and [dashboard screen](../apps/isekai-frontend/src/pages/Dashboard.tsx).                                                                                                                                                                       |
+| Home                        | [Home](../apps/isekai-backend/src/routes/home.ts), [what needs a person](../apps/isekai-backend/src/lib/needs-you.ts), and the [Home page](../apps/isekai-frontend/src/pages/home/HomePage.tsx).                                                                                                                         |
 
 ## Runtime view
 
@@ -160,9 +160,9 @@ Sources: [run creation](../apps/isekai-backend/src/routes/generation.ts), [dispa
 
 ### Observe and maintain the workspace
 
-The dashboard aggregates existing account-scoped catalog, queue, automation, and generation records. Settings exposes account authorization health and admin-only team/instance operations. OAuth establishes browser sessions; API keys authorize external integrations. Background processes refresh tokens, recover interrupted work, remove expired trash, clean up storage, and reconcile thumbnails.
+Home gathers what needs a person, what comes up and what went out in the last 24 hours, each part by itself, so one that fails does not hide the others. Settings exposes account authorization health and admin-only team/instance operations. OAuth establishes browser sessions; API keys authorize external integrations. Background processes refresh tokens, recover interrupted work, remove expired trash, clean up storage, and reconcile thumbnails.
 
-Sources: [dashboard queries](../apps/isekai-backend/src/routes/dashboard.ts), [admin routes](../apps/isekai-backend/src/routes/admin.ts), [authentication middleware](../apps/isekai-backend/src/middleware/auth.ts), [publisher startup](../apps/isekai-publisher/src/index.ts), [media startup](../apps/isekai-publisher/src/media-worker.ts).
+Sources: [Home](../apps/isekai-backend/src/routes/home.ts), [admin routes](../apps/isekai-backend/src/routes/admin.ts), [authentication middleware](../apps/isekai-backend/src/middleware/auth.ts), [publisher startup](../apps/isekai-publisher/src/index.ts), [media startup](../apps/isekai-publisher/src/media-worker.ts).
 
 ## API surfaces beyond the current navigation
 

@@ -15,7 +15,69 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { notBuiltRouter } from '../lib/not-built.js';
+import { Router } from 'express';
+import type { Home, HomePart } from '@isekai/shared/api';
+import { logFailure } from '@isekai/shared/service';
+import { prisma } from '../db/index.js';
+import { nextComingItems } from '../lib/forecast.js';
+import { needsYou } from '../lib/needs-you.js';
+import { findPostRows, tabWhere } from '../lib/post-row.js';
 
-/** The contract is in packages/shared/src/api/home.ts. */
-export const homeRouter = notBuiltRouter('Home');
+const DAY_MS = 24 * 60 * 60_000;
+const COMING_UP = 5;
+const WENT_OUT = 12;
+
+async function wentOut(userId: string): Promise<Home['wentOut']> {
+  const where = {
+    AND: [tabWhere(userId, 'published'), { publishedAt: { gte: new Date(Date.now() - DAY_MS) } }],
+  };
+  const [total, posts] = await Promise.all([
+    prisma.deviation.count({ where }),
+    findPostRows(userId, {
+      where,
+      orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+      take: WENT_OUT,
+    }),
+  ]);
+  return { total, posts };
+}
+
+async function hasPosts(userId: string): Promise<boolean> {
+  return (await prisma.deviation.findFirst({ where: { userId }, select: { id: true } })) !== null;
+}
+
+const router = Router();
+
+/** Every part by itself: one that fails must not take the others with it. */
+router.get('/', async (req, res) => {
+  const userId = req.user!.id;
+  const missing: HomePart[] = [];
+  const load = async <T>(parts: HomePart[], part: Promise<T>): Promise<T | null> => {
+    try {
+      return await part;
+    } catch (error) {
+      missing.push(...parts);
+      logFailure(`[Home] Could not load ${parts.join(' and ')}:`, error);
+      return null;
+    }
+  };
+
+  const [needs, next, out, anyPost] = await Promise.all([
+    load(['needsYou'], needsYou(userId)),
+    load(['comingUp', 'lasts'], nextComingItems(userId, COMING_UP)),
+    load(['wentOut'], wentOut(userId)),
+    load([], hasPosts(userId)),
+  ]);
+  if (needs && !needs.isComplete) missing.push('needsYou');
+
+  res.json({
+    needsYou: needs?.items ?? [],
+    comingUp: next?.items ?? null,
+    lasts: next?.lasts ?? null,
+    wentOut: out,
+    isNew: anyPost === false,
+    missing,
+  } satisfies Home);
+});
+
+export { router as homeRouter };
