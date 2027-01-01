@@ -380,6 +380,28 @@ describe.skipIf(!isConfigured)('data safety', () => {
       await prisma.template.create({ data: { ...own, type: 'tag', name: 't', content: {} } });
       await prisma.apiKey.create({ data: { ...own, name: 'k', keyHash: userId, keyPrefix: 'k' } });
       await prisma.adminRole.create({ data: { ...own, role: 'support', grantedBy: 'x' } });
+      const agentKey = await prisma.agentKey.create({
+        data: {
+          ...own,
+          name: 'k',
+          keyHash: userId,
+          keyPrefix: 'k',
+          expiresAt: new Date(Date.now() + 1e6),
+          accounts: { create: own },
+        },
+      });
+      await prisma.agentRequest.create({
+        data: {
+          ...own,
+          keyId: agentKey.id,
+          requestId: 'r',
+          kind: 'publish_now',
+          expiresAt: new Date(Date.now() + 1e6),
+        },
+      });
+      await prisma.agentActivity.create({
+        data: { keyId: agentKey.id, tool: 't', accounts: { create: own } },
+      });
 
       await publishQueue.add('publish', {}, { jobId: `deviation-${post.id}`, delay: 1e6 });
       await generationQueue.add('dispatch', {}, { jobId: `generation-${run.id}`, delay: 1e6 });
@@ -421,6 +443,42 @@ describe.skipIf(!isConfigured)('data safety', () => {
       expect(await generationQueue.getJob(`generation-${other.runId}`)).toBeDefined();
       expect(await getSession('other')).toMatchObject({ userId: 'other' });
       expect(await prisma.automation.count({ where: { enabled: true } })).toBe(1);
+    });
+
+    it("leaves nothing of the member in someone else's agent key", async () => {
+      const key = await prisma.agentKey.create({
+        data: {
+          userId: 'other',
+          name: 'k',
+          keyHash: 'h',
+          keyPrefix: 'k',
+          expiresAt: new Date(Date.now() + 1e6),
+          accounts: { create: [{ userId: 'artist' }, { userId: 'other' }] },
+        },
+      });
+      const log = (tool: string, accounts: string[]) =>
+        prisma.agentActivity.create({
+          data: {
+            keyId: key.id,
+            tool,
+            accounts: { create: accounts.map((userId) => ({ userId, postIds: [userId] })) },
+          },
+        });
+      await log('only-artist', ['artist']);
+      await log('both', ['artist', 'other']);
+      await log('none', []);
+
+      expect((await remove()).code).toBe(200);
+
+      const left = await prisma.agentActivity.findMany({
+        include: { accounts: true },
+        orderBy: { tool: 'asc' },
+      });
+      expect(left.map((row: any) => [row.tool, row.accounts.map((a: any) => a.userId)])).toEqual([
+        ['both', ['other']],
+        ['none', []],
+      ]);
+      expect(await prisma.agentKeyAccount.findMany()).toMatchObject([{ userId: 'other' }]);
     });
 
     it.each(['users', 'comfy_connections', 'deviations', 'instance_users'])(
