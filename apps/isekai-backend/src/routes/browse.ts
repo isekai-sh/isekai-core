@@ -336,7 +336,7 @@ router.get('/deviation/:deviationId', async (req, res) => {
 
     // Use cache with request coalescing
     // Note: Download URLs are time-limited signed URLs, so we cache download availability but not the URL itself
-    const cacheKey = CacheKeys.browse.deviation(deviationId);
+    const cacheKey = CacheKeys.browse.deviation(user.id, deviationId);
     const result = await RedisCache.getOrFetch(
       cacheKey,
       async () => {

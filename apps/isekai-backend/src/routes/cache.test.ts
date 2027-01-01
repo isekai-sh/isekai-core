@@ -27,6 +27,8 @@ vi.mock('../lib/cache-stats.js', () => ({
   },
 }));
 
+vi.mock('../middleware/auth.js', () => ({ requireAdmin: vi.fn() }));
+
 vi.mock('../lib/redis-client.js', () => ({
   RedisClientManager: {
     isAvailable: vi.fn(),

@@ -195,8 +195,9 @@ export const CacheKeys = {
             offset,
           }),
 
-    deviation: (deviationId: string) =>
-      generateCacheKey(CacheNamespace.DEVIATION, 'global', deviationId),
+    /** Not for all: a post for subscribers looks different to somebody who did not pay */
+    deviation: (userId: string, deviationId: string) =>
+      generateCacheKey(CacheNamespace.DEVIATION, 'user', userId, { deviationId }),
 
     morelikethis: (deviationId: string) =>
       generateCacheKey(CacheNamespace.BROWSE, 'global', `morelikethis:${deviationId}`),
