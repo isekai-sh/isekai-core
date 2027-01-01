@@ -36,15 +36,150 @@ function onlyAdmins({ data }: Context): void {
   if (!data.account.isAdmin) throw new FakeError(403, 'Only admins can do this.');
 }
 
-const upload = (now: Date) => ({
-  id: 'key-1',
-  userId: '',
-  name: 'ComfyUI at home',
-  keyPrefix: 'isk_abcd',
-  lastUsedAt: inMinutes(-12, now),
-  createdAt: inDays(-20, now),
-  revokedAt: null,
+/** What the settings pages keep per account. Made when first asked for. */
+interface Kept {
+  uploadKeys: Record<string, any>[];
+  agentKeys: Record<string, any>[];
+  servers: Record<string, any>[];
+  recipes: Record<string, any>[];
+  runs: Record<string, any>[];
+}
+const kept = new WeakMap<object, Kept>();
+
+const person = ({ data }: Context) => ({
+  id: data.account.id,
+  username: data.account.username,
+  avatarUrl: null,
 });
+
+function settingsOf(context: Context): Kept {
+  const { data, now } = context;
+  let found = kept.get(data);
+  if (found) return found;
+  // The first account of the full world has far more of everything than the second
+  const many = data.posts.length > 250 ? 8 : data.posts.length > 0 ? 1 : 0;
+  const times = <T>(count: number, make: (index: number) => T) =>
+    Array.from({ length: count }, (_, index) => make(index));
+
+  const uploadKeys = times(many * 2, (index) => ({
+    id: `key-${index + 1}`,
+    userId: '',
+    name: index === 0 ? 'ComfyUI at home' : `Browser helper on laptop ${index}`,
+    keyPrefix: 'isk_abcd',
+    lastUsedAt: index % 3 === 2 ? null : inMinutes(-12 - index * 300, now),
+    createdAt: inDays(-20 - index, now),
+    revokedAt: index % 5 === 4 ? inDays(-2, now) : null,
+  }));
+
+  const agentKeys = times(many, (index) =>
+    agentKey(context, {
+      id: `agent-${index + 1}`,
+      name: index === 0 ? 'Claude' : `Claude on another computer ${index}`,
+      expiresAt: inDays(index === 2 ? -1 : 85, now),
+      state: index === 2 ? 'expired' : index === 3 ? 'revoked' : 'active',
+    })
+  );
+
+  const servers = many
+    ? times(many > 1 ? 3 : 1, (index) => ({
+        id: `server-${index + 1}`,
+        name: index === 0 ? 'Studio PC' : `Rented GPU ${index}`,
+        baseUrl: `http://comfy-${index + 1}.example:8188`,
+        enabled: true,
+        lastOkAt: inMinutes(index === 1 ? -900 : -1, now),
+        unreachableSince: index === 1 ? inMinutes(-900, now) : null,
+        lastError: index === 1 ? 'Connection refused' : null,
+        createdAt: inDays(-40, now),
+        updatedAt: inDays(-40, now),
+        _count: { recipes: 2 },
+      }))
+    : [];
+  const recipes = times(many > 1 ? 9 : many, (index) => {
+    const server = servers[index % servers.length];
+    const mode = (['inventory', 'scheduled_batch', 'manual'] as const)[index % 3];
+    return {
+      id: `recipe-${index + 1}`,
+      name: index === 0 ? 'Portrait refill' : `Landscapes and long evening skies ${index}`,
+      description: null,
+      connectionId: server.id,
+      connection: server,
+      enabled: index % 4 !== 3,
+      workflowHash: 'hash',
+      workflowVersion: 1,
+      triggerMode: mode,
+      outputPolicy: mode === 'inventory' ? 'direct_to_draft' : 'manual_review',
+      lowWatermark: 5,
+      targetStock: 10,
+      scheduledQuantity: 4,
+      scheduleTime: mode === 'scheduled_batch' ? '02:00' : null,
+      daysOfWeek: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
+      checkIntervalMinutes: 15,
+      nextRunAt: mode === 'manual' ? null : inMinutes(40 + index * 30, now),
+      pausedAt: index === 1 ? inMinutes(-100, now) : null,
+      pauseReason: index === 1 ? 'The last 3 runs failed. Last error: out of memory' : null,
+      consecutiveFailures: index === 1 ? 3 : 0,
+      nextAttemptAt: null,
+      createdAt: inDays(-30, now),
+      updatedAt: inDays(-3, now),
+      runs: [],
+      activeRunCount: index === 0 ? 1 : 0,
+    };
+  });
+  const runs = times(many > 1 ? 60 : many * 3, (index) => {
+    const recipe = recipes[index % recipes.length];
+    const status = index === 0 ? 'submitted' : index % 7 === 3 ? 'failed' : 'completed';
+    return {
+      id: `run-${index + 1}`,
+      recipeId: recipe.id,
+      outputKey: 'output',
+      status,
+      trigger: 'scheduled',
+      workflowVersion: 1,
+      attempt: index % 7 === 3 ? 2 : 1,
+      comfyPromptId: `prompt-${index + 1}`,
+      errorMessage: status === 'failed' ? 'CUDA out of memory while sampling' : null,
+      submittedAt: inMinutes(-index * 55 - 2, now),
+      completedAt: status === 'submitted' ? null : inMinutes(-index * 55, now),
+      createdAt: inMinutes(-index * 55 - 3, now),
+      recipe: { name: recipe.name, connection: recipe.connection },
+    };
+  });
+
+  found = { uploadKeys, agentKeys, servers, recipes, runs };
+  kept.set(data, found);
+  return found;
+}
+
+function agentKey(context: Context, changes: Record<string, unknown>) {
+  const { now } = context;
+  return {
+    id: 'agent-1',
+    name: 'Claude',
+    creator: person(context),
+    permissions: ['edit', 'schedule', 'publish'],
+    callsPerMinute: 120,
+    postsPerDay: 50,
+    publishNeedsApproval: true,
+    state: 'active',
+    createdAt: inDays(-5, now),
+    expiresAt: inDays(85, now),
+    lastUsedAt: inMinutes(-20, now),
+    revokedAt: null,
+    keyPrefix: 'isa_abcd',
+    postsUsedToday: 4,
+    accounts: [{ ...person(context), optedOutAt: null }],
+    ...changes,
+  };
+}
+
+const byId = <T extends Record<string, any>>(list: T[], id: string): T => {
+  const found = list.find((item) => item.id === id);
+  if (!found) throw notFound();
+  return found;
+};
+const without = (list: Record<string, any>[], id: string) => {
+  list.splice(list.indexOf(byId(list, id)), 1);
+};
 
 export const settingsRoutes: Routes = {
   'GET /config/instance': () => ({
@@ -71,82 +206,112 @@ export const settingsRoutes: Routes = {
     const [post] = data.posts;
     return someConnections({
       lastImage: post ? { at: post.addedAt, post: toRow(post) } : null,
-      helper: { state: 'connected', lastSeenAt: inMinutes(-3, now) },
+      helper: post
+        ? { state: 'connected', lastSeenAt: inMinutes(-3, now) }
+        : { state: 'never', lastSeenAt: null },
     });
   },
-  'GET /api-keys': ({ now }) => ({ apiKeys: [upload(now)] }),
-  'POST /api-keys': ({ body, world, now }) => ({
-    ...upload(now),
-    id: `key-${++world.counter}`,
-    name: body.name,
-    key: 'isk_only_an_example',
-  }),
-  'DELETE /api-keys/:id': () => undefined,
-  'DELETE /api-keys/:id/permanent': () => undefined,
+  'GET /api-keys': (context) => ({ apiKeys: settingsOf(context).uploadKeys }),
+  'POST /api-keys': (context) => {
+    const { world, body, now } = context;
+    const made = {
+      id: `new-key-${++world.counter}`,
+      userId: '',
+      name: body.name,
+      keyPrefix: 'isk_only',
+      lastUsedAt: null,
+      createdAt: now.toISOString(),
+      revokedAt: null,
+    };
+    settingsOf(context).uploadKeys.unshift(made);
+    return { ...made, key: 'isk_only_an_example_not_a_real_key_0123456789' };
+  },
+  'DELETE /api-keys/:id': (context) => {
+    byId(settingsOf(context).uploadKeys, context.params.id).revokedAt = context.now.toISOString();
+  },
+  'DELETE /api-keys/:id/permanent': (context) => {
+    without(settingsOf(context).uploadKeys, context.params.id);
+  },
 
-  'GET /agent-keys': ({ data, now }) => ({
-    keys: [
-      {
-        id: 'agent-1',
-        name: 'Claude',
-        creator: { id: data.account.id, username: data.account.username, avatarUrl: null },
-        permissions: ['edit', 'schedule', 'publish'],
-        callsPerMinute: 60,
-        postsPerDay: 100,
-        publishNeedsApproval: true,
-        state: 'active',
-        createdAt: inDays(-5, now),
-        expiresAt: inDays(85, now),
-        lastUsedAt: inMinutes(-20, now),
-        revokedAt: null,
-        keyPrefix: 'isa_abcd',
-        postsUsedToday: 4,
-        accounts: [
-          {
-            id: data.account.id,
-            username: data.account.username,
-            avatarUrl: null,
-            optedOutAt: null,
-          },
-        ],
-      },
-    ],
+  'GET /agent-keys': (context) => ({ keys: settingsOf(context).agentKeys }),
+  'POST /agent-keys': (context) => {
+    const { world, body, now } = context;
+    const { accountIds: _covered, expiresAt, ...fields } = body;
+    const made = agentKey(context, {
+      ...fields,
+      id: `new-agent-${++world.counter}`,
+      expiresAt: expiresAt ?? inDays(90, now),
+      createdAt: now.toISOString(),
+      lastUsedAt: null,
+      postsUsedToday: 0,
+    });
+    settingsOf(context).agentKeys.unshift(made);
+    return { ...made, key: 'isa_only_an_example_not_a_real_key_0123456789' };
+  },
+  'PATCH /agent-keys/:id': (context) => {
+    const { accountIds: _covered, ...fields } = context.body;
+    return Object.assign(byId(settingsOf(context).agentKeys, context.params.id), fields);
+  },
+  'GET /agent-keys/accounts': ({ world, data }) => ({
+    accounts: (data.account.isAdmin ? world.accounts : [{ account: data.account }]).map(
+      ({ account }) => ({ id: account.id, username: account.username, avatarUrl: null })
+    ),
   }),
-  'GET /agent-keys/accounts': ({ data }) => ({
-    accounts: [{ id: data.account.id, username: data.account.username, avatarUrl: null }],
+  'GET /agent-keys/covering': (context) => ({
+    keys:
+      context.data.posts.length > 250
+        ? [
+            agentKey(context, {
+              id: 'agent-of-another',
+              name: "kenji's helper",
+              creator: { id: 'account-kenji', username: 'kenji', avatarUrl: null },
+              permissions: ['edit'],
+            }),
+          ]
+        : [],
   }),
-  'GET /agent-keys/covering': () => ({ keys: [] }),
   'GET /agent-keys/:id/activity': ({ data, now }) => ({
-    activity: [
-      {
-        id: 'activity-1',
-        tool: 'schedule_posts',
-        result: 'done',
-        message: '4 posts scheduled',
-        createdAt: inMinutes(-20, now),
-        finishedAt: inMinutes(-20, now),
-        accounts: [
-          {
-            id: data.account.id,
-            username: data.account.username,
-            avatarUrl: null,
-            postIds: data.posts.slice(0, 4).map(({ id }) => id),
-            refusedPostIds: [],
-          },
-        ],
-      },
-    ],
+    activity: data.posts.slice(0, data.posts.length > 250 ? 30 : 1).map((post, index) => ({
+      id: `activity-${index + 1}`,
+      tool: index % 2 ? 'search_posts' : 'schedule_posts',
+      result: index % 5 === 4 ? 'refused' : 'done',
+      message: index % 5 === 4 ? 'The daily limit of posts is used up' : null,
+      createdAt: inMinutes(-20 - index * 75, now),
+      finishedAt: inMinutes(-20 - index * 75, now),
+      accounts: [{ ...person({ data } as Context), postIds: [post.id], refusedPostIds: [] }],
+    })),
     nextCursor: null,
   }),
-  'DELETE /agent-keys/:id': () => undefined,
+  'DELETE /agent-keys/:id': (context) => {
+    const key = byId(settingsOf(context).agentKeys, context.params.id);
+    Object.assign(key, { state: 'revoked', revokedAt: context.now.toISOString() });
+  },
   'DELETE /agent-keys/:id/accounts/me': () => undefined,
 
-  'GET /agent-requests': ({ data, query }) => ({
-    items: data.requests
-      .filter(({ state }) => !query.get('state') || state === query.get('state'))
-      .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting')),
-    next: null,
-  }),
+  'GET /agent-requests': ({ data, query, now }) => {
+    if (data.posts.length > 250 && data.requests.length === 1) {
+      // A history to look at
+      const states = ['done', 'refused', 'expired', 'done', 'failed', 'cancelled'] as const;
+      data.requests.push(
+        ...states.map((state, index) => ({
+          ...data.requests[0],
+          id: `${data.account.username}-old-${index}`,
+          posts: data.posts.slice(index, index + (index === 0 ? 30 : 1)).map(toRow),
+          state,
+          createdAt: inDays(-index - 1, now),
+          expiresAt: inDays(-index, now),
+          decidedBy: state === 'expired' ? null : data.account.username,
+          text: state === 'failed' ? 'DeviantArt was down' : null,
+        }))
+      );
+    }
+    return {
+      items: data.requests
+        .filter(({ state }) => !query.get('state') || state === query.get('state'))
+        .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting')),
+      next: null,
+    };
+  },
   'POST /agent-requests/:id/approve': (context) => decide(context, 'done'),
   'POST /agent-requests/:id/refuse': (context) => decide(context, 'refused'),
 
@@ -177,9 +342,85 @@ export const settingsRoutes: Routes = {
     return undefined;
   },
 
-  'GET /generation/connections': () => ({ connections: [] }),
-  'GET /generation/recipes': () => ({ recipes: [], availableStock: 0 }),
-  'GET /generation/runs': () => ({ runs: [], hasMore: false, nextCursor: null }),
+  'GET /generation/connections': (context) => ({ connections: settingsOf(context).servers }),
+  'POST /generation/connections': (context) => {
+    const { body, world, now } = context;
+    const at = now.toISOString();
+    const server = {
+      ...body,
+      id: `new-server-${++world.counter}`,
+      lastOkAt: null,
+      unreachableSince: null,
+      lastError: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    settingsOf(context).servers.push(server);
+    return { connection: server };
+  },
+  'PATCH /generation/connections/:id': (context) => ({
+    connection: Object.assign(byId(settingsOf(context).servers, context.params.id), context.body),
+  }),
+  'DELETE /generation/connections/:id': (context) => {
+    without(settingsOf(context).servers, context.params.id);
+  },
+  'POST /generation/connections/:id/test': () => ({ ok: true, latencyMs: 24, details: null }),
+  'GET /generation/connections/:id/report': ({ now }) => ({
+    report: {
+      queue: { available: true, running: 1, pending: 0 },
+      logs: {
+        available: true,
+        entries: [{ timestamp: now.toISOString(), message: 'got prompt' }],
+      },
+    },
+  }),
+  'GET /generation/recipes': (context) => ({
+    recipes: settingsOf(context).recipes,
+    availableStock: context.data.posts.filter(({ state }) => state === 'ready').length,
+  }),
+  'GET /generation/recipes/:id': (context) => ({
+    recipe: { ...byId(settingsOf(context).recipes, context.params.id), workflow: {} },
+  }),
+  'PATCH /generation/recipes/:id': (context) => ({
+    recipe: Object.assign(byId(settingsOf(context).recipes, context.params.id), context.body),
+  }),
+  'POST /generation/recipes/:id/resume': (context) => ({
+    recipe: Object.assign(byId(settingsOf(context).recipes, context.params.id), {
+      pausedAt: null,
+      pauseReason: null,
+    }),
+  }),
+  'POST /generation/recipes/:id/run': () => ({ runs: [] }),
+  'DELETE /generation/recipes/:id': (context) => {
+    without(settingsOf(context).recipes, context.params.id);
+  },
+  'GET /generation/runs': (context) => {
+    const active = context.query.get('scope') === 'active';
+    const runs = settingsOf(context).runs.filter(
+      ({ status }) => (status === 'queued' || status === 'submitted') === active
+    );
+    const from = Number(context.query.get('cursor') ?? 0);
+    const limit = Number(context.query.get('limit') ?? 25);
+    const more = from + limit < runs.length;
+    return {
+      runs: runs.slice(from, from + limit),
+      hasMore: more,
+      nextCursor: more ? String(from + limit) : null,
+    };
+  },
+  'GET /generation/runs/:id/report': ({ params, now }) => ({
+    report: {
+      runId: params.id,
+      promptId: 'prompt-1',
+      state: 'completed',
+      queuePosition: null,
+      connectionName: 'Studio PC',
+      events: [
+        { type: 'completed', message: 'Finished', timestamp: now.toISOString(), traceback: [] },
+      ],
+      logs: { available: true, entries: [] },
+    },
+  }),
 
   'GET /admin/team': (context) => {
     onlyAdmins(context);
@@ -216,6 +457,20 @@ export const settingsRoutes: Routes = {
   },
   'GET /admin/account-health': (context) => {
     onlyAdmins(context);
-    return { checkedAt: context.now.toISOString(), accounts: [] };
+    return {
+      checkedAt: context.now.toISOString(),
+      accounts: context.world.accounts.map(({ account }, index) => ({
+        id: account.id,
+        username: account.username,
+        avatarUrl: null,
+        needsReauth: index === 1,
+        lastValidatedAt: inMinutes(-40, context.now),
+        failureCode: index === 1 ? 'invalid_grant' : null,
+        failureAt: index === 1 ? inDays(-2, context.now) : null,
+        scheduledCount: 14,
+        enabledAutomationCount: 2,
+      })),
+    };
   },
+  'DELETE /admin/team/:id': () => ({ success: true, message: '', cleanup: null }),
 };

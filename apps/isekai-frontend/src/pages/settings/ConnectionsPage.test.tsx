@@ -15,394 +15,151 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
+import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
+import { signInToFakeApi } from '@/test-helpers/fake-api';
+import { toRow } from '@/fixtures/rows';
+import { connectionKeys } from '@/lib/query-keys';
 import ConnectionsPage from './ConnectionsPage';
-import { apiKeys } from '@/lib/api/keys';
-import { useToast } from '@/hooks/use-toast';
+import { serverAddress } from './connections/address';
 
-vi.mock('@/lib/api/keys');
-vi.mock('@/hooks/use-toast');
-
-describe('ConnectionsPage', () => {
-  const mockToast = vi.fn();
-  const mockApiKeys = [
-    {
-      id: 'key1',
-      name: 'ComfyUI Desktop',
-      keyPrefix: 'isk_abc',
-      revokedAt: null,
-      lastUsedAt: '2025-01-15T10:00:00Z',
-      createdAt: '2025-01-01T10:00:00Z',
-    },
-    {
-      id: 'key2',
-      name: 'ComfyUI Laptop',
-      keyPrefix: 'isk_xyz',
-      revokedAt: null,
-      lastUsedAt: null,
-      createdAt: '2025-01-10T10:00:00Z',
-    },
-    {
-      id: 'key3',
-      name: 'Old Key',
-      keyPrefix: 'isk_old',
-      revokedAt: '2025-01-14T10:00:00Z',
-      lastUsedAt: '2025-01-12T10:00:00Z',
-      createdAt: '2024-12-01T10:00:00Z',
-    },
-  ];
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(useToast).mockReturnValue({
-      toast: mockToast,
-      toasts: [],
-      dismiss: vi.fn(),
-    });
+/** Which way the browser lets a page copy */
+function clipboard(writeText: (() => Promise<void>) | undefined, execCommand: () => boolean) {
+  Object.defineProperty(navigator, 'clipboard', {
+    value: writeText && { writeText },
+    configurable: true,
   });
+  document.execCommand = vi.fn(execCommand);
+}
 
-  it('should render loading state', () => {
-    vi.mocked(apiKeys.list).mockImplementation(
-      () => new Promise(() => {}) // Never resolves
+async function makeUploadKey(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'Create a key for ComfyUI' }));
+  await user.click(screen.getByRole('button', { name: 'Create key' }));
+  return within(await screen.findByRole('dialog', { name: 'Your new upload key' }));
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('copying a new key (M26)', () => {
+  it('never says "Copied" when the browser refused, and leaves the key selected', async () => {
+    signInToFakeApi();
+    const user = userEvent.setup();
+    clipboard(
+      () => Promise.reject(new Error('denied')),
+      () => false
     );
-
-    const { container } = render(<ConnectionsPage />);
-
-    expect(screen.getByRole('heading', { name: 'API Keys' })).toBeInTheDocument();
-    const spinner = container.querySelector('.animate-spin');
-    expect(spinner).toBeInTheDocument();
-  });
-
-  it('should render empty state when no API keys exist', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-
     render(<ConnectionsPage />);
 
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
+    const dialog = await makeUploadKey(user);
+    await user.click(dialog.getByRole('button', { name: 'Copy key' }));
 
-    expect(screen.getByText('Create your first API key to get started')).toBeInTheDocument();
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Copying did not work');
+    expect(dialog.queryByText('Copied')).not.toBeInTheDocument();
+    const field = dialog.getByLabelText('Upload key') as HTMLTextAreaElement;
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(field.value);
   });
 
-  it('should render API keys list with correct data', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('ComfyUI Desktop')).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('ComfyUI Laptop')).toBeInTheDocument();
-    expect(screen.getByText('Old Key')).toBeInTheDocument();
-    expect(screen.getAllByText('Active')).toHaveLength(2);
-    expect(screen.getByText('Revoked')).toBeInTheDocument();
-  });
-
-  it('should display active key count in header', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/2 active/)).toBeInTheDocument();
-    });
-  });
-
-  it('should display last used timestamps correctly', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Never')).toBeInTheDocument();
-    });
-  });
-
-  it('should open create dialog when Create API Key button is clicked', async () => {
+  it('copies over plain HTTP, where there is no clipboard object', async () => {
+    signInToFakeApi();
     const user = userEvent.setup();
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-
+    clipboard(undefined, () => true);
     render(<ConnectionsPage />);
 
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
+    const dialog = await makeUploadKey(user);
+    await user.click(dialog.getByRole('button', { name: 'Copy key' }));
+
+    expect(await dialog.findByText('Copied')).toBeInTheDocument();
+    expect(document.execCommand).toHaveBeenCalledWith('copy');
+  });
+});
+
+describe('connecting an agent', () => {
+  it('makes a key and hands over the command, once', async () => {
+    const { sent } = signInToFakeApi();
+    const user = userEvent.setup();
+    render(<ConnectionsPage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Connect an agent' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Automations' }));
+    await user.click(screen.getByRole('button', { name: 'Create key and show command' }));
+
+    const command = (await screen.findByLabelText('Command')) as HTMLTextAreaElement;
+    expect(command.value).toBe(
+      'claude mcp add --transport http isekai https://isekai.example/mcp --header "Authorization: Bearer isa_only_an_example_not_a_real_key_0123456789"'
+    );
+    const created = sent.find(({ method, url }) => method === 'POST' && url === '/agent-keys');
+    expect(created?.body).toMatchObject({
+      name: 'Claude',
+      accountIds: ['account-mira'],
+      permissions: ['edit', 'schedule', 'publish', 'automations'],
+      publishNeedsApproval: true,
     });
-
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(
-      screen.getByText('Give your API key a descriptive name to help identify it later')
-    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByLabelText('Command')).not.toBeInTheDocument();
   });
 
-  it('should create new API key successfully', async () => {
+  it('asks before an account leaves the key of somebody else', async () => {
+    const { sent } = signInToFakeApi();
     const user = userEvent.setup();
-    const newKey = {
-      id: 'key4',
-      name: 'New Key',
-      key: 'isk_newapikey123456789',
-      keyPrefix: 'isk_new',
-      revokedAt: null,
-      lastUsedAt: null,
-      createdAt: new Date().toISOString(),
+    render(<ConnectionsPage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Remove my account' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('cannot be added to that key again');
+    expect(sent.some(({ method }) => method === 'DELETE')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Remove my account' }));
+
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          method: 'DELETE',
+          url: '/agent-keys/agent-of-another/accounts/me',
+        })
+      )
+    );
+  });
+});
+
+describe('images from ComfyUI', () => {
+  it('turns "waiting" into "received" when the first image arrives', async () => {
+    const { data } = signInToFakeApi();
+    const posts = data.posts;
+    data.posts = [];
+    const { queryClient } = render(<ConnectionsPage />);
+    expect(await screen.findByText('Waiting for the first image...')).toBeInTheDocument();
+
+    data.posts = [posts[0]];
+    await queryClient.invalidateQueries({ queryKey: connectionKeys.all });
+
+    expect(await screen.findByText('Received')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: toRow(posts[0]).title })).toBeInTheDocument();
+  });
+
+  it('gives the address that the app itself reaches', () => {
+    const connections = {
+      uploadAddress: 'http://behind-a-proxy:4000',
+      helper: { state: 'never' as const, lastSeenAt: null },
+      lastImage: null,
     };
-
-    vi.mocked(apiKeys.list)
-      .mockResolvedValueOnce({ apiKeys: [] })
-      .mockResolvedValueOnce({ apiKeys: [newKey] });
-    vi.mocked(apiKeys.create).mockResolvedValue(newKey);
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    // Open create dialog
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    // Fill in name
-    const nameInput = screen.getByPlaceholderText('e.g., ComfyUI Desktop');
-    await user.type(nameInput, 'New Key');
-
-    // Submit
-    const submitButton = screen.getByRole('button', { name: 'Create' });
-    await user.click(submitButton);
-
-    await waitFor(() => {
-      expect(apiKeys.create).toHaveBeenCalledWith({ name: 'New Key' });
-    });
-
-    // Should show the key display dialog
-    await waitFor(() => {
-      expect(
-        screen.getByText('Copy this key now - it will never be shown again')
-      ).toBeInTheDocument();
-    });
-
-    expect(screen.getByDisplayValue('isk_newapikey123456789')).toBeInTheDocument();
-    expect(mockToast).toHaveBeenCalledWith({
-      title: 'API Key Created',
-      description: 'Save it now - it will not be shown again',
-    });
+    expect(serverAddress(connections, 'https://art.example.test/api')).toBe(
+      'https://art.example.test'
+    );
+    expect(serverAddress(connections, '/api')).toBe('http://behind-a-proxy:4000');
   });
+});
 
-  it('should disable create button when name is empty', async () => {
-    const user = userEvent.setup();
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
+it('revokes an upload key only after the question', async () => {
+  const { sent } = signInToFakeApi();
+  const user = userEvent.setup();
+  render(<ConnectionsPage />);
 
-    render(<ConnectionsPage />);
+  await user.click(await screen.findByRole('button', { name: 'Revoke ComfyUI at home' }));
+  expect(sent.some(({ method }) => method === 'DELETE')).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Revoke key' }));
 
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    const submitButton = screen.getByRole('button', { name: 'Create' });
-    expect(submitButton).toBeDisabled();
-  });
-
-  it('should copy API key to clipboard', async () => {
-    const user = userEvent.setup();
-    const newKey = {
-      id: 'key4',
-      name: 'New Key',
-      key: 'isk_newapikey123456789',
-      keyPrefix: 'isk_new',
-      revokedAt: null,
-      lastUsedAt: null,
-      createdAt: new Date().toISOString(),
-    };
-
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-    vi.mocked(apiKeys.create).mockResolvedValue(newKey);
-
-    // Mock clipboard API
-    const writeTextMock = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      value: {
-        writeText: writeTextMock,
-      },
-      writable: true,
-      configurable: true,
-    });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    // Create a key
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    const nameInput = screen.getByPlaceholderText('e.g., ComfyUI Desktop');
-    await user.type(nameInput, 'New Key');
-
-    const submitButton = screen.getByRole('button', { name: 'Create' });
-    await user.click(submitButton);
-
-    // Wait for key display dialog
-    await waitFor(() => {
-      expect(
-        screen.getByText('Copy this key now - it will never be shown again')
-      ).toBeInTheDocument();
-    });
-
-    // Click copy button
-    const copyButtons = screen.getAllByRole('button');
-    const copyButton = copyButtons.find((btn) => btn.querySelector('.lucide-copy'));
-    await user.click(copyButton!);
-
-    expect(writeTextMock).toHaveBeenCalledWith('isk_newapikey123456789');
-    expect(mockToast).toHaveBeenCalledWith({
-      title: 'Copied',
-      description: 'API key copied to clipboard',
-    });
-  });
-
-  it('should show error toast when create fails', async () => {
-    const user = userEvent.setup();
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-    vi.mocked(apiKeys.create).mockRejectedValue(new Error('Failed to create API key'));
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    const nameInput = screen.getByPlaceholderText('e.g., ComfyUI Desktop');
-    await user.type(nameInput, 'New Key');
-
-    const submitButton = screen.getByRole('button', { name: 'Create' });
-    await user.click(submitButton);
-
-    await waitFor(() => {
-      expect(mockToast).toHaveBeenCalledWith({
-        title: 'Error',
-        description: 'Failed to create API key',
-        variant: 'destructive',
-      });
-    });
-  });
-
-  it('should render revoke button for active keys', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('ComfyUI Desktop')).toBeInTheDocument();
-    });
-
-    // Check that revoke buttons exist for active keys
-    const revokeButtons = screen.getAllByRole('button', { name: 'Revoke API key' });
-
-    // Should have 2 revoke buttons (for 2 active keys)
-    expect(revokeButtons.length).toBe(2);
-  });
-
-  it('should only offer permanent delete for revoked keys', async () => {
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Old Key')).toBeInTheDocument();
-    });
-
-    const revokedRow = screen.getByRole('row', { name: /Old Key/ });
-    expect(
-      within(revokedRow).getByRole('button', { name: 'Delete API key permanently' })
-    ).toBeInTheDocument();
-    expect(
-      within(revokedRow).queryByRole('button', { name: 'Revoke API key' })
-    ).not.toBeInTheDocument();
-  });
-
-  it('should close dialogs when cancel is clicked', async () => {
-    const user = userEvent.setup();
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    // Open and close create dialog
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    const cancelButton = screen.getByRole('button', { name: 'Cancel' });
-    await user.click(cancelButton);
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    });
-  });
-
-  it('should close key display dialog when Done is clicked', async () => {
-    const user = userEvent.setup();
-    const newKey = {
-      id: 'key4',
-      name: 'New Key',
-      key: 'isk_newapikey123456789',
-      keyPrefix: 'isk_new',
-      revokedAt: null,
-      lastUsedAt: null,
-      createdAt: new Date().toISOString(),
-    };
-
-    vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: [] });
-    vi.mocked(apiKeys.create).mockResolvedValue(newKey);
-
-    render(<ConnectionsPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('No API keys yet')).toBeInTheDocument();
-    });
-
-    // Create a key
-    const createButton = screen.getByRole('button', { name: /Create API Key/i });
-    await user.click(createButton);
-
-    const nameInput = screen.getByPlaceholderText('e.g., ComfyUI Desktop');
-    await user.type(nameInput, 'New Key');
-
-    const submitButton = screen.getByRole('button', { name: 'Create' });
-    await user.click(submitButton);
-
-    await waitFor(() => {
-      expect(
-        screen.getByText('Copy this key now - it will never be shown again')
-      ).toBeInTheDocument();
-    });
-
-    // Click Done
-    const doneButton = screen.getByRole('button', { name: 'Done' });
-    await user.click(doneButton);
-
-    await waitFor(() => {
-      expect(
-        screen.queryByText('Copy this key now - it will never be shown again')
-      ).not.toBeInTheDocument();
-    });
-  });
+  await waitFor(() =>
+    expect(sent).toContainEqual(
+      expect.objectContaining({ method: 'DELETE', url: '/api-keys/key-1' })
+    )
+  );
 });

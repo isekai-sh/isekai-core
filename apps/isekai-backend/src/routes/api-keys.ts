@@ -92,11 +92,11 @@ router.delete('/:id', async (req, res) => {
   });
 
   if (!apiKey) {
-    throw new AppError(404, 'API key not found');
+    throw new AppError(404, 'Upload key not found');
   }
 
   if (apiKey.revokedAt !== null) {
-    throw new AppError(400, 'API key already revoked');
+    throw new AppError(400, 'This upload key is already revoked');
   }
 
   // Soft delete by setting revokedAt
@@ -121,7 +121,7 @@ router.delete('/:id/permanent', async (req, res) => {
   });
 
   if (!apiKey) {
-    throw new AppError(404, 'API key not found');
+    throw new AppError(404, 'Upload key not found');
   }
 
   // Hard delete - permanently remove from database

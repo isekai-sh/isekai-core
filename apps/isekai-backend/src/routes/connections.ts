@@ -15,7 +15,37 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { notBuiltRouter } from '../lib/not-built.js';
+import { Router, type Request } from 'express';
+import type { Connections } from '@isekai/shared/api';
+import { getHelperState } from '../lib/helper-state.js';
+import { findPostRows } from '../lib/post-row.js';
 
 /** The contract is in packages/shared/src/api/connections.ts. */
-export const connectionsRouter = notBuiltRouter('Connections');
+const router = Router();
+
+/** Where this server was reached, which is what a tool on the same network can use too. */
+function serverAddress(req: Request): string {
+  const host = req.get('x-forwarded-host')?.split(',')[0].trim() || req.get('host');
+  return `${req.protocol}://${host}`;
+}
+
+router.get('/', async (req, res) => {
+  const userId = req.user!.id;
+  const [helper, [image]] = await Promise.all([
+    getHelperState(userId),
+    // Only uploads with an upload key carry how they are to be reviewed
+    findPostRows(userId, {
+      where: { ingestSource: { in: ['manual_review', 'direct_to_draft'] } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 1,
+    }),
+  ]);
+  const answer: Connections = {
+    uploadAddress: serverAddress(req),
+    helper,
+    lastImage: image ? { at: image.addedAt, post: image } : null,
+  };
+  res.json(answer);
+});
+
+export { router as connectionsRouter };

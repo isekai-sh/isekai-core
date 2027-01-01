@@ -162,7 +162,7 @@ export function GenerationRecipeDialog({
           <DialogHeader>
             <DialogTitle>{recipe ? 'Edit generator' : 'New generator'}</DialogTitle>
             <DialogDescription>
-              Store an API-format ComfyUI workflow and choose when Core should request it.
+              Give it a ComfyUI workflow and choose when Isekai should run it.
             </DialogDescription>
           </DialogHeader>
 
@@ -173,15 +173,15 @@ export function GenerationRecipeDialog({
                 id="generator-name"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                placeholder="Portrait draft refill"
+                placeholder="Portrait refill"
                 required
               />
             </div>
             <div className="space-y-2">
-              <Label>ComfyUI connection</Label>
+              <Label>ComfyUI server</Label>
               <Select value={connectionId} onValueChange={setConnectionId}>
                 <SelectTrigger>
-                  <SelectValue placeholder="Select a server" />
+                  <SelectValue placeholder="Choose a server" />
                 </SelectTrigger>
                 <SelectContent>
                   {connections.map((connection) => (
@@ -237,7 +237,7 @@ export function GenerationRecipeDialog({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label>Trigger</Label>
+              <Label>When it runs</Label>
               <Select
                 value={triggerMode}
                 onValueChange={(value) => changeTrigger(value as GenerationTriggerMode)}
@@ -246,15 +246,15 @@ export function GenerationRecipeDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="manual">Manual only</SelectItem>
-                  <SelectItem value="inventory">Keep drafts stocked</SelectItem>
-                  <SelectItem value="scheduled_inventory">Scheduled stock check</SelectItem>
-                  <SelectItem value="scheduled_batch">Scheduled fixed batch</SelectItem>
+                  <SelectItem value="manual">Only when you press Generate now</SelectItem>
+                  <SelectItem value="inventory">Whenever Ready runs low</SelectItem>
+                  <SelectItem value="scheduled_inventory">Daily, if Ready runs low</SelectItem>
+                  <SelectItem value="scheduled_batch">Daily, a fixed number</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>Output destination</Label>
+              <Label>New images go</Label>
               <Select
                 value={outputPolicy}
                 onValueChange={(value) => setOutputPolicy(value as GenerationOutputPolicy)}
@@ -264,8 +264,8 @@ export function GenerationRecipeDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="manual_review">Review queue</SelectItem>
-                  <SelectItem value="direct_to_draft">Direct to draft</SelectItem>
+                  <SelectItem value="manual_review">To Review first</SelectItem>
+                  <SelectItem value="direct_to_draft">Straight to Ready</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -274,13 +274,13 @@ export function GenerationRecipeDialog({
           {usesInventory && (
             <div className="grid gap-4 rounded-lg border p-4 sm:grid-cols-3">
               <NumberField
-                label="Draft threshold"
+                label="When Ready is below"
                 value={lowWatermark}
                 min={0}
                 onChange={setLowWatermark}
               />
               <NumberField
-                label="Generate amount"
+                label="Generate this many"
                 value={targetStock}
                 min={1}
                 onChange={setTargetStock}
@@ -310,7 +310,7 @@ export function GenerationRecipeDialog({
               </div>
               {triggerMode === 'scheduled_batch' && (
                 <NumberField
-                  label="Images per scheduled run"
+                  label="Images each time"
                   value={scheduledQuantity}
                   min={1}
                   onChange={setScheduledQuantity}
@@ -321,8 +321,10 @@ export function GenerationRecipeDialog({
 
           <div className="flex items-center justify-between rounded-lg border p-3">
             <div>
-              <Label htmlFor="generator-enabled">Enable generator</Label>
-              <p className="text-xs text-muted-foreground">Manual runs work even while disabled.</p>
+              <Label htmlFor="generator-enabled">Switched on</Label>
+              <p className="text-xs text-muted-foreground">
+                Generate now works also while it is off.
+              </p>
             </div>
             <Switch id="generator-enabled" checked={enabled} onCheckedChange={setEnabled} />
           </div>

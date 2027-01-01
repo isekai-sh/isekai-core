@@ -14,6 +14,7 @@ import {
   type GenerationRunEvent,
   type GenerationRunReport,
 } from '@/lib/api/generation';
+import { logClock } from './run-words';
 import { formatServerDateTime } from '@/lib/timezone';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -54,9 +55,9 @@ function timeLabel(value: string | null): string {
 }
 
 function stateLabel(report: GenerationRunReport): string {
-  if (report.state === 'not_submitted') return 'Core queue';
+  if (report.state === 'not_submitted') return 'Waiting in Isekai';
   if (report.state === 'not_found') return 'Not found';
-  return report.state;
+  return report.state.charAt(0).toUpperCase() + report.state.slice(1);
 }
 
 export function GenerationRunLogDialog({
@@ -111,7 +112,7 @@ export function GenerationRunLogDialog({
     () =>
       report?.logs.entries
         .map((entry) => {
-          const time = entry.timestamp?.slice(11, 19) ?? '--:--:--';
+          const time = logClock(entry.timestamp);
           return `[${time}] ${entry.message.replace(/\n+$/g, '')}`;
         })
         .join('\n') ?? '',
@@ -124,7 +125,7 @@ export function GenerationRunLogDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-3xl overflow-hidden">
+      <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Terminal className="h-5 w-5 text-primary" />
@@ -150,7 +151,7 @@ export function GenerationRunLogDialog({
             </Badge>
             {report?.queuePosition && (
               <span className="text-sm text-muted-foreground">
-                Queue position {report.queuePosition}
+                Position in line: {report.queuePosition}
               </span>
             )}
             {report && (
@@ -171,7 +172,7 @@ export function GenerationRunLogDialog({
           Prompt: {report?.promptId ?? run?.comfyPromptId ?? 'Not submitted yet'}
         </div>
 
-        <ScrollArea className="h-[60vh] pr-4">
+        <ScrollArea className="h-[60vh] min-w-0 pr-4">
           {error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
               {error}

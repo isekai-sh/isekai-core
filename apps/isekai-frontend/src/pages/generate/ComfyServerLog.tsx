@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { generation, type ComfyConnectionReport } from '@/lib/api/generation';
+import { logClock } from './run-words';
 import { cn } from '@/lib/utils';
 
 function messageFrom(error: unknown): string {
@@ -62,7 +63,7 @@ export function ComfyServerLog({
       report?.logs.entries
         .slice(-100)
         .map((entry) => {
-          const time = entry.timestamp?.slice(11, 19) ?? '--:--:--';
+          const time = logClock(entry.timestamp);
           return `[${time}] ${entry.message.replace(/\n+$/g, '')}`;
         })
         .join('\n') ?? '',
@@ -74,7 +75,7 @@ export function ComfyServerLog({
   }, [terminalText]);
 
   return (
-    <section className="overflow-hidden rounded-lg border bg-black/60">
+    <section className="min-w-0 overflow-hidden rounded-lg border bg-black/60">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-white/80">
           <span className="relative flex h-2 w-2 shrink-0">

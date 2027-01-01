@@ -215,7 +215,9 @@ describe('templates routes', () => {
 
       (prisma.template.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow('Template not found');
+      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow(
+        'This saved text was not found. It may have been deleted.'
+      );
     });
 
     it("should not allow accessing another user's template", async () => {
@@ -228,7 +230,9 @@ describe('templates routes', () => {
 
       (prisma.template.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow('Template not found');
+      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow(
+        'This saved text was not found. It may have been deleted.'
+      );
     });
   });
 
@@ -498,7 +502,9 @@ describe('templates routes', () => {
 
       (prisma.template.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('PATCH', '/:id', req, res)).rejects.toThrow('Template not found');
+      await expect(callRoute('PATCH', '/:id', req, res)).rejects.toThrow(
+        'This saved text was not found. It may have been deleted.'
+      );
     });
 
     it('should update updatedAt timestamp', async () => {
@@ -572,7 +578,9 @@ describe('templates routes', () => {
 
       (prisma.template.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Template not found');
+      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
+        'This saved text was not found. It may have been deleted.'
+      );
     });
 
     it("should not allow deleting another user's template", async () => {
@@ -586,7 +594,9 @@ describe('templates routes', () => {
       // Prisma query with userId filter returns null
       (prisma.template.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Template not found');
+      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
+        'This saved text was not found. It may have been deleted.'
+      );
       expect(prisma.template.delete).not.toHaveBeenCalled();
     });
   });

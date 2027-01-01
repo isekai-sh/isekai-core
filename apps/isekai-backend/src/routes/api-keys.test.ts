@@ -426,7 +426,7 @@ describe('api-keys route', () => {
 
       (prisma.apiKey.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('API key not found');
+      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Upload key not found');
     });
 
     it("should throw 404 when trying to revoke another user's key", async () => {
@@ -440,7 +440,7 @@ describe('api-keys route', () => {
       // Prisma query with userId filter returns null
       (prisma.apiKey.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('API key not found');
+      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Upload key not found');
     });
 
     it('should throw 400 when API key already revoked', async () => {
@@ -465,7 +465,7 @@ describe('api-keys route', () => {
       (prisma.apiKey.findFirst as any).mockResolvedValue(revokedKey);
 
       await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
-        'API key already revoked'
+        'This upload key is already revoked'
       );
     });
 

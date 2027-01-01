@@ -82,7 +82,7 @@ router.get('/:id', async (req, res) => {
   });
 
   if (!template) {
-    throw new AppError(404, 'Template not found');
+    throw new AppError(404, 'This saved text was not found. It may have been deleted.');
   }
 
   res.json({
@@ -123,7 +123,7 @@ router.patch('/:id', async (req, res) => {
   });
 
   if (!template) {
-    throw new AppError(404, 'Template not found');
+    throw new AppError(404, 'This saved text was not found. It may have been deleted.');
   }
 
   const data = updateTemplateSchema.parse(req.body);
@@ -154,7 +154,7 @@ router.delete('/:id', async (req, res) => {
   });
 
   if (!template) {
-    throw new AppError(404, 'Template not found');
+    throw new AppError(404, 'This saved text was not found. It may have been deleted.');
   }
 
   await prisma.template.delete({ where: { id } });

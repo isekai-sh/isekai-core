@@ -15,8 +15,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { DescriptionTemplateSelector } from '@/components/TemplateSelector';
+import { notify } from '@/components/shared/notify';
 import { Textarea } from '@/components/ui/textarea';
+import { SavedMenu, savedTextOf } from './SavedMenu';
 
 interface DescriptionFieldProps {
   value: string;
@@ -32,7 +33,17 @@ export function DescriptionField({ value, onChange }: DescriptionFieldProps) {
         onChange={(event) => onChange(event.target.value)}
         rows={5}
       />
-      <DescriptionTemplateSelector onSelect={onChange} />
+      <SavedMenu
+        kind="description"
+        onPick={(saved) => {
+          const text = savedTextOf(saved);
+          onChange(text);
+          // Picking one must never lose what the artist wrote
+          if (value.trim() && value !== text) {
+            notify('Description replaced', { undo: async () => onChange(value) });
+          }
+        }}
+      />
     </div>
   );
 }
