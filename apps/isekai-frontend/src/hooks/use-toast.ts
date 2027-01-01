@@ -19,8 +19,22 @@ import * as React from 'react';
 
 import type { ToastActionElement, ToastProps } from '@/components/ui/toaster';
 
-const TOAST_LIMIT = 1;
-const TOAST_REMOVE_DELAY = 1000000;
+const TOAST_LIMIT = 3;
+/** Long enough to fade out */
+const TOAST_REMOVE_DELAY = 300;
+
+/** The newest is last. Over the limit the oldest one goes, but an error only if all are errors. */
+function withinLimit(toasts: ToasterToast[]): ToasterToast[] {
+  const kept = [...toasts];
+  while (kept.filter(({ open }) => open !== false).length > TOAST_LIMIT) {
+    const oldest = kept.findIndex(
+      ({ open, variant }) => open !== false && variant !== 'destructive'
+    );
+    // The new one is always shown
+    kept.splice(oldest === -1 || oldest === kept.length - 1 ? 0 : oldest, 1);
+  }
+  return kept;
+}
 
 type ToasterToast = ToastProps & {
   id: string;
@@ -90,7 +104,7 @@ export const reducer = (state: State, action: Action): State => {
     case 'ADD_TOAST':
       return {
         ...state,
-        toasts: [action.toast, ...state.toasts].slice(0, TOAST_LIMIT),
+        toasts: withinLimit([...state.toasts, action.toast]),
       };
 
     case 'UPDATE_TOAST':
@@ -198,4 +212,9 @@ function useToast() {
   };
 }
 
-export { useToast, toast };
+/** Ids of the messages on the screen, the newest last */
+function openToasts(): string[] {
+  return memoryState.toasts.filter(({ open }) => open).map(({ id }) => id);
+}
+
+export { useToast, toast, openToasts };
