@@ -62,6 +62,8 @@ const DAY = 24 * 60 * 60_000;
 /** The session of a browser */
 const idOf = ({ cookie }: Browser) => /s:([^.]+)/.exec(decodeURIComponent(cookie))![1];
 const SECRET = 'secret-of-kenji';
+/** When everything of kenji was last changed, for the routes that compare it */
+const VERSION = new Date(Date.now() - DAY).toISOString();
 const inDays = (days: number) => new Date(Date.now() + days * DAY);
 
 /** A fixed id, because many routes want a UUID. */
@@ -93,6 +95,8 @@ const KENJI = {
   request: uuid('request'),
   folder: uuid('folder'),
   member: uuid('member'),
+  /** Of mira, and allowed to act for kenji */
+  adminKey: uuid('admin-key'),
 };
 const POSTS = [
   KENJI.review,
@@ -128,7 +132,7 @@ const BODY = {
   tags: ['taken'],
   description: 'taken',
   url: 'https://www.deviantart.com/kenji/art/Taken-1',
-  version: inDays(-1).toISOString(),
+  version: VERSION,
   filename: 'a.png',
   originalFilename: 'a.png',
   contentType: 'image/png',
@@ -170,7 +174,7 @@ const BODY = {
   content: { tags: ['taken'] },
   connectionId: KENJI.connection,
   baseUrl: 'http://127.0.0.1:1',
-  workflow: { '1': { class_type: 'SaveImage', inputs: {} } },
+  workflow: { '1': { class_type: 'IsekaiUpload', inputs: {} } },
   accountId: KENJI.account,
   until: null,
 };
@@ -179,6 +183,8 @@ const BODIES: Record<string, object> = {
   'POST /api/agent-keys': { name: 'taken', accountIds: [KENJI.account] },
   'PATCH /api/agent-keys/:id': { accountIds: [KENJI.account] },
   'PUT /api/generation/connections/:id': { name: 'taken', baseUrl: 'http://127.0.0.1:1' },
+  'POST /api/posts': { title: 'taken', destination: 'ready', uploadId: uuid('upload') },
+  'PATCH /api/posts/:id': { title: 'taken', version: VERSION },
   'POST /api/posts/schedule': { items: POSTS.map((id) => ({ id, at: BODY.scheduledAt })) },
   'POST /api/posts/remove': { ids: POSTS },
   'POST /api/posts/keep': { ids: POSTS, addTags: ['taken'] },
@@ -187,6 +193,41 @@ const BODIES: Record<string, object> = {
   'POST /api/automations/:id/state': { on: false },
   'POST /api/automations/:id/run': { posts: 1 },
   'PUT /api/pause': { until: null },
+  'POST /api/subscription-queue/:id/complete': {
+    clientId: 'helper',
+    result: { selectedTierNames: [SECRET] },
+  },
+  'POST /api/cache/invalidate': { pattern: 'isekai:v1:browse:*' },
+};
+/** What a route without a body needs to be asked */
+const QUERIES: Record<string, string> = {
+  'GET /api/posts/times': `from=${inDays(0).toISOString()}&to=${inDays(3).toISOString()}`,
+  'GET /api/sale-queue/next': 'clientId=helper',
+  'GET /api/subscription-queue/next': 'clientId=helper',
+  'GET /api/browse/tags/search': 'tag_name=taken',
+};
+/** Public lists of DeviantArt, the same for everyone. The second account gets them from the cache. */
+const SHARED = new Set([
+  'GET /api/deviantart/categories',
+  'GET /api/browse/tags/search',
+  'GET /api/browse/morelikethis/:deviationId',
+  'GET /api/browse/topics/list',
+  'GET /api/browse/toptopics',
+  'GET /api/browse/trendingtags',
+]);
+/** Counts and times, which do not name what they are about */
+const ANSWERS_DIFFER = new Set([
+  'GET /api/posts/counts',
+  'GET /api/posts/times',
+  'GET /api/pause',
+  'GET /api/connections',
+  'GET /api/agent-requests/count',
+  'POST /api/automations/preview',
+]);
+/** Setups that return the body */
+const BODIES_OF_SETUPS = new Set(['POST /api/uploads/complete', 'PUT /api/automations/:id']);
+const ADDRESSES: Record<string, string> = {
+  'GET /api/browse/:mode': '/api/browse/user-gallery?username=kenji',
 };
 
 describe.skipIf(!isConfigured)('accounts', () => {
@@ -300,6 +341,7 @@ describe.skipIf(!isConfigured)('accounts', () => {
         ...text,
         draftSelectionMethod: 'fifo',
         enabled: true,
+        updatedAt: VERSION,
         saleQueuePresetId: KENJI.preset,
         scheduleRules: {
           create: { id: KENJI.rule, type: 'fixed_time', timeOfDay: '10:30' },
@@ -316,6 +358,7 @@ describe.skipIf(!isConfigured)('accounts', () => {
           id,
           ...own,
           status,
+          updatedAt: VERSION,
           title: SECRET,
           description: SECRET,
           tags: [SECRET],
@@ -430,6 +473,82 @@ describe.skipIf(!isConfigured)('accounts', () => {
     });
   }
 
+  const isWaitingForHelper = {
+    status: 'processing',
+    processingBy: 'helper',
+    lockedAt: new Date(),
+  };
+  const sale = (data: object) => () => prisma.saleQueue.updateMany({ data });
+  const subscription = (data: object) => () => prisma.subscriptionQueue.updateMany({ data });
+  const readyFile = (data: object) => () =>
+    prisma.deviationFile.update({ where: { id: KENJI.file }, data });
+  const mayBeForSale = async () => {
+    await prisma.saleQueue.deleteMany();
+    await prisma.deviation.update({
+      where: { id: KENJI.published },
+      data: { deviationUrl: 'https://www.deviantart.com/kenji/art/Own-1' },
+    });
+  };
+  const isPaused = (postingPausedUntil: Date | null) => () =>
+    prisma.user.update({
+      where: { id: KENJI.account },
+      data: { postingPausedAt: inDays(-1), postingPausedUntil },
+    });
+  const coveredByAdmin = () =>
+    prisma.agentKey.create({
+      data: {
+        id: KENJI.adminKey,
+        userId: uuid('mira'),
+        name: SECRET,
+        keyHash: `${SECRET} of mira`,
+        keyPrefix: 'isa_',
+        expiresAt: inDays(1),
+        accounts: { create: { userId: KENJI.account } },
+      },
+    });
+  /** What has to be true before a route does anything for kenji. May return the body for it. */
+  const SETUPS: Record<string, (browser: Browser) => Promise<unknown>> = {
+    'PUT /api/automations/:id': async (browser) => {
+      const { body } = await browser.get(`/api/automations/${KENJI.automation}`, KENJI.account);
+      return { ...BODY, version: body.version };
+    },
+    'POST /api/posts/:id/retry-subscriber': subscription({ status: 'failed' }),
+    'GET /api/pause': isPaused(null),
+    'DELETE /api/pause': isPaused(null),
+    'POST /api/sales': mayBeForSale,
+    'POST /api/sale-queue': mayBeForSale,
+    'POST /api/sales/retry-failed': sale({ status: 'failed' }),
+    'POST /api/sales/:id/retry': sale({ status: 'failed' }),
+    'POST /api/sale-queue/:id/heartbeat': sale(isWaitingForHelper),
+    'POST /api/sale-queue/:id/complete': sale(isWaitingForHelper),
+    'POST /api/sale-queue/:id/fail': sale(isWaitingForHelper),
+    'POST /api/sale-queue/cleanup': sale(isWaitingForHelper),
+    'GET /api/subscription-queue/next': () =>
+      prisma.deviation.update({ where: { id: KENJI.ready }, data: { stashItemId: '1' } }),
+    'POST /api/subscription-queue/:id/heartbeat': subscription(isWaitingForHelper),
+    'POST /api/subscription-queue/:id/complete': subscription(isWaitingForHelper),
+    'POST /api/subscription-queue/:id/fail': subscription(isWaitingForHelper),
+    'GET /api/connections': () =>
+      prisma.user.update({ where: { id: KENJI.account }, data: { helperLastSeenAt: new Date() } }),
+    'GET /api/agent-requests': () =>
+      prisma.agentRequest.updateMany({ data: { details: { fingerprints: {} } } }),
+    'POST /api/deviations/:id/confirm-live': readyFile({ publishState: 'unknown' }),
+    'POST /api/deviations/:id/publish-again': readyFile({ publishState: 'unknown' }),
+    'PATCH /api/deviations/:id/files/reorder': readyFile({ sortOrder: 5 }),
+    'GET /api/agent-keys/covering': coveredByAdmin,
+    'DELETE /api/agent-keys/:id/accounts/me': coveredByAdmin,
+    'DELETE /api/price-presets/:id': () => prisma.saleQueue.deleteMany(),
+    'DELETE /api/generation/connections/:id': () => prisma.generationRecipe.deleteMany(),
+    'POST /api/uploads/complete': async () => {
+      const storageKey = `deviations/${KENJI.account}/upload---a.png`;
+      s3.put(storageKey);
+      await prisma.storageDeletion.create({
+        data: { storageKey, nextAttemptAt: inDays(1) },
+      });
+      return { ...BODY, fileId: uuid('new-file'), storageKey };
+    },
+  };
+
   let tables: string[];
   /** Everything stored that has to do with kenji, in the database and in Redis. */
   async function traces(): Promise<string[]> {
@@ -468,11 +587,10 @@ describe.skipIf(!isConfigured)('accounts', () => {
       browser = new Browser(base);
     });
 
+    let session: string;
     async function reset() {
-      const id = browser.cookie && `sess:${idOf(browser)}`;
-      const session = id && (await redis.get(id));
       await clear();
-      if (session) await redis.set(id, session);
+      if (session) await redis.set(`sess:${idOf(browser)}`, session);
       await addAccount('mira', 'admin');
       await addAccount('kenji');
       await addAccount('yuki');
@@ -480,19 +598,26 @@ describe.skipIf(!isConfigured)('accounts', () => {
       tokens.length = 0;
     }
 
+    const isForAdmins = ({ path }: AppRoute) => /^\/api\/(admin|cache)(\/|$)/.test(path);
+
     /** The route with every id of kenji that could fit, in the address and in the body. */
-    async function callAs(username: string, { method, path }: AppRoute) {
+    async function callAs(username: string, { method, path }: AppRoute, prepared: unknown) {
+      const name = `${method} ${path}`;
+      const body = method === 'GET' ? undefined : (prepared ?? BODIES[name] ?? BODY);
       const addresses = path.includes(':')
         ? Object.values(KENJI).map((id) => path.replace(/:\w+/g, id))
         : [path];
       const answers = [];
-      for (const address of addresses) {
-        answers.push(
-          await browser.send(method, address, {
-            account: uuid(username),
-            body: method === 'GET' ? undefined : (BODIES[`${method} ${path}`] ?? BODY),
-          })
+      for (const plain of ADDRESSES[name] ? [ADDRESSES[name]] : addresses) {
+        const address = QUERIES[name] ? `${plain}?${QUERIES[name]}` : plain;
+        const answer = await browser.send(method, address, { account: uuid(username), body });
+        const sent = address + JSON.stringify(body);
+        const text = JSON.stringify(answer.body) ?? '';
+        /** What it says about kenji that was not in the request */
+        const told = [SECRET, 'da-kenji', ...Object.values(KENJI)].filter(
+          (mark) => text.includes(mark) && !sent.includes(mark)
         );
+        answers.push({ ...answer, text, told });
       }
       return answers;
     }
@@ -504,23 +629,34 @@ describe.skipIf(!isConfigured)('accounts', () => {
         await browser.login({ intent: 'add' });
       }
       expect(await browser.accounts()).toEqual(['mira', 'kenji', 'yuki']);
-      const reached: string[] = [];
+      session = (await redis.get(`sess:${idOf(browser)}`))!;
+      const unreached: string[] = [];
 
       for (const route of routes) {
         const name = `${route.method} ${route.path}`;
         await reset();
+        const body = BODIES_OF_SETUPS.has(name)
+          ? await SETUPS[name](browser)
+          : void (await SETUPS[name]?.(browser));
         const before = await traces();
         expect(before.length).toBeGreaterThan(30);
 
-        const answers = await callAs('yuki', route);
+        const answers = await callAs('yuki', route, body);
         expect({ name, signedOut: answers.filter(({ status }) => status === 401) }).toEqual({
           name,
           signedOut: [],
         });
-        expect({
-          name,
-          leaks: answers.filter(({ body }) => JSON.stringify(body)?.includes(SECRET)),
-        }).toEqual({ name, leaks: [] });
+        // A post of another account in the same session may be opened there
+        const leaks = answers.filter(
+          ({ told, body: said }) => told.length > 0 && said.code !== 'other_account'
+        );
+        expect({ name, leaks }).toEqual({ name, leaks: [] });
+        if (isForAdmins(route)) {
+          expect({ name, statuses: [...new Set(answers.map(({ status }) => status))] }).toEqual({
+            name,
+            statuses: [403],
+          });
+        }
         const after = await traces();
         expect({
           name,
@@ -532,21 +668,27 @@ describe.skipIf(!isConfigured)('accounts', () => {
           tokens: [],
         });
 
-        // The same calls do work for kenji, or the test above would say nothing
-        const own = await callAs('kenji', route);
-        const hasWorked = own.some(
-          ({ status, body }) => status < 300 && JSON.stringify(body)?.includes(SECRET)
-        );
-        if (hasWorked || (await traces()).join() !== before.join() || tokens.length > 0) {
-          reached.push(name);
+        // The same calls do work for who may make them, or the test above would say nothing
+        const usedTokens = tokens.splice(0).length > 0;
+        const own = await callAs(isForAdmins(route) ? 'mira' : 'kenji', route, body);
+        const isOther = ({ status, text }: (typeof own)[number], index: number) =>
+          status < 300 && text !== answers[index].text;
+        const hasWorked = own.some(({ status, told }) => status < 300 && told.length > 0);
+        if (
+          !hasWorked &&
+          !((ANSWERS_DIFFER.has(name) || isForAdmins(route)) && own.some(isOther)) &&
+          tokens.length === 0 &&
+          !(SHARED.has(name) && usedTokens) &&
+          (await traces()).join() === before.join()
+        ) {
+          unreached.push(
+            `${name}: ${own.map(({ status, text }) => `${status} ${text.slice(0, 200)}`)}`
+          );
         }
       }
 
-      const unreached = routes
-        .map(({ method, path }) => `${method} ${path}`)
-        .filter((name) => !reached.includes(name));
-      // Named in the message, to see what a changed route needs in BODIES
-      expect(reached.length, `Said nothing about: ${unreached.join(', ')}`).toBeGreaterThan(60);
+      // Such a route needs an entry in BODIES, QUERIES or SETUPS
+      expect(unreached).toEqual([]);
     }, 600_000);
   });
 
