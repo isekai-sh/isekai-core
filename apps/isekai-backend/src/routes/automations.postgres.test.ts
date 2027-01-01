@@ -45,6 +45,7 @@ const other = vi.hoisted(() => ({
 }));
 vi.mock('../lib/forecast.js', () => ({
   automationStatuses: async () => other.statuses,
+  readyLasts: async () => ({ left: 7, perDay: 2, until: null }),
   previewAutomation: other.preview,
 }));
 vi.mock('../lib/pause.js', () => ({ assertNotPaused: other.assertNotPaused }));
@@ -52,7 +53,10 @@ vi.mock('../lib/post-row.js', async () => {
   const { prisma } = await import('../db/index.js');
   const find = (query: object) => prisma.deviation.findMany({ ...query, select: { id: true } });
   return {
-    tabWhere: (userId: string, status: 'published' | 'failed') => ({ userId, status }),
+    tabWhere: (userId: string, tab: 'published' | 'failed' | 'coming') => ({
+      userId,
+      status: tab === 'coming' ? 'scheduled' : tab,
+    }),
     postRowsByIds: async (userId: string, ids: string[]) => {
       const rows = await find({ where: { userId, id: { in: ids } } });
       return ids.flatMap((id) => rows.find((row) => row.id === id) ?? []);
@@ -626,7 +630,8 @@ describe.skipIf(!databaseUrl)('automations', () => {
       block: null,
       warning: 'Few',
     });
-    const { automations } = (await call('GET', '/automations')).body;
+    const { automations, lasts } = (await call('GET', '/automations')).body;
+    expect(lasts).toEqual({ left: 7, perDay: 2, until: null });
     expect(automations).toMatchObject([
       { id: soon.id, warning: 'Few', block: null },
       { id: late.id, block, nextAt: '2027-01-03T00:00:00.000Z' },
@@ -782,6 +787,8 @@ describe.skipIf(!databaseUrl)('automations', () => {
           taken: 6,
           wentOut: 2,
           failed: 1,
+          // And one was taken back to Ready since
+          onTheWay: 2,
           outcome: 'partly',
           reason: { code: 'other', text: '1 post could not be published.' },
         },

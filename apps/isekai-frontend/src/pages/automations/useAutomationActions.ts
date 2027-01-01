@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import type { AutomationList, AutomationRow } from '@isekai/shared/api';
 import { notify } from '@/components/shared/notify';
 import { automations } from '@/lib/api/automations';
@@ -14,6 +15,7 @@ export function showAutomation(client: QueryClient, row: AutomationRow): void {
     if (!data) return data;
     const isKnown = data.automations.some(({ id }) => id === row.id);
     return {
+      ...data,
       automations: isKnown
         ? data.automations.map((other) => (other.id === row.id ? row : other))
         : [...data.automations, row],
@@ -32,6 +34,7 @@ export function stateText(row: AutomationRow): string {
 /** What the switch and the menu of an automation do. Each says what happened. */
 export function useAutomationActions() {
   const client = useQueryClient();
+  const navigate = useNavigate();
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const failed = (row: AutomationRow, error: unknown) =>
@@ -77,9 +80,9 @@ export function useAutomationActions() {
       try {
         const copy = await automations.duplicate(row.id);
         showAutomation(client, copy);
-        notify(`Copied as "${copy.name}". The copy is off.`, {
-          link: { to: `/automations/${copy.id}`, label: 'Open' },
-        });
+        notify(`This is the copy of ${row.name}. It is off until you turn it on.`);
+        // A copy is made to be changed
+        navigate(`/automations/${copy.id}`);
       } catch (error) {
         failed(row, error);
       }
@@ -96,7 +99,11 @@ export function useAutomationActions() {
       await automations.remove(row.id);
       client.setQueryData<AutomationList>(
         automationKeys.list,
-        (data) => data && { automations: data.automations.filter(({ id }) => id !== row.id) }
+        (data) =>
+          data && {
+            ...data,
+            automations: data.automations.filter(({ id }) => id !== row.id),
+          }
       );
       notify(`${row.name} is deleted`);
       void refreshPosts(client);

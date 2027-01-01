@@ -28,6 +28,7 @@ vi.mock('../db/index.js', () => ({
       count: vi.fn(),
       updateMany: vi.fn(),
     },
+    automation: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   },
 }));
@@ -229,6 +230,39 @@ describe('subscription queue routes', () => {
     expect(tx.deviation.update).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(204);
   });
+
+  it.each([
+    ['in another order', ['Tall', 'Grande'], true],
+    ['others by now', ['Tall', 'Venti'], false],
+  ])(
+    'sends a checked image only if its automation has the same tiers: %s',
+    async (_, saved, isSent) => {
+      const job = { ...queueItem, automationId: 'a1', targetTierName: 'Tall' };
+      (prisma.subscriptionQueue.findFirst as any).mockResolvedValue({
+        ...job,
+        targetTierNames: ['Grande', 'Tall'],
+      });
+      (prisma.automation.findFirst as any).mockResolvedValue({
+        subscriptionTargetTierNames: saved,
+      });
+      const createMany = vi.fn().mockResolvedValue({ count: 1 });
+      const tx = {
+        subscriptionQueue: { updateMany: vi.fn().mockResolvedValue({ count: 1 }), createMany },
+      };
+      (prisma.$transaction as any).mockImplementation((callback: any) => callback(tx));
+      await callRoute(
+        'POST',
+        '/:id/complete',
+        createMockRequest({
+          user,
+          params: { id: job.id },
+          body: { clientId: 'chrome-1', result: { selectedTierNames: ['Grande', 'Tall'] } },
+        }),
+        createMockResponse()
+      );
+      expect(createMany).toHaveBeenCalledTimes(isSent ? 1 : 0);
+    }
+  );
 
   it('marks the deviation published only after a live job completes', async () => {
     (prisma.subscriptionQueue.findFirst as any).mockResolvedValue({ ...queueItem, dryRun: false });

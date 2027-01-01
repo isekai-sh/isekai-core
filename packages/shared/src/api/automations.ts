@@ -94,6 +94,8 @@ export interface AutomationRow extends AutomationInput {
 /** GET /automations. Those that are on come first, by their next time. */
 export interface AutomationList {
   automations: AutomationRow[];
+  /** The same as in Coming up. Null if none is on, or nobody knows when posting goes on. */
+  lasts: Lasts | null;
 }
 /** PUT /automations/:id -> AutomationRow, or 409 `changed` with the current one in `automation` */
 export type AutomationUpdate = AutomationInput & { version: string };

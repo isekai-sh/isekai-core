@@ -15,22 +15,27 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { Pause, Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { AutomationRow } from '@isekai/shared/api';
+import type { AutomationRow, Lasts } from '@isekai/shared/api';
+import { postsPerDay } from '@isekai/shared/automation-text';
 import { ErrorState } from '@/components/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { PauseDialog } from '@/components/shared/PauseDialog';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import { useCounts } from '@/hooks/useCounts';
 import { automations } from '@/lib/api/automations';
 import { livePolling } from '@/lib/query-client';
 import { automationKeys } from '@/lib/query-keys';
+import { LastsText } from '@/pages/posts/coming/LastsText';
 import { AutomationMenu } from './AutomationMenu';
 import { AutomationStatus, LastRun, Notice } from './AutomationStatus';
+import { MoreImages } from './MoreImages';
 import { useAutomationActions } from './useAutomationActions';
 
 export const AUTOMATION_TABS = [
@@ -87,9 +92,55 @@ export default function AutomationsPage() {
           action={<NewAutomation />}
         />
       ) : (
-        <AutomationList rows={rows} />
+        <>
+          <Summary rows={rows} lasts={query.data.lasts} />
+          <AutomationList rows={rows} />
+        </>
       )}
     </>
+  );
+}
+
+/** The one that takes most images, if there is a choice. */
+function largest(rows: AutomationRow[]): { name: string; perDay: number } | null {
+  const active = rows
+    .filter(({ on }) => on)
+    .map(({ name, schedule }) => ({ name, perDay: postsPerDay(schedule) }))
+    .sort((a, b) => b.perDay - a.perDay);
+  return active.length > 1 && active[0].perDay > active[1].perDay ? active[0] : null;
+}
+
+/** How long it can go on like this, who takes the most, and how to stop all of it. */
+function Summary({ rows, lasts }: { rows: AutomationRow[]; lasts: Lasts | null }) {
+  const { data: counts } = useCounts();
+  const [isPausing, setPausing] = useState(false);
+  const most = largest(rows);
+  const perDay = most && Math.round(most.perDay);
+  return (
+    <div className="-mt-2 mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+      <div className="min-w-0 flex-1 basis-64">
+        <p>
+          <LastsText lasts={lasts} />
+        </p>
+        {most && (
+          <p className="text-muted-foreground [overflow-wrap:anywhere]">
+            {most.name} takes the most: {perDay ? `about ${perDay} a day` : 'less than 1 a day'}.
+          </p>
+        )}
+      </div>
+      {lasts?.left === 0 && <MoreImages />}
+      {(counts?.paused || rows.some(({ on }) => on)) && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-11 sm:h-8"
+          onClick={() => setPausing(true)}
+        >
+          <Pause /> {counts?.paused ? 'Change the pause' : 'Pause posting'}
+        </Button>
+      )}
+      {isPausing && <PauseDialog onClose={() => setPausing(false)} />}
+    </div>
   );
 }
 

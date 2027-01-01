@@ -19,11 +19,9 @@ import type { RunRow } from '@isekai/shared/api';
 
 export const count = (number: number, one: string) => `${number} ${one}${number === 1 ? '' : 's'}`;
 
-const ON_ITS_WAY = ['scheduled', 'sending', 'waiting_helper'];
-
 /** What came of a run: "2 of 5 went out, 1 failed, 2 still to come" */
 export function runText(run: RunRow): string {
-  const { outcome, wanted, taken, wentOut, failed, missed, sample } = run;
+  const { outcome, wanted, taken, wentOut, failed, onTheWay, missed, sample } = run;
   if (outcome === 'working') {
     return taken > 0 ? `${taken} of ${wanted} taken so far` : 'Starts within a minute';
   }
@@ -31,18 +29,17 @@ export function runText(run: RunRow): string {
   if (outcome === 'skipped') return 'Skipped';
   if (!run.detailed) return taken > 0 ? `${count(taken, 'image')} taken` : 'Nothing was posted';
 
-  const left = taken - wentOut - failed;
-  const isComing =
-    left > 0 &&
-    // The sample does not show all of a large run
-    (sample.length < taken || sample.some(({ state }) => ON_ITS_WAY.includes(state)));
-  if (isComing && wentOut + failed === 0) return `${left} of ${wanted} on the way`;
+  if (onTheWay > 0 && onTheWay === taken) return `${onTheWay} of ${wanted} on the way`;
+  const changed = taken - wentOut - failed - onTheWay;
 
-  const isPrivate = sample.length > 0 && sample.every(({ privateCopy }) => privateCopy);
+  // Posts for subscribers have a private copy too, but only until the browser helper sends them
+  const isPrivate =
+    sample.length > 0 && sample.every(({ privateCopy, audience }) => privateCopy && !audience);
   return [
     `${wentOut} of ${wanted} ${isPrivate ? 'uploaded as private' : 'went out'}`,
     failed > 0 && `${failed} failed`,
-    left > 0 && (isComing ? `${left} still to come` : `${left} changed by you since`),
+    onTheWay > 0 && `${onTheWay} still to come`,
+    changed > 0 && `${changed} changed by you since`,
   ]
     .filter(Boolean)
     .join(', ');

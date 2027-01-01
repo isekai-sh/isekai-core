@@ -116,14 +116,15 @@ async function samples(userId: string, runIds: string[]): Promise<Map<string, Po
 
 async function toRows(userId: string, runs: Run[]): Promise<RunRow[]> {
   const withPosts = runs.filter((run) => run.scheduledCount > 0).map(({ id }) => id);
-  const [wentOut, failed, sample] =
+  const [wentOut, failed, coming, sample] =
     withPosts.length > 0
       ? await Promise.all([
           countByRun(wentOutWhere(userId), withPosts),
           countByRun(tabWhere(userId, 'failed'), withPosts),
+          countByRun(tabWhere(userId, 'coming'), withPosts),
           samples(userId, withPosts),
         ])
-      : [new Map(), new Map(), new Map()];
+      : [new Map(), new Map(), new Map(), new Map()];
 
   return runs.map((run) => {
     const taken = run.scheduledCount;
@@ -146,6 +147,7 @@ async function toRows(userId: string, runs: Run[]): Promise<RunRow[]> {
       taken,
       wentOut: out,
       failed: bad,
+      onTheWay: coming.get(run.id) ?? 0,
       outcome,
       reason: reasonOf(run) ?? (bad > 0 ? { code: 'other', text } : null),
       manual: run.isManual,

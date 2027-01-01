@@ -104,7 +104,7 @@ function plannedRuns(data: AccountData, from: Date, days: number, now: Date): Co
   return runs;
 }
 
-function lastsOf(data: AccountData, now: Date): Lasts | null {
+export function lastsOf(data: AccountData, now: Date): Lasts | null {
   const perDay = data.automations
     .filter(({ on, schedule }) => on && schedule[0].days.length === 0)
     .reduce((sum, { schedule: [line] }) => sum + line.posts * (line.times?.length ?? 0), 0);

@@ -112,11 +112,34 @@ describe('AutomationsPage', () => {
     expect(data.automations[2].notice).toBeNull();
   });
 
-  it('copies one, and the copy is off', async () => {
+  it('says how long the images last, which one takes the most, and can stop all', async () => {
+    open('full', ({ data }) =>
+      Object.assign(data.automations[1], {
+        name: 'Hourly',
+        schedule: [{ posts: 2, everyMinutes: 60, days: [] }],
+      })
+    );
+    expect(await screen.findByText(/^Ready images last/)).toBeVisible();
+    expect(screen.getByText('Hourly takes the most: about 48 a day.')).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause posting' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(/automations skip their times/);
+  });
+
+  it('sends to Review when nothing is Ready but images wait there', async () => {
+    open('full', ({ data }) => {
+      data.posts = data.posts.filter(({ state }) => state !== 'ready');
+    });
+    expect(await screen.findByText(/No Ready images are left for your automations/)).toBeVisible();
+    const links = await screen.findAllByRole('link', { name: /^Review \d+ images?$/ });
+    expect(links[0]).toHaveAttribute('href', '/review');
+  });
+
+  it('copies one, and opens the copy, which is off', async () => {
     const { data } = open();
     await choose('Daily gallery', 'Duplicate');
-    const copy = await row('Daily gallery (copy)');
-    expect(copy.getByRole('switch')).not.toBeChecked();
+    await waitFor(() => expect(window.location.pathname).toMatch(/^\/automations\/automation-new/));
+    await said(/^This is the copy of Daily gallery\. It is off/);
+    expect(data.automations[3].on).toBe(false);
     expect(data.automations[3].schedule).toEqual(data.automations[0].schedule);
   });
 

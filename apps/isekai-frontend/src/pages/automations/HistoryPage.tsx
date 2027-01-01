@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { dayText } from '@isekai/shared/post-text';
 import type { RunRow } from '@isekai/shared/api';
-import { useAddImages } from '@/components/add/add-images';
 import { ErrorState } from '@/components/ErrorState';
 import { LoadMore } from '@/components/LoadMore';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -23,7 +22,8 @@ import { formatServerDate, serverTimeZone } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 import { AUTOMATION_TABS } from './AutomationsPage';
 import { Choice } from './Choice';
-import { isProblem, runReason, runText } from './run-text';
+import { MoreImages } from './MoreImages';
+import { count, isProblem, runReason, runText } from './run-text';
 
 const REFRESH_MS = 10_000;
 /** With more pages than this loaded, somebody is reading old runs. */
@@ -142,6 +142,7 @@ export default function HistoryPage() {
 function RunList({ runs }: { runs: RunRow[] }) {
   const now = useNow();
   const [openId, setOpenId] = useState<string | null>(null);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const timeZone = serverTimeZone();
   const days: { day: string; runs: RunRow[] }[] = [];
   for (const run of runs) {
@@ -151,6 +152,15 @@ function RunList({ runs }: { runs: RunRow[] }) {
   }
   // One button is enough for a whole list of the same problem
   const firstWithoutImages = runs.find(({ reason }) => reason?.code === 'no_images')?.id;
+  const view = (run: RunRow) => (
+    <RunView
+      key={run.id}
+      run={run}
+      isOpen={openId === run.id}
+      onToggle={() => setOpenId(openId === run.id ? null : run.id)}
+      hasFix={run.id === firstWithoutImages}
+    />
+  );
 
   return (
     <>
@@ -158,19 +168,102 @@ function RunList({ runs }: { runs: RunRow[] }) {
         <section key={day} aria-label={day}>
           <h2 className="border-b pb-2 pt-4 text-base font-semibold leading-6">{day}</h2>
           <ul>
-            {ofDay.map((run) => (
-              <RunView
-                key={run.id}
-                run={run}
-                isOpen={openId === run.id}
-                onToggle={() => setOpenId(openId === run.id ? null : run.id)}
-                hasFix={run.id === firstWithoutImages}
-              />
-            ))}
+            {foldRuns(ofDay).map((entry) => {
+              if (!('runs' in entry)) return view(entry);
+              const key = `${day} ${entry.runs[0].automation.id}`;
+              const isUnfolded = unfolded.has(key);
+              return (
+                <Fragment key={key}>
+                  <FoldedRuns
+                    runs={entry.runs}
+                    isOpen={isUnfolded}
+                    onToggle={() =>
+                      setUnfolded((before) => {
+                        const next = new Set(before);
+                        if (!next.delete(key)) next.add(key);
+                        return next;
+                      })
+                    }
+                  />
+                  {isUnfolded && entry.runs.map(view)}
+                </Fragment>
+              );
+            })}
           </ul>
         </section>
       ))}
     </>
+  );
+}
+
+/** More runs of one automation on a day than this are one row, as in Coming up. */
+const MAX_SINGLE_RUNS = 3;
+
+/**
+ * An hourly automation would fill the page with runs that did what they should. They become one
+ * row, where the newest of them was. Anything else stays visible by itself.
+ */
+function foldRuns(runs: RunRow[]): (RunRow | { runs: RunRow[] })[] {
+  const isOrdinary = (run: RunRow) => run.outcome === 'done' && !run.manual && !run.reason;
+  const ordinary = new Map<string, RunRow[]>();
+  for (const run of runs.filter(isOrdinary)) {
+    const { id } = run.automation;
+    ordinary.set(id, [...(ordinary.get(id) ?? []), run]);
+  }
+  return runs.flatMap<RunRow | { runs: RunRow[] }>((run) => {
+    const alike = isOrdinary(run) ? ordinary.get(run.automation.id)! : [];
+    if (alike.length <= MAX_SINGLE_RUNS) return [run];
+    return run === alike[0] ? [{ runs: alike }] : [];
+  });
+}
+
+function FoldedRuns({
+  runs,
+  isOpen,
+  onToggle,
+}: {
+  runs: RunRow[];
+  isOpen: boolean;
+  onToggle(): void;
+}) {
+  const sum = (field: 'wanted' | 'taken' | 'wentOut' | 'failed' | 'onTheWay') =>
+    runs.reduce((total, run) => total + run[field], 0);
+  // As one run with the posts of all. Older versions kept only how many images were taken.
+  const whole: RunRow = {
+    ...runs[0],
+    wanted: sum('wanted'),
+    taken: sum('taken'),
+    wentOut: sum('wentOut'),
+    failed: sum('failed'),
+    onTheWay: sum('onTheWay'),
+    detailed: runs.every(({ detailed }) => detailed),
+  };
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 border-b py-3 text-sm">
+      <span className="w-14 shrink-0 tabular-nums">
+        <TimeText at={runs[runs.length - 1].plannedFor} form="clock" />
+        <span className="block">
+          -<TimeText at={runs[0].plannedFor} form="clock" />
+        </span>
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium [overflow-wrap:anywhere]">
+          {runs[0].automation.name}
+        </span>
+        <span className="block text-muted-foreground">
+          {count(runs.length, 'run')}, {runText(whole)}
+        </span>
+      </span>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-expanded={isOpen}
+        className="h-11 sm:h-8"
+        onClick={onToggle}
+      >
+        {isOpen ? 'Hide runs' : 'Show runs'}
+      </Button>
+    </li>
   );
 }
 
@@ -185,7 +278,6 @@ function RunView({
   onToggle(): void;
   hasFix: boolean;
 }) {
-  const openAddImages = useAddImages((state) => state.open);
   const { automation, plannedFor, plannedUntil, manual, sample, taken } = run;
   const reason = runReason(run);
   const isBad = isProblem(run);
@@ -252,16 +344,7 @@ function RunView({
         ) : (
           <div className={cn(row, hasFix && 'sm:w-auto sm:flex-1')}>{content}</div>
         )}
-        {hasFix && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="mb-3 ml-[68px] h-11 sm:my-0 sm:ml-3 sm:h-8"
-            onClick={() => openAddImages()}
-          >
-            Add images
-          </Button>
-        )}
+        {hasFix && <MoreImages className="mb-3 ml-[68px] sm:my-0 sm:ml-3" />}
       </div>
       {isOpen && <RunPosts run={run} />}
     </li>

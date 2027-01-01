@@ -16,7 +16,7 @@
  */
 
 import { Router } from 'express';
-import type { AutomationInput } from '@isekai/shared/api';
+import type { AutomationInput, AutomationList } from '@isekai/shared/api';
 import { MAX_POSTS, WEEK } from '@isekai/shared/automation-text';
 import { z } from 'zod';
 import {
@@ -32,6 +32,7 @@ import {
   setAutomationOn,
   updateAutomation,
 } from '../lib/automation-service.js';
+import { readyLasts } from '../lib/forecast.js';
 
 /** The contract is in packages/shared/src/api/automations.ts. */
 const router = Router();
@@ -86,7 +87,11 @@ const updateSchema = z.object({ ...inputFields, version: z.string().max(100) });
 const previewSchema = z.object({ ...inputFields, id: z.string().max(100).optional() });
 
 router.get('/', async (req, res) => {
-  res.json({ automations: await listAutomations(req.user!.id) });
+  const [automations, lasts] = await Promise.all([
+    listAutomations(req.user!.id),
+    readyLasts(req.user!.id),
+  ]);
+  res.json({ automations, lasts } satisfies AutomationList);
 });
 
 router.post('/', async (req, res) => {

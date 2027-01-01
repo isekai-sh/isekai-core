@@ -335,6 +335,28 @@ router.post('/:id/heartbeat', async (req, res) => {
   res.status(204).send();
 });
 
+/** Whether the automation is on and for the same tiers. Their order does not matter. */
+async function isStillWanted(
+  userId: string,
+  automationId: string,
+  job: { targetTierName: string; targetTierNames: string[] }
+): Promise<boolean> {
+  const automation = await prisma.automation.findFirst({
+    where: {
+      id: automationId,
+      userId,
+      kind: 'subscription',
+      enabled: true,
+      subscriptionTierName: job.targetTierName,
+    },
+    select: { subscriptionTargetTierNames: true },
+  });
+  return (
+    automation !== null &&
+    sameSubscriptionTierSet(automation.subscriptionTargetTierNames, job.targetTierNames)
+  );
+}
+
 router.post('/:id/complete', async (req, res) => {
   const user = req.user!;
   const input = completionSchema.parse(req.body);
@@ -366,17 +388,7 @@ router.post('/:id/complete', async (req, res) => {
   const isWanted =
     item.dryRun &&
     (isSentWhenChecked(item) ||
-      (item.automationId !== null &&
-        (await prisma.automation.count({
-          where: {
-            id: item.automationId,
-            userId: user.id,
-            kind: 'subscription',
-            enabled: true,
-            subscriptionTierName: item.targetTierName,
-            subscriptionTargetTierNames: { equals: item.targetTierNames },
-          },
-        })) > 0));
+      (item.automationId !== null && (await isStillWanted(user.id, item.automationId, item))));
 
   await prisma.$transaction(async (tx) => {
     const completed = await tx.subscriptionQueue.updateMany({

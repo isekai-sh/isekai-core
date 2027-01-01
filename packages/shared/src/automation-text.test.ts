@@ -17,7 +17,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { AutomationInput, ScheduleLine } from './api/index.js';
-import { automationProblems, automationSentence } from './automation-text.js';
+import { automationProblems, automationSentence, postsPerDay } from './automation-text.js';
 import { spreadDay } from './spread.js';
 
 const line = (changes: Partial<ScheduleLine> = {}): ScheduleLine => ({
@@ -178,5 +178,14 @@ describe('automationProblems', () => {
     const empty = input({ on: false, schedule: [] });
     expect(automationProblems(empty, empty)).toEqual({});
     expect(automationProblems({ ...empty, on: true }, empty)).toEqual({ schedule: 'Add a time' });
+  });
+});
+
+describe('postsPerDay', () => {
+  it('is the average over a week, for all lines together', () => {
+    expect(postsPerDay([])).toBe(0);
+    expect(postsPerDay([every(60)])).toBe(24);
+    expect(postsPerDay([line({ posts: 5 }), line({ posts: 20, times: ['20:00'] })])).toBe(35);
+    expect(postsPerDay([line({ posts: 7, times: ['18:00'], days: ['friday'] })])).toBe(1);
   });
 });

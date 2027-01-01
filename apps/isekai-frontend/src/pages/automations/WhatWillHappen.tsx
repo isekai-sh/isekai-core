@@ -14,6 +14,8 @@ import { count } from './run-text';
 import { suggestName, type Settings } from './settings';
 
 const WAIT_MS = 400;
+/** With the number of the others, they fit on one line. */
+const MAX_PICTURES = 4;
 
 interface WhatWillHappenProps {
   settings: Settings;
@@ -112,23 +114,25 @@ function lastsText({ runs, lasts, sharedWith }: AutomationPreview): string {
 }
 
 function NextRun({ run, isBlockShown }: { run: ComingRun; isBlockShown: boolean }) {
-  const { at, lateByUpTo, likely, wanted, available, takes, blocked } = run;
-  const more = Math.min(available, wanted) - likely.length;
+  const { at, likely, wanted, available, takes, blocked } = run;
+  const shown = likely.slice(0, MAX_PICTURES);
+  const more = Math.min(available, wanted) - shown.length;
   return (
     <li className="flex items-center gap-3 border-t py-2 text-sm">
       <span className="w-28 shrink-0">
-        <TimeText at={at} lateByUpTo={lateByUpTo} />
+        {/* The sentence above says how much later it can be */}
+        <TimeText at={at} />
       </span>
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
         {blocked && !isBlockShown ? (
           <span className="text-warning">{blocked.text}</span>
-        ) : takes === 'random' ? (
+        ) : takes === 'random' && available > 0 ? (
           <span>
             {Math.min(wanted, available)} of {available}, at random
           </span>
         ) : (
           <>
-            {likely.map((post) => (
+            {shown.map((post) => (
               <span key={post.id} title={post.title}>
                 <PostPicture post={post} className="h-9 w-9 rounded text-xs" />
                 <span className="sr-only">{post.title}</span>
@@ -144,7 +148,7 @@ function NextRun({ run, isBlockShown }: { run: ComingRun; isBlockShown: boolean 
         )}
         {(!blocked || isBlockShown) && available < wanted && (
           <span className="text-warning">
-            only {available} of {wanted} left
+            {available === 0 ? 'No image left' : `only ${available} of ${wanted} left`}
           </span>
         )}
       </span>

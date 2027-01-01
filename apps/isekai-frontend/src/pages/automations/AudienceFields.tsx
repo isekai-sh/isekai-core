@@ -3,11 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { MAX_TIERS } from '@isekai/shared/automation-text';
 import { ErrorState } from '@/components/ErrorState';
+import { HelperNote } from '@/components/sales/HelperNote';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { automations } from '@/lib/api/automations';
+import { connections } from '@/lib/api/keys';
 import { pricePresets, type PricePreset } from '@/lib/api/sales';
-import { automationKeys, savedPriceKeys } from '@/lib/query-keys';
+import { automationKeys, connectionKeys, savedPriceKeys } from '@/lib/query-keys';
 import { cn } from '@/lib/utils';
 import { Choice, Problem } from './Choice';
 import type { Settings } from './settings';
@@ -106,6 +108,7 @@ function TierField({
   const [text, setText] = useState('');
   // Without them, a tier can still be typed
   const { data } = useQuery({ queryKey: automationKeys.tiers, queryFn: automations.tiers });
+  const helper = useQuery({ queryKey: connectionKeys.all, queryFn: connections.get }).data?.helper;
   const isIn = (names: string[], name: string) =>
     names.some((other) => other.toLowerCase() === name.toLowerCase());
   const known = [...value, ...(data?.tiers ?? []).filter((name) => !isIn(value, name))].sort(
@@ -113,8 +116,12 @@ function TierField({
   );
 
   const add = () => {
-    const name = text.trim();
-    if (name && !isIn(value, name)) onChange([...value, name]);
+    // "Tall, Grande" means two. Together they would be a tier that DeviantArt does not have
+    const next = [...value];
+    for (const name of text.split(',').map((part) => part.trim())) {
+      if (name && !isIn(next, name)) next.push(name);
+    }
+    if (next.length > value.length) onChange(next);
     setText('');
   };
   return (
@@ -146,9 +153,9 @@ function TierField({
         <Input
           aria-label="Another tier"
           aria-invalid={Boolean(problem) || undefined}
-          placeholder={known.length > 0 ? 'Another tier' : 'Name of the tier'}
+          placeholder={known.length > 0 ? 'Another tier' : 'Tall, Grande'}
           value={text}
-          maxLength={100}
+          maxLength={1000}
           onChange={(event) => setText(event.target.value)}
           onBlur={add}
           onKeyDown={(event) => {
@@ -161,12 +168,10 @@ function TierField({
       </div>
       <Problem>{problem}</Problem>
       <p className="text-[13px] leading-[18px] text-muted-foreground">
-        Write the tier exactly as on DeviantArt. This needs the browser helper on your computer:
-        each post is checked there before it is sent.{' '}
-        <Link to="/settings/connections" target="_blank" className="underline">
-          Browser helper
-        </Link>
+        Write each tier exactly as on DeviantArt, several with commas between them. Your browser
+        helper checks each post and sends it.
       </p>
+      {helper && <HelperNote helper={helper} work="subscribers" inNewTab />}
     </fieldset>
   );
 }

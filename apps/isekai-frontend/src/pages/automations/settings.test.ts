@@ -68,13 +68,25 @@ describe('the result of a run', () => {
   it('counts what went out, failed and is still to come', () => {
     const waiting = aScheduledPost();
     expect(runText(aRun())).toBe('1 of 1 went out');
-    expect(runText(aRun({ wanted: 5, taken: 5, wentOut: 2, failed: 1 }))).toBe(
+    expect(runText(aRun({ wanted: 5, taken: 5, wentOut: 2, failed: 1, onTheWay: 2 }))).toBe(
       '2 of 5 went out, 1 failed, 2 still to come'
     );
-    expect(runText(aRun({ wanted: 1, wentOut: 0, sample: [waiting] }))).toBe('1 of 1 on the way');
+    expect(runText(aRun({ wanted: 1, wentOut: 0, onTheWay: 1, sample: [waiting] }))).toBe(
+      '1 of 1 on the way'
+    );
     expect(
       runText(aRun({ wentOut: 1, sample: [{ ...aPublishedPost(), privateCopy: true }] }))
     ).toBe('1 of 1 uploaded as private');
+    const forTall = { ...aPublishedPost(), privateCopy: true, audience: { tiers: ['Tall'] } };
+    expect(
+      runText(aRun({ wanted: 2, taken: 2, wentOut: 0, failed: 1, onTheWay: 1, sample: [forTall] }))
+    ).toBe('0 of 2 went out, 1 failed, 1 still to come');
+  });
+
+  it('does not wait for posts that were deleted', () => {
+    // A large run, of which the sample shows only a part
+    const run = aRun({ wanted: 15, taken: 15, wentOut: 12, onTheWay: 0 });
+    expect(runText(run)).toBe('12 of 15 went out, 3 changed by you since');
   });
 
   it('gives the reason, also for runs of older versions', () => {

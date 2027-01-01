@@ -132,7 +132,12 @@ export default function SalesPage() {
 
   const putUp = (
     <Button asChild>
-      <Link to="/posts/published">Put up for sale</Link>
+      <Link
+        to="/posts/published"
+        onClick={() => notify('Choose the posts to sell, then “Put up for sale”.')}
+      >
+        Put up for sale
+      </Link>
     </Button>
   );
 
