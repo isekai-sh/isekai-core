@@ -145,7 +145,11 @@ describe('subscription queue routes', () => {
     expect(prisma.subscriptionQueue.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          deviation: { status: 'draft', stashItemId: { not: null } },
+          AND: expect.arrayContaining([
+            {
+              deviation: expect.objectContaining({ status: 'draft', stashItemId: { not: null } }),
+            },
+          ]),
         }),
         orderBy: [{ deviation: { stashedAt: 'desc' } }, { createdAt: 'asc' }],
       })
@@ -362,7 +366,8 @@ describe('subscription queue routes', () => {
     (prisma.subscriptionQueue.findFirst as any).mockResolvedValue({ ...queueItem, dryRun: false });
     const tx = {
       subscriptionQueue: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      deviation: { update: vi.fn().mockResolvedValue({}) },
+      deviation: { update: vi.fn().mockResolvedValue({ stashItemId: '12345' }) },
+      deviationFile: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     (prisma.$transaction as any).mockImplementation((callback: any) => callback(tx));
     const req = createMockRequest({
@@ -380,6 +385,10 @@ describe('subscription queue routes', () => {
     expect(tx.deviation.update).toHaveBeenCalledWith({
       where: { id: 'dev-1' },
       data: expect.objectContaining({ status: 'published', postCountIncremented: true }),
+    });
+    expect(tx.deviationFile.updateMany).toHaveBeenCalledWith({
+      where: { deviationId: 'dev-1', stashItemId: '12345' },
+      data: { publishState: 'published' },
     });
   });
 

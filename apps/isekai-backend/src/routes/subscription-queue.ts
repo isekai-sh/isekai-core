@@ -18,6 +18,7 @@ import {
   SUBSCRIPTION_MULTI_TIER_CAPABILITY,
   canonicalizeSubscriptionTierNames,
   makeSubscriptionIdempotencyKey,
+  NO_FILE_WAS_PUBLISHED,
   sameSubscriptionTierSet,
   stashUploadTitle,
 } from '@isekai/shared';
@@ -29,6 +30,28 @@ import { publishDeviationNow } from '../queues/deviation-publisher.js';
 const router = Router();
 const LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
+/** Drafts whose Sta.sh item is there to submit: uploaded after the last edit, not published. */
+const CURRENT_STASH_COPY: Prisma.DeviationWhereInput = {
+  status: 'draft',
+  stashItemId: { not: null },
+  AND: [NO_FILE_WAS_PUBLISHED, { files: { none: { stashOutdated: true } } }],
+};
+
+/** An edit sends the dry run back to pending. Until it passes again, nothing goes live. */
+const DRY_RUN_IS_DONE: Prisma.DeviationWhereInput = {
+  OR: [
+    { subscriptionQueues: { none: { dryRun: true } } },
+    {
+      AND: [
+        { subscriptionQueues: { some: { dryRun: true, status: 'completed' } } },
+        {
+          subscriptionQueues: { none: { dryRun: true, status: { in: ['pending', 'processing'] } } },
+        },
+      ],
+    },
+  ],
+};
+
 const tierNameSchema = z.string().trim().min(1).max(100);
 
 const fillSchema = z.object({
@@ -216,6 +239,7 @@ router.post('/fill', async (req, res) => {
     userId: user.id,
     status: 'draft',
     stashItemId: { not: null },
+    ...NO_FILE_WAS_PUBLISHED,
     AND: [
       { subscriptionQueues: { none: alreadyQueuedFilter } },
       ...(input.dryRun
@@ -286,7 +310,7 @@ router.post('/fill', async (req, res) => {
       status: 'draft',
       scheduledAt: null,
       stashItemId: null,
-      files: { some: {} },
+      files: { some: {}, ...NO_FILE_WAS_PUBLISHED.files },
       subscriptionQueues: { none: alreadyQueuedFilter },
     };
     const freshCandidates = await prisma.deviation.findMany({
@@ -310,6 +334,7 @@ router.post('/fill', async (req, res) => {
             status: 'draft',
             scheduledAt: null,
             stashItemId: null,
+            ...NO_FILE_WAS_PUBLISHED,
           },
           data: {
             status: 'scheduled',
@@ -387,7 +412,10 @@ router.get('/next', async (req, res) => {
       where: {
         userId: user.id,
         ...(supportsMultiTier ? {} : { requiresMultiTier: false }),
-        deviation: { status: 'draft', stashItemId: { not: null } },
+        AND: [
+          { deviation: CURRENT_STASH_COPY },
+          { OR: [{ dryRun: true }, { deviation: DRY_RUN_IS_DONE }] },
+        ],
         OR: [{ status: 'pending' }, { status: 'processing', lockedAt: { lt: staleBefore } }],
       },
       // Sta.sh only renders a bounded window of rows. Prefer the most recently
@@ -405,6 +433,7 @@ router.get('/next', async (req, res) => {
       where: {
         id: candidate.id,
         userId: user.id,
+        deviation: CURRENT_STASH_COPY,
         OR: [{ status: 'pending' }, { status: 'processing', lockedAt: { lt: staleBefore } }],
       },
       data: {
@@ -538,7 +567,7 @@ router.post('/:id/complete', async (req, res) => {
     if (completed.count === 0) throw new AppError(409, 'Subscription job lease was lost');
 
     if (!item.dryRun) {
-      await tx.deviation.update({
+      const submitted = await tx.deviation.update({
         where: { id: item.deviationId },
         data: {
           status: 'published',
@@ -546,6 +575,11 @@ router.post('/:id/complete', async (req, res) => {
           errorMessage: null,
           postCountIncremented: true,
         },
+      });
+      // Its Sta.sh item is used up
+      await tx.deviationFile.updateMany({
+        where: { deviationId: item.deviationId, stashItemId: submitted.stashItemId },
+        data: { publishState: 'published' },
       });
     } else if (promotionAutomation?.subscriptionTierName) {
       await tx.subscriptionQueue.createMany({

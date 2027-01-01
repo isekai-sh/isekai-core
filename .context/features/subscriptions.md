@@ -14,6 +14,10 @@ browser-only tier selection and submission to the Isekai Chrome extension.
   while the matching live automation remains enabled.
 - Sta.sh preparation retains the local item as a draft with `stashedAt` and
   `stashItemId`. It does not count as public publishing or remove originals.
+- An edit after staging marks the Sta.sh copy as outdated and resets its dry run.
+  The publisher overwrites the same item about two minutes after the last edit;
+  until then no browser can claim the draft.
+- Drafts with a file that is or may be live on DeviantArt are never offered.
 - A live completion requires the exact selected tier set and browser evidence
   that submission completed and the draft left Sta.sh.
 - Unsafe browser mappings move to `needs_attention` instead of blind retries.
