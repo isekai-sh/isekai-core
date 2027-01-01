@@ -142,6 +142,46 @@ await prisma.apiKey.update({
 
 ---
 
+## Agent Keys
+
+Keys for MCP agents (`lib/agent-access.ts`, `lib/agent-keys.ts`). Format `isa_` and 64 hex characters;
+only the SHA-256 hash is stored. `agentAuthMiddleware` signs an agent in and sets `req.agent`. Every
+failure gets the same 401, and an address with 30 of them in 15 minutes gets a 429.
+
+What a key may do is read again on every request, so a change or a revocation works at once. A key
+whose creator is no longer an admin covers only the creator's own account.
+
+**Every tool runs inside `runAgentCall`**, which checks the permission and the calls per minute and
+writes the activity log:
+
+```typescript
+await runAgentCall(req.agent!, { tool: 'schedule_posts', permission: 'schedule' }, async (call) => {
+  // Look posts up by these accounts, so that others are simply not found
+  const posts = await findPosts(ids, call.agent.accountIds);
+  for (const post of posts) {
+    try {
+      await withDailyPost(call.agent.keyId, () => schedulePost(post, date));
+      call.done(post.userId, [post.id]);
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      call.refused(error.message, post.userId, post.id);
+    }
+  }
+});
+```
+
+- `permission: null` is for tools that only read.
+- `call.requireAccount(id)` checks an account that the agent named.
+- `withDailyPost` counts one scheduled or published post, by the server's day, and gives it back if the
+  work throws.
+- `assertStillAllowed(tx, keyId, { permission, accountId })` checks a key again in a transaction. Use it
+  to create an approval request and to carry one out, because the key may have changed meanwhile.
+- An `AgentRefusal` has a `reason`, a message for the agent and sometimes `retryAfterSeconds`.
+
+The activity log is kept for 90 days. It holds ids and the messages of an `AppError`, never other errors.
+
+---
+
 ## Session Security
 
 **Cookie Settings:**

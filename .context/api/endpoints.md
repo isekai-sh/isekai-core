@@ -52,6 +52,7 @@
 | Templates      | `/api/templates`                 | Session         | Metadata templates           |
 | Cache          | `/api/cache`                     | Session         | Cache management             |
 | API Keys       | `/api/api-keys`                  | Session         | API key management           |
+| Agent Keys     | `/api/agent-keys`                | Session         | Keys for MCP agents          |
 | Review         | `/api/review`                    | Session         | Review management            |
 | Price Presets  | `/api/price-presets`             | Session         | Price preset management      |
 | Sale Queue     | `/api/sale-queue`                | Hybrid          | Sale queue management        |
@@ -807,6 +808,53 @@ being published.
 
 ---
 
+## Agent Keys
+
+Keys for MCP agents. They are separate from API keys: neither kind works in place of the other. Errors
+are `{ error, message }`; `404` also means that the key is someone else's.
+
+A key is `{ id, name, keyPrefix, creator, permissions, callsPerMinute, postsPerDay, postsUsedToday,
+publishNeedsApproval, state, createdAt, expiresAt, lastUsedAt, revokedAt, accounts }`. `state` is
+`active`, `expired` or `revoked`. An account is `{ id, username, avatarUrl, optedOutAt }`; with an
+`optedOutAt` the artist left the key and it no longer covers them.
+
+| Endpoint                                 | What it does                                                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /api/agent-keys`                    | `{ keys }`: the user's own keys, or all on the instance for an admin                                 |
+| `GET /api/agent-keys/accounts`           | `{ accounts }` a new key can cover: all for an admin, otherwise the user's own                       |
+| `GET /api/agent-keys/covering`           | `{ keys }` of other people that cover the user's account, without `keyPrefix`, usage and `accounts`  |
+| `POST /api/agent-keys`                   | Create. `201` with the key object and `key`, which is never shown again                              |
+| `PATCH /api/agent-keys/:id`              | Change any of the settings below. A later `expiresAt` revives an expired key. `409` if it is revoked |
+| `DELETE /api/agent-keys/:id`             | Revoke at once and cancel its waiting requests. It stays listed with its activity                    |
+| `DELETE /api/agent-keys/:id/accounts/me` | Take the user's own account out of someone else's key. It cannot be added to that key again          |
+| `GET /api/agent-keys/:id/activity`       | `{ activity, nextCursor }`, newest first. Query: `cursor`, `limit` (1 to 100, default 50)            |
+
+**Body** of `POST` (`name` and `accountIds` required) and `PATCH`:
+
+```json
+{
+  "name": "Claude Code",
+  "accountIds": ["user-uuid"],
+  "permissions": ["edit", "schedule", "publish", "automations"],
+  "callsPerMinute": 120,
+  "postsPerDay": 50,
+  "publishNeedsApproval": true,
+  "expiresAt": "2027-04-01T00:00:00+07:00"
+}
+```
+
+Reading is always allowed, so it is not in `permissions`, which is empty by default. A key is valid for
+90 days by default and a year at most. Both limits go from 1 to 1000. Only an admin can cover other
+accounts or set `publishNeedsApproval` to `false` (`403`). `accountIds` in a `PATCH` is the whole new
+list, without accounts that opted out (`409`).
+
+An activity row is `{ id, tool, result, message, createdAt, finishedAt, accounts: [{ id, username,
+avatarUrl, postIds, refusedPostIds }] }`. `result` is `running`, `done`, `partial`, `refused` or
+`failed`. A covered artist sees only calls that touched their account and only their part of them;
+`result` and `message` are `null` if the call also touched others.
+
+---
+
 ## Review Management
 
 ### GET /api/review
@@ -843,8 +891,8 @@ already be live, which the admin must be warned about before removing that membe
 
 **Auth:** Admin
 
-**Description:** Remove a member with all data, sessions, API keys and jobs of the account, in one
-transaction. The images are deleted afterwards by the publisher.
+**Description:** Remove a member with all data, sessions, API keys, agent keys and jobs of the account, in
+one transaction. The images are deleted afterwards by the publisher.
 
 **Query Params:** `mayBeLive=true` if the admin was warned about those deviations.
 
