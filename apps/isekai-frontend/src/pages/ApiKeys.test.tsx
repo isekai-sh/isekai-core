@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
+import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { ApiKeys } from './ApiKeys';
 import { useAuthStore } from '@/stores/auth';
@@ -318,7 +318,7 @@ describe('ApiKeys', () => {
     });
   });
 
-  it('should render delete button for active keys', async () => {
+  it('should render revoke button for active keys', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
     render(<ApiKeys />);
@@ -327,14 +327,14 @@ describe('ApiKeys', () => {
       expect(screen.getByText('ComfyUI Desktop')).toBeInTheDocument();
     });
 
-    // Check that delete buttons exist for active keys
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete API key' });
+    // Check that revoke buttons exist for active keys
+    const revokeButtons = screen.getAllByRole('button', { name: 'Revoke API key' });
 
-    // Should have 2 delete buttons (for 2 active keys)
-    expect(deleteButtons.length).toBe(2);
+    // Should have 2 revoke buttons (for 2 active keys)
+    expect(revokeButtons.length).toBe(2);
   });
 
-  it('should not show delete button for revoked keys', async () => {
+  it('should only offer permanent delete for revoked keys', async () => {
     vi.mocked(apiKeys.list).mockResolvedValue({ apiKeys: mockApiKeys });
 
     render(<ApiKeys />);
@@ -343,13 +343,13 @@ describe('ApiKeys', () => {
       expect(screen.getByText('Old Key')).toBeInTheDocument();
     });
 
-    // Find the row with "Old Key" and check it doesn't have a delete button
-    const rows = screen.getAllByRole('row');
-    const revokedRow = rows.find((row) => row.textContent?.includes('Old Key'));
-
-    expect(revokedRow).toBeDefined();
-    const deleteButtonsInRow = revokedRow?.querySelectorAll('.lucide-trash-2');
-    expect(deleteButtonsInRow).toHaveLength(0);
+    const revokedRow = screen.getByRole('row', { name: /Old Key/ });
+    expect(
+      within(revokedRow).getByRole('button', { name: 'Delete API key permanently' })
+    ).toBeInTheDocument();
+    expect(
+      within(revokedRow).queryByRole('button', { name: 'Revoke API key' })
+    ).not.toBeInTheDocument();
   });
 
   it('should close dialogs when cancel is clicked', async () => {

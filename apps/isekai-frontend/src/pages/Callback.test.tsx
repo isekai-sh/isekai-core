@@ -69,7 +69,7 @@ describe('Callback', () => {
     });
   });
 
-  it('should fetch user and navigate to browse on success', async () => {
+  it('should fetch user and navigate to dashboard on success', async () => {
     vi.mocked(useSearchParams).mockReturnValue([new URLSearchParams(), vi.fn()]);
     mockFetchUser.mockResolvedValue(undefined);
 
@@ -80,7 +80,7 @@ describe('Callback', () => {
     });
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/browse');
+      expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
     });
   });
 

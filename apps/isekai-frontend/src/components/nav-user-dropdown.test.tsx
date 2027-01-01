@@ -142,7 +142,7 @@ describe('NavUserDropdown', () => {
 
     render(<NavUserDropdown />);
 
-    const daLink = screen.getByText('Open DeviantArt').closest('a');
+    const daLink = screen.getByRole('link', { name: /DeviantArt/ });
     expect(daLink).toHaveAttribute('href', 'https://www.deviantart.com/testuser');
     expect(daLink).toHaveAttribute('target', '_blank');
   });
@@ -236,34 +236,5 @@ describe('NavUserDropdown', () => {
 
     const settingsLink = (await screen.findByText('Settings')).closest('a');
     expect(settingsLink).toHaveAttribute('href', '/settings');
-  });
-
-  it('should show API Keys link', async () => {
-    vi.mocked(useAuthStore).mockReturnValue({
-      user: {
-        id: 'user-1',
-        deviantartId: 'da-1',
-        username: 'testuser',
-        email: 'test@example.com',
-        avatarUrl: '',
-        createdAt: '2025-01-01T00:00:00Z',
-      },
-      logout: mockLogout,
-      isAuthenticated: true,
-      isLoading: false,
-      error: null,
-      fetchUser: vi.fn(),
-      setUser: vi.fn(),
-    });
-
-    const user = userEvent.setup();
-    render(<NavUserDropdown />);
-
-    // Open dropdown first
-    const dropdownTrigger = screen.getByRole('button');
-    await user.click(dropdownTrigger);
-
-    const apiKeysLink = (await screen.findByText('API Keys')).closest('a');
-    expect(apiKeysLink).toHaveAttribute('href', '/api-keys');
   });
 });
