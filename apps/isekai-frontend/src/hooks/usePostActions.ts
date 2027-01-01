@@ -19,43 +19,54 @@ import { useState } from 'react';
 import { useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
   MAX_BATCH,
-  TAB_OF_STATE,
   type BatchResult,
   type EditInput,
   type PostList,
-  type PostQuery,
   type PostRow,
   type RefusedPost,
 } from '@isekai/shared/api';
 import { notify, type NotifyOptions } from '@/components/shared/notify';
 import { posts } from '@/lib/api/posts';
-import { postKeys, refreshPosts } from '@/lib/query-keys';
-import { errorText } from '@/lib/request';
+import { refreshAround, showChanged } from '@/lib/post-lists';
+import { postKeys } from '@/lib/query-keys';
+import { ApiError, errorText } from '@/lib/request';
+import { watchSent } from '@/lib/sent-posts';
 import { formatServerDateTime } from '@/lib/timezone';
 
-/** Puts the answer of the server into the loaded lists. A post that left a tab leaves its list. */
-function showInLists(client: QueryClient, changed: PostRow[], isGone: boolean): void {
-  const rows = new Map(changed.map((post) => [post.id, post]));
-  for (const [key, data] of client.getQueriesData<InfiniteData<PostList>>({
+/** A large selection reaches the limit per minute. Then it goes on by itself. */
+const MAX_LIMIT_WAIT_MS = 65_000;
+
+/** "Moonlit Lantern", or "20 posts" */
+const named = (changed: PostRow[]) =>
+  changed.length === 1 ? changed[0].title : `${changed.length.toLocaleString('en-US')} posts`;
+const are = (changed: PostRow[]) => (changed.length === 1 ? 'is' : 'are');
+const go = (changed: PostRow[]) => (changed.length === 1 ? 'goes' : 'go');
+
+/** When the server did not answer, it did not say the titles either. */
+function withTitles(client: QueryClient, refused: RefusedPost[]): RefusedPost[] {
+  const untitled = new Set(refused.filter(({ title }) => title === null).map(({ id }) => id));
+  if (untitled.size === 0) return refused;
+  const titles = new Map<string, string>();
+  for (const [, data] of client.getQueriesData<InfiniteData<PostList>>({
     queryKey: postKeys.lists,
   })) {
-    if (!data) continue;
-    const { tab } = key[2] as PostQuery;
-    const belongs = (post: PostRow) =>
-      !rows.has(post.id) || (!isGone && (!tab || TAB_OF_STATE[rows.get(post.id)!.state] === tab));
-    const left = data.pages.flatMap((page) => page.items).filter((post) => !belongs(post)).length;
-    client.setQueryData<InfiniteData<PostList>>(key, {
-      ...data,
-      pages: data.pages.map((page) => ({
-        ...page,
-        total: page.total - left,
-        items: page.items.filter(belongs).map((post) => rows.get(post.id) ?? post),
-      })),
-    });
+    for (const { id, title } of data?.pages.flatMap(({ items }) => items) ?? []) {
+      if (untitled.has(id)) titles.set(id, title);
+    }
   }
+  return refused.map((post) => ({ ...post, title: post.title ?? titles.get(post.id) ?? null }));
 }
 
-const count = (number: number) => (number === 1 ? '1 post' : `${number} posts`);
+async function afterLimit<R>(send: () => Promise<R>): Promise<R> {
+  try {
+    return await send();
+  } catch (error) {
+    const wait = error instanceof ApiError && error.code === 'limit' ? error.retryAfterMs : null;
+    if (wait === null || wait === undefined || wait > MAX_LIMIT_WAIT_MS) throw error;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    return send();
+  }
+}
 
 /** Sends chunks one after another. After a failure the rest is not tried. */
 async function inChunks<T, R extends BatchResult>(
@@ -69,7 +80,8 @@ async function inChunks<T, R extends BatchResult>(
   for (let start = 0; start < items.length; start += MAX_BATCH) {
     if (start > 0) onProgress(start);
     try {
-      const result = await send(items.slice(start, start + MAX_BATCH));
+      const chunk = items.slice(start, start + MAX_BATCH);
+      const result = await (start > 0 ? afterLimit(() => send(chunk)) : send(chunk));
       results.push(result);
       refused.push(...result.refused);
     } catch (error) {
@@ -119,12 +131,13 @@ export function usePostActions() {
       const result = await inChunks(items, idOf, send, (done) =>
         setProgress({ done, total: items.length })
       );
-      showInLists(client, result.posts, isGone);
-      setRefused(result.refused);
+      const refused = withTitles(client, result.refused);
+      showChanged(client, result.posts, isGone);
+      setRefused(refused);
       const message = result.posts.length > 0 && describe(result.posts, result.results);
       if (message) notify(...message);
-      void refreshPosts(client);
-      return { posts: result.posts, refused: result.refused };
+      void refreshAround(client);
+      return { posts: result.posts, refused };
     } finally {
       setBusy(false);
       setProgress(null);
@@ -133,6 +146,11 @@ export function usePostActions() {
 
   const self = (id: string) => id;
   const quietly = () => null;
+  /** Posts come back into the middle of a list, and only the server knows where. */
+  const taken = (text: string) => {
+    notify(text);
+    return client.invalidateQueries({ queryKey: postKeys.lists });
+  };
   /** An undo shows its own refused posts in the same list. */
   const undo =
     <T, R extends BatchResult>(
@@ -141,7 +159,8 @@ export function usePostActions() {
       send: (chunk: T[]) => Promise<R>
     ) =>
     async () => {
-      await run(items, idOf, send, quietly);
+      const { posts: back } = await run(items, idOf, send, quietly);
+      if (back.length > 0) await taken(`Undone for ${named(back)}`);
     };
 
   const schedule = (items: { id: string; at: string }[]) =>
@@ -156,7 +175,9 @@ export function usePostActions() {
           .filter(Boolean)
           .sort()[0];
         return [
-          `${count(changed.length)} scheduled${first ? `, first ${formatServerDateTime(first)}` : ''}`,
+          changed.length === 1
+            ? `${named(changed)} goes out ${first ? formatServerDateTime(first) : 'later'}`
+            : `${named(changed)} scheduled, first ${first ? formatServerDateTime(first) : 'later'}`,
           { undo: () => backToTimes(before) },
         ];
       }
@@ -166,7 +187,7 @@ export function usePostActions() {
   async function backToTimes(before: { id: string; at: string | null }[]): Promise<void> {
     const timed = before.filter((item): item is { id: string; at: string } => item.at !== null);
     const untimed = before.filter(({ at }) => at === null).map(({ id }) => id);
-    await both(
+    const { posts: back } = await both(
       () => run(untimed, self, posts.unschedule, quietly),
       () =>
         run(
@@ -176,6 +197,7 @@ export function usePostActions() {
           quietly
         )
     );
+    if (back.length > 0) await taken(`Undone for ${named(back)}`);
   }
 
   /** Two actions that are one for the person, so their refused posts are shown together. */
@@ -206,12 +228,12 @@ export function usePostActions() {
         (changed, results) => {
           const before = results.flatMap((result) => result.before);
           const back = (items: typeof before) => posts.undoKeep({ items });
-          return [`${count(changed.length)} kept`, { undo: undo(before, ({ id }) => id, back) }];
+          return [`${named(changed)} kept`, { undo: undo(before, ({ id }) => id, back) }];
         }
       ),
     reject: (ids: string[]) =>
       run(ids, self, posts.reject, (changed) => [
-        `${count(changed.length)} rejected`,
+        `${named(changed)} rejected`,
         {
           undo: undo(
             changed.map(({ id }) => id),
@@ -221,7 +243,7 @@ export function usePostActions() {
         },
       ]),
     restore: (ids: string[]) =>
-      run(ids, self, posts.restore, (changed) => [`${count(changed.length)} restored`]),
+      run(ids, self, posts.restore, (changed) => [`${named(changed)} restored`]),
     edit: (ids: string[], changes: Omit<EditInput, 'ids'>) =>
       run(
         ids,
@@ -230,20 +252,24 @@ export function usePostActions() {
         (changed, results) => {
           const before = results.flatMap((result) => result.before);
           const back = (items: typeof before) => posts.undoEdit({ items });
-          return [`${count(changed.length)} changed`, { undo: undo(before, ({ id }) => id, back) }];
+          return [`${named(changed)} changed`, { undo: undo(before, ({ id }) => id, back) }];
         }
       ),
     schedule,
     unschedule: (ids: string[]) =>
       run(ids, self, posts.unschedule, (changed, results) => {
         const before = results.flatMap((result) => result.before);
-        return [`${count(changed.length)} unscheduled`, { undo: () => backToTimes(before) }];
+        return [
+          `${named(changed)} ${are(changed)} in Ready again and ${changed.length === 1 ? 'has' : 'have'} no time`,
+          { undo: () => backToTimes(before) },
+        ];
       }),
     /** Ask with ConfirmPublic first. */
     publish: (ids: string[]) =>
-      run(ids, self, posts.publish, (changed) => [
-        `${changed.length === 1 ? '1 post goes' : `${changed.length} posts go`} out now`,
-      ]),
+      run(ids, self, posts.publish, (changed) => {
+        watchSent(client, changed, []);
+        return [`${named(changed)} ${go(changed)} out now`];
+      }),
     /** Takes rows: a post for subscribers is tried again in another way. */
     retry: async (failed: PostRow[]) => {
       const idsOf = (rows: PostRow[]) => rows.map(({ id }) => id);
@@ -251,12 +277,15 @@ export function usePostActions() {
         () => run(idsOf(failed.filter(({ audience }) => !audience)), self, posts.publish, quietly),
         () => run(idsOf(failed.filter(({ audience }) => audience)), self, retryOneByOne, quietly)
       );
-      if (result.posts.length > 0) notify(`Trying ${count(result.posts.length)} again`);
+      if (result.posts.length > 0) {
+        watchSent(client, result.posts, failed);
+        notify(`Trying ${named(result.posts)} again now`);
+      }
       return result;
     },
     toReady: (ids: string[]) =>
       run(ids, self, posts.toReady, (changed) => [
-        `${count(changed.length)} moved to Ready`,
+        `${named(changed)} ${are(changed)} in Ready again`,
         { link: { to: '/posts/ready', label: 'Show' } },
       ]),
     /** For good. `mayBeLive`: for one post, after a warning. */
@@ -265,7 +294,7 @@ export function usePostActions() {
         ids,
         self,
         (chunk) => posts.remove({ ids: chunk, ...(mayBeLive ? { mayBeLive } : {}) }),
-        (changed) => [`${count(changed.length)} deleted for good`],
+        (changed) => [`${named(changed)} deleted for good`],
         true
       ),
   };
