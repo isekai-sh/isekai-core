@@ -913,6 +913,10 @@ export interface ComfyConnection {
   name: string;
   baseUrl: string;
   enabled: boolean;
+  lastOkAt: string | null;
+  /** Null while the server answers. */
+  unreachableSince: string | null;
+  lastError: string | null;
   createdAt: string;
   updatedAt: string;
   _count?: { recipes: number };
@@ -925,6 +929,7 @@ export interface GenerationRun {
   status: GenerationRunStatus;
   trigger: 'manual' | 'inventory' | 'scheduled';
   workflowVersion: number;
+  attempt: number;
   comfyPromptId: string | null;
   errorMessage: string | null;
   submittedAt: string | null;
@@ -985,7 +990,6 @@ export interface GenerationRecipe {
   description: string | null;
   connectionId: string;
   enabled: boolean;
-  workflow: Record<string, unknown>;
   workflowHash: string;
   workflowVersion: number;
   triggerMode: GenerationTriggerMode;
@@ -1000,6 +1004,10 @@ export interface GenerationRecipe {
   cooldownMinutes: number;
   timeoutMinutes: number;
   checkIntervalMinutes: number;
+  pausedAt: string | null;
+  pauseReason: string | null;
+  consecutiveFailures: number;
+  nextAttemptAt: string | null;
   lastTriggeredAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1008,12 +1016,18 @@ export interface GenerationRecipe {
   activeRunCount: number;
 }
 
+/** With the workflow, which lists leave out. */
+export interface GenerationRecipeDetail extends Omit<GenerationRecipe, 'runs' | 'activeRunCount'> {
+  workflow: Record<string, unknown>;
+}
+
 export interface GenerationRecipeInput {
   name: string;
   description?: string | null;
   connectionId: string;
   enabled: boolean;
-  workflow: Record<string, unknown>;
+  /** Leave out to keep the saved one. */
+  workflow?: Record<string, unknown>;
   triggerMode: GenerationTriggerMode;
   outputPolicy: GenerationOutputPolicy;
   lowWatermark: number;
@@ -1047,6 +1061,12 @@ export const generation = {
     request<{ report: ComfyConnectionReport }>(`/generation/connections/${id}/report`),
   listRecipes: () =>
     request<{ recipes: GenerationRecipe[]; availableStock: number }>('/generation/recipes'),
+  getRecipe: (id: string) =>
+    request<{ recipe: GenerationRecipeDetail }>(`/generation/recipes/${id}`),
+  resumeRecipe: (id: string) =>
+    request<{ recipe: GenerationRecipeDetail }>(`/generation/recipes/${id}/resume`, {
+      method: 'POST',
+    }),
   createRecipe: (data: GenerationRecipeInput) =>
     request<{ recipe: GenerationRecipe }>('/generation/recipes', {
       method: 'POST',
