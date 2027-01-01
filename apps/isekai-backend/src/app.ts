@@ -16,8 +16,8 @@
  */
 
 import 'express-async-errors'; // Must be imported before Express
-import express, { type Express } from 'express';
-import cors from 'cors';
+import express, { type Express, type Request } from 'express';
+import cors, { type CorsOptions } from 'cors';
 import cookieParser from 'cookie-parser';
 import session, { type Store } from 'express-session';
 import { ACCOUNT_HEADER } from '@isekai/shared/api';
@@ -81,29 +81,37 @@ export function createApp({ sessionStore }: { sessionStore: Store }): Express {
   // Normalize origins - remove trailing slashes and deduplicate
   const uniqueOrigins = [...new Set(allowedOrigins.map((origin) => origin.replace(/\/$/, '')))];
 
+  // The browser helper signs in with its key. No extension may act for a signed-in account.
+  const isExtension = (origin?: string) => origin?.startsWith('chrome-extension://') ?? false;
+  const headers = ['Content-Type', 'Authorization', 'X-Requested-With'];
+  const corsOptions: CorsOptions = {
+    origin: (origin, callback) => {
+      // Allow requests with no origin (mobile apps, Postman, etc.)
+      if (!origin) return callback(null, true);
+
+      // Allow Chrome extension origins
+      if (isExtension(origin)) {
+        return callback(null, true);
+      }
+
+      if (uniqueOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error('Not allowed by CORS'));
+      }
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    exposedHeaders: ['Set-Cookie', 'Retry-After'],
+    maxAge: 86400, // 24 hours
+  };
   app.use(
-    cors({
-      origin: (origin, callback) => {
-        // Allow requests with no origin (mobile apps, Postman, etc.)
-        if (!origin) return callback(null, true);
-
-        // Allow Chrome extension origins
-        if (origin.startsWith('chrome-extension://')) {
-          return callback(null, true);
-        }
-
-        if (uniqueOrigins.includes(origin)) {
-          callback(null, true);
-        } else {
-          callback(new Error('Not allowed by CORS'));
-        }
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', ACCOUNT_HEADER],
-      exposedHeaders: ['Set-Cookie', 'Retry-After'],
-      maxAge: 86400, // 24 hours
-    })
+    cors<Request>((req, callback) =>
+      callback(null, {
+        ...corsOptions,
+        allowedHeaders: isExtension(req.headers.origin) ? headers : [...headers, ACCOUNT_HEADER],
+      })
+    )
   );
   app.use('/api', privateAnswers, healthRouter);
   app.use(cookieParser());
