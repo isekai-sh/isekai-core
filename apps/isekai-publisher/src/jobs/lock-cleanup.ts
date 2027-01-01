@@ -26,7 +26,7 @@ async function cleanupStaleLocks(): Promise<void> {
       where: {
         executionLockId: { not: null },
         executionLockedAt: { lt: cutoffTime },
-        status: { in: ['scheduled', 'draft'] },
+        status: { in: ['scheduled', 'draft', 'failed'] },
       },
       data: {
         executionLockId: null,

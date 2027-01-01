@@ -407,46 +407,13 @@ if (automation.draftSelectionMethod === 'lifo') {
 }
 ```
 
-**Optimistic Locking:**
+**Selecting changes nothing.** Candidates are only read here. Step 9 claims a draft and moves
+it to `scheduled` in one conditional update, so a crash in between leaves no mark on it. If
+another automation claimed the draft first, the next candidate is used.
 
-Each draft is atomically locked using `executionVersion` to prevent race conditions:
-
-```typescript
-for (const candidate of orderedCandidates) {
-  if (selected.length >= count) break;
-
-  const locked = await prisma.$transaction(async (tx) => {
-    const updateResult = await tx.deviation.updateMany({
-      where: {
-        id: candidate.id,
-        executionVersion: candidate.executionVersion, // Only if version matches
-        status: 'draft',
-        scheduledAt: null,
-      },
-      data: {
-        scheduledAt: new Date(), // Mark as locked
-        executionVersion: { increment: 1 },
-      },
-    });
-
-    if (updateResult.count === 0) {
-      return null; // Another automation got it first
-    }
-
-    return candidate;
-  });
-
-  if (locked) {
-    selected.push(locked);
-  }
-}
-```
-
-**Why Optimistic Locking?**
-
-- Multiple automations may run concurrently
-- Prevents same draft from being scheduled twice
-- Uses `executionVersion` counter for conflict detection
+**A draft never has a date.** `scheduledAt` is set only together with `status: 'scheduled'`, and
+`returnToDraft()` and `markFailed()` in `packages/shared/src/publisher/post-state.ts` always clear
+it. A draft with a date cannot be scheduled, published or discarded.
 
 ### Step 7: Apply Default Values
 
@@ -510,9 +477,16 @@ const actualPublishAt = new Date(now.getTime() + jitterSeconds * 1000);
 
 ```typescript
 await prisma.$transaction(async (tx) => {
-  // Update deviation
-  await tx.deviation.update({
-    where: { id: draft.id },
+  // Claim the draft, only if it is still the one that was selected
+  const claimed = await tx.deviation.updateMany({
+    where: {
+      id: draft.id,
+      status: 'draft',
+      scheduledAt: null,
+      stashItemId: null,
+      executionLockId: null,
+      executionVersion: draft.executionVersion,
+    },
     data: {
       ...updates, // Default values
       status: 'scheduled',
@@ -520,8 +494,10 @@ await prisma.$transaction(async (tx) => {
       jitterSeconds,
       actualPublishAt,
       automationId: automation.id, // Track which automation scheduled it
+      executionVersion: { increment: 1 },
     },
   });
+  if (claimed.count === 0) return false; // Another automation got it first
 
   // Queue for publisher (if this fails, transaction rolls back)
   await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);

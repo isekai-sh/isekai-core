@@ -83,7 +83,7 @@ describe('Settings', () => {
     const avatar = screen.getByAltText('testuser');
     expect(avatar).toBeInTheDocument();
     expect(avatar).toHaveAttribute('src', 'https://example.com/avatar.png');
-    expect(avatar).toHaveClass('h-16', 'w-16', 'rounded-full');
+    expect(avatar).toHaveClass('h-20', 'w-20', 'rounded-full');
 
     expect(screen.getByText('testuser')).toBeInTheDocument();
     expect(screen.getByText('DeviantArt ID: 12345')).toBeInTheDocument();
@@ -244,10 +244,10 @@ describe('Settings', () => {
       setUser: vi.fn(),
     });
 
-    const { container } = render(<Settings />);
+    render(<Settings />);
 
-    const card = container.querySelector('.space-y-6 > div');
-    expect(card).toBeInTheDocument();
+    const card = screen.getByText('Connected Account').closest('.rounded-lg');
+    expect(card).toContainElement(screen.getByText('DeviantArt ID: 12345'));
   });
 
   it('should display avatar with correct styling', () => {
@@ -271,8 +271,8 @@ describe('Settings', () => {
     render(<Settings />);
 
     const avatar = screen.getByAltText('testuser');
-    expect(avatar.className).toContain('h-16');
-    expect(avatar.className).toContain('w-16');
+    expect(avatar.className).toContain('h-20');
+    expect(avatar.className).toContain('w-20');
     expect(avatar.className).toContain('rounded-full');
   });
 
@@ -296,8 +296,8 @@ describe('Settings', () => {
 
     const { container } = render(<Settings />);
 
-    const fallbackAvatar = container.querySelector('.h-16.w-16.rounded-full.bg-muted');
-    expect(fallbackAvatar).toBeInTheDocument();
+    const fallbackAvatar = container.querySelector('.h-20.w-20.rounded-full');
+    expect(fallbackAvatar).toHaveTextContent('T');
   });
 
   it('should display username with correct styling', () => {
@@ -320,7 +320,7 @@ describe('Settings', () => {
 
     const { container } = render(<Settings />);
 
-    const username = container.querySelector('.text-lg.font-medium');
+    const username = container.querySelector('.text-2xl.font-bold');
     expect(username).toHaveTextContent('testuser');
   });
 });

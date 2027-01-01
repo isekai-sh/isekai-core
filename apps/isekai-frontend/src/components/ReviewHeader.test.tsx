@@ -40,14 +40,14 @@ describe('ReviewHeader', () => {
     render(<ReviewHeader {...mockProps} />);
 
     expect(screen.getByText('Bulk Tag')).toBeInTheDocument();
-    expect(screen.getByText('Reject')).toBeInTheDocument();
-    expect(screen.getByText('Approve')).toBeInTheDocument();
+    expect(screen.getByText('Reject Selected')).toBeInTheDocument();
+    expect(screen.getByText('Approve Selected')).toBeInTheDocument();
   });
 
   it('should call onBulkApprove when approve is clicked', () => {
     render(<ReviewHeader {...mockProps} />);
 
-    const approveButton = screen.getByText('Approve');
+    const approveButton = screen.getByText('Approve Selected');
     approveButton.click();
 
     expect(mockProps.onBulkApprove).toHaveBeenCalled();
@@ -56,7 +56,7 @@ describe('ReviewHeader', () => {
   it('should call onBulkReject when reject is clicked', () => {
     render(<ReviewHeader {...mockProps} />);
 
-    const rejectButton = screen.getByText('Reject');
+    const rejectButton = screen.getByText('Reject Selected');
     rejectButton.click();
 
     expect(mockProps.onBulkReject).toHaveBeenCalled();

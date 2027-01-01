@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
+import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { AutomationList } from './AutomationList';
 import { automations } from '@/lib/api';
@@ -24,16 +24,6 @@ import { useToast } from '@/hooks/use-toast';
 
 vi.mock('@/lib/api');
 vi.mock('@/hooks/use-toast');
-vi.mock('@/components/AutomationCard', () => ({
-  AutomationCard: ({ automation, onDuplicate, onDelete }: any) => (
-    <div data-testid={`automation-${automation.id}`}>
-      <h3>{automation.name}</h3>
-      <p>{automation.description}</p>
-      <button onClick={() => onDuplicate(automation)}>Duplicate</button>
-      <button onClick={() => onDelete(automation)}>Delete</button>
-    </div>
-  ),
-}));
 vi.mock('@/components/CreateAutomationDialog', () => ({
   CreateAutomationDialog: ({ open, onOpenChange, onSubmit }: any) =>
     open ? (
@@ -49,6 +39,17 @@ vi.mock('@/components/CreateAutomationDialog', () => ({
       </div>
     ) : null,
 }));
+
+// Duplicate and Delete live in each workflow row's action menu.
+const chooseRowAction = async (
+  user: ReturnType<typeof userEvent.setup>,
+  action: 'Duplicate' | 'Delete',
+  name = 'Daily Posts'
+) => {
+  const row = screen.getByRole('link', { name: new RegExp(name) }).parentElement!;
+  await user.click(within(row).getByRole('button', { name: '' }));
+  await user.click(await screen.findByRole('menuitem', { name: action }));
+};
 
 describe('AutomationList', () => {
   const mockToast = vi.fn();
@@ -91,7 +92,7 @@ describe('AutomationList', () => {
 
     const { container } = render(<AutomationList />);
 
-    const spinner = container.querySelector('.animate-spin');
+    const spinner = container.querySelector('.animate-pulse');
     expect(spinner).toBeInTheDocument();
   });
 
@@ -101,12 +102,12 @@ describe('AutomationList', () => {
     render(<AutomationList />);
 
     await waitFor(() => {
-      expect(screen.getByText('Get Started with Automation')).toBeInTheDocument();
+      expect(screen.getByText('No workflows yet')).toBeInTheDocument();
     });
 
     expect(
       screen.getByText(
-        'Create your first automated workflow to schedule drafts automatically based on your preferences.'
+        'Create your first automation workflow to automatically schedule and publish your drafts based on your preferences.'
       )
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Create Your First Workflow/i })).toBeInTheDocument();
@@ -132,10 +133,10 @@ describe('AutomationList', () => {
     render(<AutomationList />);
 
     await waitFor(() => {
-      expect(screen.getByText('Automation Workflows')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Automations' })).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Manage your publishing schedules')).toBeInTheDocument();
+    expect(screen.getByText('Automate your DeviantArt publishing schedule')).toBeInTheDocument();
   });
 
   it('should open create dialog when New Workflow button is clicked', async () => {
@@ -152,24 +153,6 @@ describe('AutomationList', () => {
     await user.click(newWorkflowButton);
 
     expect(screen.getByTestId('create-dialog')).toBeInTheDocument();
-  });
-
-  it('should open create dialog when clicking create card', async () => {
-    const user = userEvent.setup();
-    vi.mocked(automations.list).mockResolvedValue({ automations: mockAutomations });
-
-    const { container } = render(<AutomationList />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Create New Workflow')).toBeInTheDocument();
-    });
-
-    const createCard = container.querySelector('.border-dashed');
-    await user.click(createCard!);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('create-dialog')).toBeInTheDocument();
-    });
   });
 
   it('should create new automation successfully', async () => {
@@ -267,17 +250,18 @@ describe('AutomationList', () => {
     });
 
     // Click duplicate button
-    const duplicateButtons = screen.getAllByRole('button', { name: 'Duplicate' });
-    await user.click(duplicateButtons[0]);
+    await chooseRowAction(user, 'Duplicate');
 
     await waitFor(() => {
       expect(automations.create).toHaveBeenCalledWith({
         name: 'Daily Posts (Copy)',
         description: 'Post daily at 9 AM',
+        kind: 'publishing',
         draftSelectionMethod: 'fifo',
         stashOnlyByDefault: false,
         jitterMinSeconds: 0,
         jitterMaxSeconds: 300,
+        subscriptionDryRun: true,
       });
     });
 
@@ -298,8 +282,7 @@ describe('AutomationList', () => {
       expect(screen.getByText('Daily Posts')).toBeInTheDocument();
     });
 
-    const duplicateButtons = screen.getAllByRole('button', { name: 'Duplicate' });
-    await user.click(duplicateButtons[0]);
+    await chooseRowAction(user, 'Duplicate');
 
     await waitFor(() => {
       expect(mockToast).toHaveBeenCalledWith({
@@ -320,8 +303,7 @@ describe('AutomationList', () => {
       expect(screen.getByText('Daily Posts')).toBeInTheDocument();
     });
 
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    await user.click(deleteButtons[0]);
+    await chooseRowAction(user, 'Delete');
 
     expect(screen.getByText('Delete Workflow?')).toBeInTheDocument();
     expect(screen.getByText(/Are you sure you want to delete "Daily Posts"/)).toBeInTheDocument();
@@ -341,8 +323,7 @@ describe('AutomationList', () => {
     });
 
     // Click delete button
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    await user.click(deleteButtons[0]);
+    await chooseRowAction(user, 'Delete');
 
     // Confirm delete
     const confirmButton = screen.getByRole('button', { name: 'Delete' });
@@ -370,8 +351,7 @@ describe('AutomationList', () => {
     });
 
     // Click delete button
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    await user.click(deleteButtons[0]);
+    await chooseRowAction(user, 'Delete');
 
     // Confirm delete
     const confirmButton = screen.getByRole('button', { name: 'Delete' });
@@ -397,8 +377,7 @@ describe('AutomationList', () => {
     });
 
     // Click delete button
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    await user.click(deleteButtons[0]);
+    await chooseRowAction(user, 'Delete');
 
     expect(screen.getByText('Delete Workflow?')).toBeInTheDocument();
 
@@ -425,18 +404,5 @@ describe('AutomationList', () => {
         variant: 'destructive',
       });
     });
-  });
-
-  it('should render create new card alongside existing automations', async () => {
-    vi.mocked(automations.list).mockResolvedValue({ automations: mockAutomations });
-
-    render(<AutomationList />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Daily Posts')).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('Create New Workflow')).toBeInTheDocument();
-    expect(screen.getByText('Set up a new automated schedule')).toBeInTheDocument();
   });
 });

@@ -212,6 +212,9 @@ describe('stuck-job-recovery', () => {
         where: { id: 'dev-1' },
         data: {
           status: 'draft',
+          scheduledAt: null,
+          actualPublishAt: null,
+          jitterSeconds: 0,
           errorMessage: 'Job failed after timeout. Please try scheduling again.',
           updatedAt: expect.any(Date),
         },
@@ -242,12 +245,28 @@ describe('stuck-job-recovery', () => {
         where: { id: 'dev-1' },
         data: {
           status: 'draft',
+          scheduledAt: null,
+          actualPublishAt: null,
+          jitterSeconds: 0,
           errorMessage: 'Job failed after timeout. Please try scheduling again.',
           updatedAt: expect.any(Date),
         },
       });
 
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Reset to draft'));
+    });
+
+    it('leaves a failed post with a stale lock alone', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([]);
+
+      startStuckJobRecovery();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      const [staleLock] = prisma.deviation.findMany.mock.calls[0][0].where.OR;
+      expect(staleLock).toMatchObject({
+        status: { not: 'failed' },
+        executionLockId: { not: null },
+      });
     });
 
     it('should handle errors during recovery', async () => {

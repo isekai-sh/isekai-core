@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock rate limiters
 vi.mock('express-rate-limit', () => ({
@@ -434,6 +434,90 @@ describe('Deviations Routes', () => {
       await callRoute('patch', '/non-existent', req, res);
 
       expect(res.status).toHaveBeenCalledWith(404);
+    });
+
+    const patchDate = async (status: string) => {
+      mockPrisma.deviation.findFirst.mockResolvedValue({ ...mockDeviation, status } as any);
+      mockPrisma.deviation.update.mockResolvedValue({ ...mockDeviation, status } as any);
+      const req = {
+        user: mockUser,
+        params: { id: mockDeviation.id },
+        body: { scheduledAt: '2030-01-01T10:00:00.000Z' },
+      };
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+      await callRoute('patch', `/${mockDeviation.id}`, req, res);
+      return res;
+    };
+
+    it.each(['draft', 'review', 'failed', 'trashed'])(
+      'refuses a date on a %s post, which would block it from being scheduled',
+      async (status) => {
+        const res = await patchDate(status);
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(mockPrisma.deviation.update).not.toHaveBeenCalled();
+      }
+    );
+
+    it('still changes the date of a scheduled post', async () => {
+      await patchDate('scheduled');
+
+      expect(mockPrisma.deviation.update).toHaveBeenCalledWith({
+        where: { id: mockDeviation.id },
+        data: expect.objectContaining({ scheduledAt: new Date('2030-01-01T10:00:00.000Z') }),
+      });
+    });
+  });
+
+  describe('when the queue is down', () => {
+    const unscheduled = { scheduledAt: null, actualPublishAt: null, jitterSeconds: 0 };
+    const inTwoHours = () => new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+    const callWithQueueDown = async (path: string, status: string, body: object = {}) => {
+      const post = { ...mockDeviation, status, files: [{ id: 'file-1' }] };
+      mockPrisma.deviation.findFirst.mockResolvedValue(post as any);
+      mockPrisma.deviation.findMany.mockResolvedValue([post] as any);
+      mockScheduleDeviation.mockRejectedValueOnce(new Error('Queue is down'));
+      mockPublishDeviationNow.mockRejectedValueOnce(new Error('Queue is down'));
+      const req = {
+        user: mockUser,
+        params: { id: mockDeviation.id },
+        body: { deviationIds: [mockDeviation.id], ...body },
+      };
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+      await callRoute('post', path.replace(':id', mockDeviation.id), req, res);
+    };
+    const savedState = () => mockPrisma.deviation.update.mock.calls[0][0].data;
+
+    afterEach(() => {
+      mockScheduleDeviation.mockReset();
+      mockPublishDeviationNow.mockReset();
+    });
+
+    it.each([
+      ['/:id/schedule', 'Failed to schedule: Queue is down'],
+      ['/batch-schedule', 'Failed to schedule: Queue is down'],
+      ['/batch-publish-now', 'Failed to publish: Queue is down'],
+    ])('%s returns a draft without a date', async (path, errorMessage) => {
+      await callWithQueueDown(path, 'draft', { scheduledAt: inTwoHours() });
+
+      expect(savedState()).toMatchObject({ status: 'draft', ...unscheduled, errorMessage });
+    });
+
+    it.each(['/:id/schedule', '/batch-schedule', '/batch-publish-now'])(
+      '%s keeps a failed post failed, so no automation publishes it',
+      async (path) => {
+        await callWithQueueDown(path, 'failed', { scheduledAt: inTwoHours() });
+
+        expect(savedState()).toMatchObject({ status: 'failed', ...unscheduled });
+      }
+    );
+
+    it('publishing now keeps the dates of a scheduled post, which recovery still needs', async () => {
+      await callWithQueueDown('/batch-publish-now', 'scheduled');
+
+      expect(savedState()).toMatchObject({ status: 'scheduled' });
+      expect(savedState()).not.toHaveProperty('scheduledAt');
     });
   });
 

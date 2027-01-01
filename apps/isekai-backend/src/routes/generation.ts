@@ -238,6 +238,16 @@ async function createRuns(
     });
     if (activeRuns > 0) return false;
 
+    await tx.generationWorkflow.createMany({
+      data: [
+        {
+          userId: recipe.userId,
+          workflowHash: recipe.workflowHash,
+          workflow: recipe.workflow as Prisma.InputJsonValue,
+        },
+      ],
+      skipDuplicates: true,
+    });
     await tx.generationRun.createMany({
       data: ids.map((id, index) => ({
         id,
@@ -245,7 +255,6 @@ async function createRuns(
         recipeId: recipe.id,
         outputKey: outputKeys[index],
         trigger,
-        workflow: recipe.workflow as Prisma.InputJsonValue,
         workflowHash: recipe.workflowHash,
         workflowVersion: recipe.workflowVersion,
         outputPolicy: recipe.outputPolicy,
@@ -561,7 +570,7 @@ router.get('/runs/:id/report', async (req, res) => {
     select: {
       id: true,
       status: true,
-      workflow: true,
+      storedWorkflow: { select: { workflow: true } },
       comfyPromptId: true,
       errorMessage: true,
       createdAt: true,
@@ -624,7 +633,7 @@ router.get('/runs/:id/report', async (req, res) => {
       await historyResponse.json(),
       await queueResponse.json(),
       run.comfyPromptId,
-      run.workflow
+      run.storedWorkflow.workflow
     );
     const report =
       comfyReport.state === 'not_found' && run.errorMessage

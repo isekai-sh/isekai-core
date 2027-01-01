@@ -919,11 +919,15 @@ describe('publishDeviationJob', () => {
 
       await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow('DeviantArt API error');
 
-      // Verify status was reset to draft
-      expect(mockPrisma.deviation.update).toHaveBeenCalledWith(
+      // Returned to draft with the whole schedule cleared, so it can be scheduled again
+      expect(mockPrisma.deviation.update).toHaveBeenLastCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             status: 'draft',
+            scheduledAt: null,
+            actualPublishAt: null,
+            jitterSeconds: 0,
+            errorMessage: 'DeviantArt API error',
           }),
         })
       );

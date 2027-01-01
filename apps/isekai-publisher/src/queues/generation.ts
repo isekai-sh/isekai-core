@@ -118,7 +118,7 @@ export function injectGenerationContext(
 export async function dispatchRun(job: Job<GenerationJobData>) {
   const run = await prisma.generationRun.findUnique({
     where: { id: job.data.runId },
-    include: { recipe: { include: { connection: true } } },
+    include: { recipe: { include: { connection: true } }, storedWorkflow: true },
   });
   if (!run) throw new Error(`Generation run ${job.data.runId} no longer exists`);
   if (run.status !== 'queued') return { skipped: true, status: run.status };
@@ -126,7 +126,12 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
   try {
     if (!run.recipe.connection.enabled) throw new Error('ComfyUI connection is disabled');
 
-    const workflow = injectGenerationContext(run.workflow, run.id, run.outputKey, run.outputPolicy);
+    const workflow = injectGenerationContext(
+      run.storedWorkflow.workflow,
+      run.id,
+      run.outputKey,
+      run.outputPolicy
+    );
     const baseUrl = run.recipe.connection.baseUrl;
     const result = await prisma.$transaction(
       async (tx) => {

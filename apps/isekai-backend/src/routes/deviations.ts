@@ -17,6 +17,7 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
+import { markFailed, returnToDraft } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
 import {
@@ -31,6 +32,20 @@ import { deleteStoredDeviationFiles, serializeDeviationFiles } from '../lib/devi
 import { curationScopeFilter } from '../lib/curation-status.js';
 
 const router = Router();
+
+/**
+ * State to restore when a claimed post could not be queued. A scheduled post keeps
+ * its dates, so past-due recovery still publishes it. A failed post stays failed:
+ * as a draft, an automation could publish it unasked.
+ */
+function stateAfterQueueError(previousStatus: DeviationStatus, action: string, error: unknown) {
+  const errorMessage = `Failed to ${action}: ${
+    error instanceof Error ? error.message : 'Unknown error'
+  }`;
+  if (previousStatus === 'scheduled') return { status: 'scheduled' as const, errorMessage };
+  if (previousStatus === 'failed') return markFailed(errorMessage);
+  return returnToDraft(errorMessage);
+}
 
 const createDeviationSchema = z.object({
   title: z.string().min(1).max(200),
@@ -179,15 +194,17 @@ router.patch('/:id', async (req, res) => {
 
   const data = createDeviationSchema.partial().parse(req.body);
 
-  // Convert scheduledAt string to Date object if present
+  // A date on a post that is not scheduled would block it from ever being scheduled.
+  if (data.scheduledAt !== undefined && deviation.status !== 'scheduled') {
+    throw new AppError(
+      400,
+      'This post is not scheduled, so its date cannot be changed here. Schedule it with the date instead.'
+    );
+  }
+
   const updateData: any = { ...data, updatedAt: new Date() };
   if (data.scheduledAt) {
     updateData.scheduledAt = new Date(data.scheduledAt);
-    console.log('Updating scheduledAt:', {
-      original: data.scheduledAt,
-      converted: updateData.scheduledAt,
-      iso: updateData.scheduledAt.toISOString(),
-    });
   }
 
   const updated = await prisma.deviation.update({
@@ -320,16 +337,13 @@ router.post('/:id/schedule', scheduleRateLimit, async (req, res) => {
     // If this fails, we catch the error and rollback the DB status
     await scheduleDeviation(id, user.id, actualPublishAt, deviation.uploadMode);
   } catch (error) {
-    // If scheduling failed after DB was updated, rollback to draft status
+    // If queueing failed after the DB was updated, undo the schedule
     if (updated) {
       console.error(`[Schedule] Failed to queue deviation ${id}, rolling back:`, error);
       await prisma.deviation.update({
         where: { id },
         data: {
-          status: 'draft',
-          errorMessage: `Failed to schedule: ${
-            error instanceof Error ? error.message : 'Unknown error'
-          }`,
+          ...stateAfterQueueError(deviation.status, 'schedule', error),
           updatedAt: new Date(),
         },
       });
@@ -420,8 +434,7 @@ router.post('/:id/publish-now', scheduleRateLimit, async (req, res) => {
     await prisma.deviation.updateMany({
       where: { id, userId: user.id, status: 'publishing' },
       data: {
-        status: deviation.status,
-        errorMessage: `Failed to publish: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        ...stateAfterQueueError(deviation.status, 'publish', error),
         updatedAt: new Date(),
       },
     });
@@ -466,10 +479,7 @@ router.post('/:id/cancel', async (req, res) => {
   const updated = await prisma.deviation.update({
     where: { id },
     data: {
-      status: 'draft',
-      scheduledAt: null,
-      jitterSeconds: 0,
-      actualPublishAt: null,
+      ...returnToDraft(),
       updatedAt: new Date(),
     },
   });
@@ -687,10 +697,7 @@ router.post('/batch-cancel', batchRateLimit, async (req, res) => {
     const updated = await prisma.deviation.update({
       where: { id: deviation.id },
       data: {
-        status: 'draft',
-        scheduledAt: null,
-        jitterSeconds: 0,
-        actualPublishAt: null,
+        ...returnToDraft(),
         updatedAt: new Date(),
       },
     });
@@ -800,10 +807,7 @@ router.post('/batch-schedule', batchRateLimit, async (req, res) => {
         await prisma.deviation.update({
           where: { id: deviation.id },
           data: {
-            status: 'draft',
-            errorMessage: `Failed to schedule: ${
-              queueError instanceof Error ? queueError.message : 'Unknown error'
-            }`,
+            ...stateAfterQueueError(deviation.status, 'schedule', queueError),
             updatedAt: new Date(),
           },
         });
@@ -916,10 +920,7 @@ router.post('/batch-publish-now', batchRateLimit, async (req, res) => {
         await prisma.deviation.update({
           where: { id: deviation.id },
           data: {
-            status: deviation.status === 'scheduled' ? 'scheduled' : 'draft',
-            errorMessage: `Failed to publish: ${
-              queueError instanceof Error ? queueError.message : 'Unknown error'
-            }`,
+            ...stateAfterQueueError(deviation.status, 'publish', queueError),
             updatedAt: new Date(),
           },
         });
