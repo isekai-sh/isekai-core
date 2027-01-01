@@ -105,6 +105,9 @@ export interface StorageService {
   /** Return object metadata, or null when the key does not exist. */
   head(key: string, options?: RequestOptions): Promise<StorageObjectMetadata | null>;
 
+  /** Copy an object with its content type inside the bucket. */
+  copy(from: string, to: string, options?: RequestOptions): Promise<void>;
+
   /**
    * Delete a file from storage. An object that does not exist counts as deleted.
    * Only the publisher calls this, for the rows in `storage_deletions`.

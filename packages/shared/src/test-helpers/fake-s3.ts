@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 /**
- * A local stand-in for S3 with the four object requests, for tests that need the real storage
+ * A local stand-in for S3 with the object requests Core makes, for tests that need the real storage
  * client. `env` holds the settings that point the client at it.
  */
 export async function startFakeS3() {
@@ -23,6 +23,16 @@ export async function startFakeS3() {
       if (state.mode === 'down') return void response.writeHead(503).end();
       const object = objects.get(key);
 
+      const source = request.headers['x-amz-copy-source'];
+      if (request.method === 'PUT' && source) {
+        const original = objects.get(
+          decodeURIComponent(String(source)).replace(/^\/?bucket\//, '')
+        );
+        if (!original) return void response.writeHead(404).end();
+        objects.set(key, original);
+        const body = '<CopyObjectResult><ETag>"copy"</ETag></CopyObjectResult>';
+        return void response.writeHead(200, { 'Content-Type': 'application/xml' }).end(body);
+      }
       if (request.method === 'PUT') {
         objects.set(key, {
           body: Buffer.concat(chunks),
