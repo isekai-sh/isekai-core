@@ -15,6 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '@isekai/shared/env';
 import { RedisClientManager } from './redis-client.js';
 import { CacheStats } from './cache-stats.js';
 import { generateStaleCacheKey, parseCacheKey } from './cache-keys.js';
@@ -347,8 +348,7 @@ export class RedisCache {
    */
   static isEnabled(): boolean {
     // Check environment variable
-    const cacheEnabled = process.env.CACHE_ENABLED?.toLowerCase();
-    if (cacheEnabled === 'false' || cacheEnabled === '0') {
+    if (!envFlag('CACHE_ENABLED', true)) {
       return false;
     }
 

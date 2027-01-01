@@ -1,4 +1,20 @@
+import { parseBoolean } from '@isekai/shared/env';
 import { z } from 'zod';
+
+/** An on/off setting. See parseBoolean for the accepted values. */
+function booleanEnv(name: string) {
+  return z
+    .string()
+    .optional()
+    .transform((raw, context) => {
+      try {
+        return parseBoolean(name, raw);
+      } catch (error) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: (error as Error).message });
+        return z.NEVER;
+      }
+    });
+}
 
 const envSchema = z.object({
   // Database & Cache
@@ -16,7 +32,7 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().min(1, 'S3_SECRET_ACCESS_KEY is required'),
   S3_BUCKET_NAME: z.string().min(1, 'S3_BUCKET_NAME is required'),
   S3_PUBLIC_URL: z.string().optional(),
-  S3_FORCE_PATH_STYLE: z.coerce.boolean().default(false),
+  S3_FORCE_PATH_STYLE: booleanEnv('S3_FORCE_PATH_STYLE').transform((value) => value ?? false),
   S3_PATH_PREFIX: z.string().optional(), // Optional path prefix for multi-tenant storage
 
   // Application
@@ -24,7 +40,7 @@ const envSchema = z.object({
 
   // Health Check
   HEALTH_CHECK_PORT: z.coerce.number().int().positive().default(4001),
-  HEALTH_CHECK_ENABLED: z.coerce.boolean().default(true),
+  HEALTH_CHECK_ENABLED: booleanEnv('HEALTH_CHECK_ENABLED').transform((value) => value ?? true),
 
   // Publisher Worker
   PUBLISHER_CONCURRENCY: z.coerce.number().int().positive().default(2),
@@ -35,7 +51,7 @@ const envSchema = z.object({
   PUBLISHER_LIMITER_MAX: z.coerce.number().int().positive().default(2),
 
   // Rate Limiter
-  RATE_LIMITER_ENABLED: z.coerce.boolean().default(true),
+  RATE_LIMITER_ENABLED: booleanEnv('RATE_LIMITER_ENABLED').transform((value) => value ?? true),
   RATE_LIMITER_BASE_DELAY_MS: z.coerce.number().int().positive().default(3000),
   RATE_LIMITER_MAX_DELAY_MS: z.coerce.number().int().positive().default(300000),
   RATE_LIMITER_JITTER_PERCENT: z.coerce.number().int().min(0).max(100).default(20),
@@ -43,12 +59,12 @@ const envSchema = z.object({
   RATE_LIMITER_FAILURE_INCREASE_FACTOR: z.coerce.number().positive().default(2.0),
 
   // Cache Configuration
-  CACHE_ENABLED: z.coerce.boolean().default(true),
+  CACHE_ENABLED: booleanEnv('CACHE_ENABLED').transform((value) => value ?? true),
   CACHE_DEFAULT_TTL: z.coerce.number().int().positive().default(300),
   CACHE_STALE_TTL: z.coerce.number().int().positive().default(7200),
 
   // Metrics
-  METRICS_ENABLED: z.coerce.boolean().default(true),
+  METRICS_ENABLED: booleanEnv('METRICS_ENABLED').transform((value) => value ?? true),
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });

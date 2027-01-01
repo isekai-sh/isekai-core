@@ -41,7 +41,7 @@ export interface Alert {
  */
 export class AlertManager {
   private static webhookUrl = process.env.ALERT_WEBHOOK_URL;
-  private static enabled = process.env.ENABLE_ALERTS === 'true';
+  private static enabled = envFlag('ENABLE_ALERTS', false);
 
   /**
    * Send a critical alert
@@ -264,4 +264,5 @@ export class PublisherAlerts {
       }
     );
   }
-}
+}import { envFlag } from '@isekai/shared/env';
+

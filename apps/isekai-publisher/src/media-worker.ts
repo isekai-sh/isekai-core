@@ -1,9 +1,13 @@
 import 'dotenv/config';
 import express from 'express';
+import { envFlag } from '@isekai/shared/env';
 import { prisma } from '@isekai/shared/db';
 import { thumbnailWorker } from './queues/thumbnails.js';
 import { thumbnailQueue, thumbnailRedis } from './lib/thumbnail-queue.js';
 import { startThumbnailReconciler, stopThumbnailReconciler } from './jobs/thumbnail-reconciler.js';
+
+// Fail at startup, not on the first job, if an on/off setting cannot be read.
+envFlag('S3_FORCE_PATH_STYLE', false);
 
 const port = parseInt(process.env.MEDIA_HEALTH_PORT || '8001', 10);
 const app = express();

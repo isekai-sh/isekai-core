@@ -50,6 +50,7 @@ Edit `.env` before starting:
 
 - Set `DEVIANTART_CLIENT_ID` and `DEVIANTART_CLIENT_SECRET`. Register `http://localhost:4000/api/auth/deviantart/callback` as the local OAuth redirect URI.
 - Replace `SESSION_SECRET` and `ENCRYPTION_KEY` with independently generated values. Use `openssl rand -base64 32` for the session secret and `openssl rand -hex 32` for the encryption key.
+- On/off settings accept `true`, `false`, `1` or `0`. An empty value means the default, and any other value stops startup with the setting's name.
 - For local HTTP, set `COOKIE_SECURE=false`. Use `true` with HTTPS.
 - Keep the bundled MinIO settings for local use. `S3_ENDPOINT` is the server-facing address; `S3_PRESIGNED_ENDPOINT` and `S3_PUBLIC_URL` must be reachable by the browser.
 

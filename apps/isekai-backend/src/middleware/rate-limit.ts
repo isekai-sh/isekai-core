@@ -15,6 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '@isekai/shared/env';
 import rateLimit from 'express-rate-limit';
 import RedisStore from 'rate-limit-redis';
 import { RedisClientManager } from '../lib/redis-client.js';
@@ -55,7 +56,7 @@ export const scheduleRateLimit = rateLimit({
     prefix: 'rl:schedule:',
   }),
   message: 'Too many scheduling requests. Please try again later.',
-  skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
+  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
 
 // Batch operations rate limit - 30 operations per 5 minutes
@@ -76,5 +77,5 @@ export const batchRateLimit = rateLimit({
     prefix: 'rl:batch:',
   }),
   message: 'Too many batch requests. Please try again in a few minutes.',
-  skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
+  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
