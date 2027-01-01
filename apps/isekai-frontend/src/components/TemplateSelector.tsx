@@ -21,6 +21,7 @@ import { FileText, Tag, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
+import { ErrorState } from '@/components/ErrorState';
 import { templates } from '@/lib/api';
 import type { Template, TagContent, DescriptionContent } from '@isekai/shared';
 
@@ -31,7 +32,7 @@ interface TagTemplateSelectorProps {
 
 export function TagTemplateSelector({ onSelect, currentTags = [] }: TagTemplateSelectorProps) {
   const [open, setOpen] = useState(false);
-  const { data } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['templates', 'tag'],
     queryFn: () => templates.list('tag'),
   });
@@ -50,7 +51,16 @@ export function TagTemplateSelector({ onSelect, currentTags = [] }: TagTemplateS
       <PopoverContent className="w-80" align="end">
         <div className="space-y-2">
           <h4 className="font-medium text-sm">Tag Templates</h4>
-          {templateList.length === 0 ? (
+          {isLoading ? (
+            <p className="text-sm text-muted-foreground py-4 text-center">Loading templates...</p>
+          ) : !data ? (
+            <ErrorState
+              compact
+              title="Templates could not be loaded"
+              error={error}
+              onRetry={refetch}
+            />
+          ) : templateList.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4 text-center">No templates yet</p>
           ) : (
             <div className="space-y-2 max-h-60 overflow-y-auto">
@@ -90,7 +100,7 @@ interface DescriptionTemplateSelectorProps {
 
 export function DescriptionTemplateSelector({ onSelect }: DescriptionTemplateSelectorProps) {
   const [open, setOpen] = useState(false);
-  const { data } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['templates', 'description'],
     queryFn: () => templates.list('description'),
   });
@@ -109,7 +119,16 @@ export function DescriptionTemplateSelector({ onSelect }: DescriptionTemplateSel
       <PopoverContent className="w-80" align="end">
         <div className="space-y-2">
           <h4 className="font-medium text-sm">Description Templates</h4>
-          {templateList.length === 0 ? (
+          {isLoading ? (
+            <p className="text-sm text-muted-foreground py-4 text-center">Loading templates...</p>
+          ) : !data ? (
+            <ErrorState
+              compact
+              title="Templates could not be loaded"
+              error={error}
+              onRetry={refetch}
+            />
+          ) : templateList.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4 text-center">No templates yet</p>
           ) : (
             <div className="space-y-2 max-h-60 overflow-y-auto">

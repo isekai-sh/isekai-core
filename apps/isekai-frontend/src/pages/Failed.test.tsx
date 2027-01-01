@@ -138,7 +138,7 @@ describe('the list', () => {
 
     expect(await screen.findByText('Server is down')).toBeInTheDocument();
     expect(screen.queryByText('No failed deviations')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Title 1')).toBeInTheDocument();
   });
 });
@@ -248,7 +248,7 @@ describe('several deviations', () => {
   });
 
   it('changes nothing on the page when the whole request is refused', async () => {
-    api.batchDelete.mockRejectedValue(httpError(429, 'Request failed'));
+    api.batchDelete.mockRejectedValue(httpError(429, 'Too many. Wait a few minutes'));
     const { user } = await openWithSelection();
 
     await user.click(screen.getByRole('button', { name: 'Delete' }));
@@ -385,7 +385,7 @@ describe('a deviation that may be live', () => {
   it.each([
     [404, 'This file is not waiting for an answer', /not waiting/],
     [409, 'This post changed or was already answered.', /already answered/],
-    [429, 'Request failed', /Wait a few minutes/],
+    [429, 'Too many. Wait a few minutes', /Wait a few minutes/],
     [500, 'Internal server error', /Internal server error/],
   ])('explains a %s and loads the deviation again', async (status, message, shown) => {
     api.confirmLive.mockRejectedValue(httpError(status, message));

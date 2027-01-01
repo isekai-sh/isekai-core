@@ -22,6 +22,8 @@ import { ChevronLeft, LayoutDashboard, Rows3 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { galleries, type BrowseDeviation } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
+import { galleryFolderKeys } from '@/lib/query-keys';
 import { JustifiedGallery } from '@/components/inspiration/JustifiedGallery';
 import type { ViewMode } from '@/lib/utils';
 import { PageWrapper, PageHeader, PageContent } from '@/components/ui/page-wrapper';
@@ -41,11 +43,13 @@ export function GalleryDetail() {
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   // Fetch gallery folder metadata
-  const { data: folderData, isLoading: isFolderLoading } = useQuery({
-    queryKey: ['gallery-folders'],
+  const folders = useQuery({
+    queryKey: galleryFolderKeys.detail,
     queryFn: () => galleries.list(0, 50),
     staleTime: 5 * 60 * 1000, // Cache for 5 minutes
   });
+
+  const { data: folderData, isLoading: isFolderLoading } = folders;
 
   // Find the current folder from the list
   const currentFolder = folderData?.galleries.find((g) => g.folderid === id);
@@ -57,8 +61,8 @@ export function GalleryDetail() {
     hasNextPage,
     isFetchingNextPage,
     isLoading: isContentsLoading,
-    isError,
     error,
+    refetch,
   } = useInfiniteQuery({
     queryKey: ['gallery-contents', id],
     queryFn: async ({ pageParam = 0 }) => {
@@ -167,18 +171,26 @@ export function GalleryDetail() {
     );
   }
 
-  if (isError || (!isLoading && !currentFolder)) {
+  if (!data || !folderData) {
+    return (
+      <PageWrapper>
+        <PageContent>
+          <ErrorState
+            title="This gallery could not be loaded"
+            error={error ?? folders.error}
+            onRetry={() => Promise.all([!data && refetch(), !folderData && folders.refetch()])}
+          />
+        </PageContent>
+      </PageWrapper>
+    );
+  }
+
+  if (!currentFolder) {
     return (
       <PageWrapper>
         <PageContent>
           <div className="text-center py-12">
-            <p className="text-muted-foreground mb-4">
-              {isError
-                ? `Error loading gallery: ${
-                    error instanceof Error ? error.message : 'Unknown error'
-                  }`
-                : 'Gallery not found'}
-            </p>
+            <p className="text-muted-foreground mb-4">Gallery not found</p>
             <Button onClick={() => navigate('/galleries')}>Back to Galleries</Button>
           </div>
         </PageContent>

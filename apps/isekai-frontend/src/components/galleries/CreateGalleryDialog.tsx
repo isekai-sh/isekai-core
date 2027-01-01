@@ -31,6 +31,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { galleries } from '@/lib/api';
+import { galleryFolderKeys } from '@/lib/query-keys';
 
 interface CreateGalleryDialogProps {
   open: boolean;
@@ -50,7 +51,7 @@ export function CreateGalleryDialog({ open, onOpenChange }: CreateGalleryDialogP
         description: description || undefined,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['galleries'] });
+      queryClient.invalidateQueries({ queryKey: galleryFolderKeys.all });
       toast({
         title: 'Gallery created',
         description: 'Your gallery has been created successfully.',

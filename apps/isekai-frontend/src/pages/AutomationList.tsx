@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/use-toast';
+import { ErrorState } from '@/components/ErrorState';
 import { automations } from '@/lib/api';
 import { CreateAutomationDialog } from '@/components/CreateAutomationDialog';
 import { Plus, Clock, Calendar, ChevronRight, Copy, Trash2, Zap } from 'lucide-react';
@@ -48,6 +49,7 @@ export function AutomationList() {
   const { toast } = useToast();
   const [automationList, setAutomationList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [deletingAutomation, setDeletingAutomation] = useState<any>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -61,12 +63,9 @@ export function AutomationList() {
       setLoading(true);
       const { automations: data } = await automations.list();
       setAutomationList(data);
-    } catch (error: any) {
-      toast({
-        title: 'Error',
-        description: error.message || 'Failed to load automations',
-        variant: 'destructive',
-      });
+      setLoadError(null);
+    } catch (error) {
+      setLoadError(error);
     } finally {
       setLoading(false);
     }
@@ -227,7 +226,13 @@ export function AutomationList() {
       </div>
 
       {/* Automations List */}
-      {automationList.length === 0 ? (
+      {loadError ? (
+        <ErrorState
+          title="Automations could not be loaded"
+          error={loadError}
+          onRetry={loadAutomations}
+        />
+      ) : automationList.length === 0 ? (
         <Card>
           <CardContent className="py-16">
             <div className="text-center">

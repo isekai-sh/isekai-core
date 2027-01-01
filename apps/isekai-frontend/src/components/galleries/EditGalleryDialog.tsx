@@ -32,6 +32,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { galleries } from '@/lib/api';
+import { galleryFolderKeys } from '@/lib/query-keys';
 
 interface EditGalleryDialogProps {
   gallery: UserGallery;
@@ -59,7 +60,7 @@ export function EditGalleryDialog({ gallery, open, onOpenChange }: EditGalleryDi
         description: description || undefined,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['galleries'] });
+      queryClient.invalidateQueries({ queryKey: galleryFolderKeys.all });
       queryClient.invalidateQueries({ queryKey: ['gallery', gallery.id] });
       toast({
         title: 'Gallery updated',

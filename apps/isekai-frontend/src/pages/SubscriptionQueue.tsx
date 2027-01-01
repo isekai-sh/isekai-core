@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/use-toast';
+import { ErrorState } from '@/components/ErrorState';
 import { subscriptionQueue, type SubscriptionQueueItem } from '@/lib/api';
 import {
   SubscriptionTierTargets,
@@ -30,6 +31,7 @@ export function SubscriptionQueue() {
   const { toast } = useToast();
   const [items, setItems] = useState<SubscriptionQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
   const [tierName, setTierName] = useState('');
   const [additionalTierNames, setAdditionalTierNames] = useState<string[]>([]);
@@ -42,16 +44,13 @@ export function SubscriptionQueue() {
       setLoading(true);
       const response = await subscriptionQueue.list({ limit: 100 });
       setItems(response.items);
+      setLoadError(null);
     } catch (error) {
-      toast({
-        title: 'Could not load subscription queue',
-        description: error instanceof Error ? error.message : 'Unknown error',
-        variant: 'destructive',
-      });
+      setLoadError(error);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -186,7 +185,9 @@ export function SubscriptionQueue() {
           <div>
             <CardTitle>Jobs</CardTitle>
             <CardDescription>
-              {items.length} recent job{items.length === 1 ? '' : 's'}
+              {loadError === null || items.length > 0
+                ? `${items.length} recent job${items.length === 1 ? '' : 's'}`
+                : 'Not loaded'}
             </CardDescription>
           </div>
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
@@ -194,7 +195,16 @@ export function SubscriptionQueue() {
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
-          {!loading && items.length === 0 && (
+          {loadError !== null && (
+            <ErrorState
+              compact
+              title="Subscription jobs could not be loaded"
+              error={loadError}
+              onRetry={load}
+              isRetrying={loading}
+            />
+          )}
+          {!loading && loadError === null && items.length === 0 && (
             <p className="py-8 text-center text-muted-foreground">No subscription jobs yet.</p>
           )}
           {items.map((item) => (

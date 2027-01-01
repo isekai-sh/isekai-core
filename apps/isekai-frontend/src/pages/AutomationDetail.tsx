@@ -58,6 +58,8 @@ import {
   automationDefaultValues,
   pricePresets,
 } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
+import { ApiError, errorText } from '@/lib/request';
 import { DefaultValuesList } from '@/components/DefaultValuesList';
 import { AddDefaultValueDialog } from '@/components/AddDefaultValueDialog';
 import {
@@ -103,6 +105,7 @@ export function AutomationDetail() {
   const [logs, setLogs] = useState<any[]>([]);
   const [pricePresetsList, setPricePresetsList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [showRuleDialog, setShowRuleDialog] = useState(false);
   const [showDefaultDialog, setShowDefaultDialog] = useState(false);
   const [editingRule, setEditingRule] = useState<any>(null);
@@ -193,6 +196,7 @@ export function AutomationDetail() {
 
     try {
       setLoading(true);
+      setLoadError(null);
       const [autoData, rulesData, valuesData, presetsData] = await Promise.all([
         automations.get(id),
         automationScheduleRules.list(id),
@@ -205,14 +209,19 @@ export function AutomationDetail() {
       setDefaultValues(valuesData.values);
       setPricePresetsList(presetsData.presets);
 
-      const logsData = await automations.getLogs(id, { limit: 10 });
-      setLogs(logsData.logs);
-    } catch (error: any) {
-      toast({
-        title: 'Error',
-        description: error.message || 'Failed to load automation',
-        variant: 'destructive',
-      });
+      // The page is useful without its log
+      try {
+        const logsData = await automations.getLogs(id, { limit: 10 });
+        setLogs(logsData.logs);
+      } catch (error) {
+        toast({
+          title: 'The log could not be loaded',
+          description: errorText(error),
+          variant: 'destructive',
+        });
+      }
+    } catch (error) {
+      setLoadError(error);
     } finally {
       setLoading(false);
     }
@@ -554,6 +563,16 @@ export function AutomationDetail() {
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (loadError && !(loadError instanceof ApiError && loadError.status === 404)) {
+    return (
+      <ErrorState
+        title="This workflow could not be loaded"
+        error={loadError}
+        onRetry={loadAutomation}
+      />
     );
   }
 

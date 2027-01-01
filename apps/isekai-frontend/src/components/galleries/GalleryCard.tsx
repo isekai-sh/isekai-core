@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { useToast } from '@/hooks/use-toast';
 import { galleries } from '@/lib/api';
+import { galleryFolderKeys } from '@/lib/query-keys';
 import { EditGalleryDialog } from './EditGalleryDialog';
 
 interface GalleryCardProps {
@@ -54,7 +55,7 @@ export function GalleryCard({ gallery }: GalleryCardProps) {
   const deleteMutation = useMutation({
     mutationFn: () => galleries.delete(gallery.folderid),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['galleries'] });
+      queryClient.invalidateQueries({ queryKey: galleryFolderKeys.all });
       toast({
         title: 'Gallery deleted',
         description: 'The gallery has been deleted successfully.',

@@ -23,7 +23,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { ErrorState } from '@/components/ErrorState';
 import { galleries } from '@/lib/api';
+import { galleryFolderKeys } from '@/lib/query-keys';
 
 interface GallerySelectorProps {
   selectedGalleryIds: string[];
@@ -41,8 +43,8 @@ export function GallerySelector({
   const [tempSelected, setTempSelected] = useState<string[]>(selectedGalleryIds);
 
   // Cached query with 5-minute stale time
-  const { data, isLoading } = useQuery({
-    queryKey: ['galleries'],
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: galleryFolderKeys.picker,
     queryFn: () => galleries.list(0, 100),
     staleTime: 5 * 60 * 1000, // 5 minutes cache
   });
@@ -113,6 +115,13 @@ export function GallerySelector({
               <div className="text-center py-4 text-sm text-muted-foreground">
                 Loading galleries...
               </div>
+            ) : !data ? (
+              <ErrorState
+                compact
+                title="Folders could not be loaded"
+                error={error}
+                onRetry={refetch}
+              />
             ) : filteredGalleries.length === 0 ? (
               <div className="text-center py-4 text-sm text-muted-foreground">
                 {searchTerm ? 'No folders found' : 'No gallery folders available'}

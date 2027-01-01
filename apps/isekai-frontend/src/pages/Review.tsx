@@ -25,6 +25,7 @@ import { useToast } from '@/hooks/use-toast';
 import { ReviewHeader } from '@/components/ReviewHeader';
 import { ReviewGridPanel } from '@/components/ReviewGridPanel';
 import { ReviewDetailPanel } from '@/components/ReviewDetailPanel';
+import { ErrorState } from '@/components/ErrorState';
 import type { Deviation } from '@isekai/shared';
 
 export function Review() {
@@ -46,6 +47,7 @@ export function Review() {
   // Fetch review deviations with infinite scroll
   const {
     data,
+    error,
     isLoading: queryLoading,
     fetchNextPage,
     hasNextPage,
@@ -317,8 +319,16 @@ export function Review() {
     );
   }
 
-  const allDeviations = data?.pages.flatMap((page) => page.deviations) || [];
-  const totalCount = data?.pages[0]?.total || 0;
+  if (!data) {
+    return (
+      <div className="flex h-full">
+        <ErrorState title="Review could not be loaded" error={error} onRetry={refetch} />
+      </div>
+    );
+  }
+
+  const allDeviations = data.pages.flatMap((page) => page.deviations);
+  const totalCount = data.pages[0]?.total || 0;
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
