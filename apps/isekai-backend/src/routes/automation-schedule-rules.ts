@@ -17,7 +17,10 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { prisma } from '../db/index.js';
+import { startRule } from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
+import { Prisma, prisma } from '../db/index.js';
+import { isActive, isSameSchedule, serializeRule } from '../lib/automation-schedule.js';
 import { AppError } from '../middleware/error.js';
 
 const router = Router();
@@ -27,9 +30,12 @@ const timeOfDaySchema = z
   .string()
   .regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Invalid time format. Use HH:MM');
 
+// An empty list and null both mean every day
 const daysOfWeekSchema = z
   .array(z.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']))
-  .optional();
+  .nullish();
+
+const savedDays = (days: string[] | null | undefined) => (days?.length ? days : Prisma.DbNull);
 
 const createRuleSchema = z.discriminatedUnion('type', [
   z.object({
@@ -91,11 +97,7 @@ router.get('/', async (req, res) => {
   });
 
   res.json({
-    rules: rules.map((rule) => ({
-      ...rule,
-      createdAt: rule.createdAt.toISOString(),
-      updatedAt: rule.updatedAt.toISOString(),
-    })),
+    rules: rules.map((rule) => serializeRule(rule, isActive(automation, req.user!))),
   });
 });
 
@@ -124,7 +126,7 @@ router.post('/', async (req, res) => {
     type: ruleData.type,
     priority: ruleData.priority,
     enabled: ruleData.enabled,
-    daysOfWeek: ruleData.daysOfWeek || null,
+    daysOfWeek: savedDays(ruleData.daysOfWeek),
   };
 
   // Add type-specific fields
@@ -138,16 +140,16 @@ router.post('/', async (req, res) => {
     createData.dailyQuota = ruleData.dailyQuota;
   }
 
-  const rule = await prisma.automationScheduleRule.create({
-    data: createData,
+  const rule = await prisma.$transaction(async (tx) => {
+    const created = await tx.automationScheduleRule.create({ data: createData });
+    return tx.automationScheduleRule.update({
+      where: { id: created.id },
+      data: await startRule(tx, created, new Date(), serverTimeZone()),
+    });
   });
 
   res.status(201).json({
-    rule: {
-      ...rule,
-      createdAt: rule.createdAt.toISOString(),
-      updatedAt: rule.updatedAt.toISOString(),
-    },
+    rule: serializeRule(rule, isActive(automation, req.user!)),
   });
 });
 
@@ -169,10 +171,7 @@ router.patch('/:id', async (req, res) => {
 
   // Validate type-specific fields to prevent setting wrong fields for rule type
   if (rule.type === 'fixed_time') {
-    if (
-      data.intervalMinutes !== undefined ||
-      data.dailyQuota !== undefined
-    ) {
+    if (data.intervalMinutes !== undefined || data.dailyQuota !== undefined) {
       throw new AppError(400, 'Cannot set interval or quota fields on fixed_time rule');
     }
   }
@@ -201,21 +200,22 @@ router.patch('/:id', async (req, res) => {
   if (data.deviationsPerInterval !== undefined)
     updateData.deviationsPerInterval = data.deviationsPerInterval;
   if (data.dailyQuota !== undefined) updateData.dailyQuota = data.dailyQuota;
-  if (data.daysOfWeek !== undefined) updateData.daysOfWeek = data.daysOfWeek || null;
+  if (data.daysOfWeek !== undefined) updateData.daysOfWeek = savedDays(data.daysOfWeek);
   if (data.priority !== undefined) updateData.priority = data.priority;
   if (data.enabled !== undefined) updateData.enabled = data.enabled;
 
-  const updated = await prisma.automationScheduleRule.update({
-    where: { id },
-    data: updateData,
+  // Changing how many posts a run takes does not move the run
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.automationScheduleRule.update({ where: { id }, data: updateData });
+    if (isSameSchedule(rule, saved)) return saved;
+    return tx.automationScheduleRule.update({
+      where: { id },
+      data: await startRule(tx, saved, new Date(), serverTimeZone()),
+    });
   });
 
   res.json({
-    rule: {
-      ...updated,
-      createdAt: updated.createdAt.toISOString(),
-      updatedAt: updated.updatedAt.toISOString(),
-    },
+    rule: serializeRule(updated, isActive(rule.automation, req.user!)),
   });
 });
 

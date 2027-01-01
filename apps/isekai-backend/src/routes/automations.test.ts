@@ -22,6 +22,7 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 // Mock dependencies
 vi.mock('../db/index.js', () => ({
   prisma: {
+    $transaction: (callback: any) => callback(prisma),
     automation: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('../db/index.js', () => ({
     },
     automationScheduleRule: {
       count: vi.fn(),
+      findMany: async () => [],
     },
     automationExecutionLog: {
       findMany: vi.fn(),
@@ -461,6 +463,7 @@ describe('automations routes', () => {
       (prisma.automation.findFirst as any).mockResolvedValue({
         ...mockAutomation,
         isExecuting: true,
+        lastExecutionLock: new Date(),
       });
 
       await expect(callRoute('PATCH', '/:id', req, res)).rejects.toThrow(
@@ -616,6 +619,7 @@ describe('automations routes', () => {
       (prisma.automation.findFirst as any).mockResolvedValue({
         ...mockAutomation,
         isExecuting: true,
+        lastExecutionLock: new Date(),
       });
 
       await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
