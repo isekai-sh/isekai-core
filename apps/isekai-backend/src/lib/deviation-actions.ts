@@ -58,13 +58,14 @@ export function parseScheduleDate(scheduledAt: unknown): Date {
   return date;
 }
 
-/** Schedule fields with a random delay of 0-5 minutes. */
+/** Schedule fields with a random delay of 0-5 minutes, and all tries available. */
 function scheduleFields(scheduledAt: Date) {
   const jitterSeconds = Math.floor(Math.random() * 301);
   return {
     scheduledAt,
     jitterSeconds,
     actualPublishAt: new Date(scheduledAt.getTime() + jitterSeconds * 1000),
+    retryCount: 0,
   };
 }
 
@@ -232,6 +233,7 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
     scheduledAt: now,
     actualPublishAt: now,
     jitterSeconds: 0,
+    retryCount: 0,
   });
 
   try {

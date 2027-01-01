@@ -729,7 +729,7 @@ async function claimDraft(
       executionLockId: null,
       executionVersion: draft.executionVersion,
     },
-    data: { ...data, status: 'scheduled', executionVersion: { increment: 1 } },
+    data: { ...data, status: 'scheduled', retryCount: 0, executionVersion: { increment: 1 } },
   });
   return result.count > 0;
 }

@@ -24,7 +24,21 @@ import type {
   PublishJobResult,
   DeviationWithRelations,
 } from './types.js';
-import { returnToDraft } from './post-state.js';
+import { interruptedMessage, returnToDraft, stopPublishing } from './post-state.js';
+
+/**
+ * The account is rate limited, so the post has to wait. The worker delays only this
+ * job and the wait does not count as a try.
+ */
+export class PublishDeferredError extends Error {
+  constructor(
+    readonly waitMs: number,
+    reason: string
+  ) {
+    super(`Publishing waits ${Math.round(waitMs)}ms: ${reason}`);
+    this.name = 'PublishDeferredError';
+  }
+}
 
 /** In any other state the post was cancelled, trashed or finished, and its job is a leftover. */
 const PUBLISHABLE_STATUSES: DeviationStatus[] = ['scheduled', 'publishing'];
@@ -253,7 +267,7 @@ export async function publishDeviationJob(
   deps: PublisherDependencies
 ): Promise<PublishJobResult> {
   const { deviationId, userId, uploadMode } = job.data;
-  const attemptNumber = job.attemptsMade + 1;
+  const maxAttempts = job.opts.attempts || 7;
   const logger = deps.logger.createJobLogger(job);
   const startTime = Date.now();
 
@@ -270,11 +284,9 @@ export async function publishDeviationJob(
   try {
     logger.info('Starting deviation publish job', {
       uploadMode,
-      maxAttempts: job.opts.attempts,
+      maxAttempts,
       lockId,
     });
-
-    deps.metricsCollector.recordJobStart(job.id!, deviationId);
 
     // STEP 1: Rate Limit Check
     const rateLimitCheck = await deps.rateLimiter.shouldAllowRequest(userId);
@@ -283,19 +295,22 @@ export async function publishDeviationJob(
         waitMs: rateLimitCheck.waitMs,
         reason: rateLimitCheck.reason,
       });
-      throw new Error(`RATE_LIMITED: Wait ${rateLimitCheck.waitMs}ms - ${rateLimitCheck.reason}`);
+      throw new PublishDeferredError(rateLimitCheck.waitMs, rateLimitCheck.reason);
     }
 
-    // STEP 2: Update retry tracking in database
+    deps.metricsCollector.recordJobStart(job.id!, deviationId);
+
+    // STEP 2: Count this try before it starts. The count lives on the post, not on the
+    // job, so a worker that dies and a job that recovery replaces still use one up.
     // Note: Status stays 'scheduled' until publish succeeds (atomic update after API call)
-    await deps.prisma.deviation.update({
+    const { retryCount: attemptNumber } = await deps.prisma.deviation.update({
       where: { id: deviationId },
       data: {
-        retryCount: attemptNumber - 1,
+        retryCount: { increment: 1 },
         lastRetryAt: new Date(),
-        // Status NOT updated here - remains 'scheduled' until DeviantArt API succeeds
         updatedAt: new Date(),
       },
+      select: { retryCount: true },
     });
 
     // Fetch deviation with files and user data
@@ -313,6 +328,13 @@ export async function publishDeviationJob(
 
     if (!deviation.user) {
       throw new Error(`User ${userId} not found`);
+    }
+
+    if (attemptNumber > maxAttempts) {
+      const message = interruptedMessage(maxAttempts);
+      await stopPublishing(deps.prisma, deviation, message);
+      logger.error(message);
+      throw new UnrecoverableError(message);
     }
 
     if (!deviation.files || deviation.files.length === 0) {
@@ -461,22 +483,26 @@ export async function publishDeviationJob(
         scheduledTime: deviation.scheduledAt?.toISOString(),
       });
 
-      deps.metricsCollector.recordJobFailure(job.id!, categorized, latencyMs);
-
-      // Handle specific error categories
       if (categorized.category === 'RATE_LIMIT') {
-        const retryAfter = error.retryAfter;
-        await deps.rateLimiter.recordFailure(userId, retryAfter);
-        deps.metricsCollector.recordRateLimitHit(
-          userId,
-          retryAfter ? parseInt(retryAfter) * 1000 : 60000
-        );
+        const waitMs: number = await deps.rateLimiter.recordFailure(userId, error.retryAfter);
+        deps.metricsCollector.recordRateLimitHit(userId, waitMs);
+        await deps.prisma.deviation.update({
+          where: { id: deviationId },
+          data: {
+            status: 'scheduled',
+            retryCount: { decrement: 1 }, // Not the post's fault, so not one of its tries
+            errorMessage: 'DeviantArt is limiting this account. Publishing continues by itself.',
+            updatedAt: new Date(),
+          },
+        });
+        throw new PublishDeferredError(waitMs, 'DeviantArt answered with a rate limit');
       }
 
+      deps.metricsCollector.recordJobFailure(job.id!, categorized, latencyMs);
+
       const categoryMaxAttempts = categorized.retryStrategy?.maxAttempts ?? 0;
-      const configuredMaxAttempts = job.opts.attempts || 7;
       const allowedAttempts = categorized.isRetryable
-        ? Math.min(configuredMaxAttempts, Math.max(1, categoryMaxAttempts))
+        ? Math.min(maxAttempts, Math.max(1, categoryMaxAttempts))
         : 1;
       const shouldRetry = categorized.isRetryable && attemptNumber < allowedAttempts;
       const isAuthBlocked = categorized.category === 'REFRESH_TOKEN_EXPIRED';
@@ -485,32 +511,22 @@ export async function publishDeviationJob(
         // Authentication failures are account-level. Preserve the scheduled
         // item so reconnecting can resume it instead of silently losing the
         // intended schedule. Other terminal failures return to Draft.
-        await deps.prisma.deviation.update({
-          where: { id: deviationId },
-          data: {
-            ...(isAuthBlocked
-              ? {
-                  status: 'scheduled',
-                  errorMessage:
-                    'Publishing is paused until this DeviantArt account is reconnected.',
-                }
-              : {
-                  ...returnToDraft(error instanceof Error ? error.message : 'Unknown error'),
-                  stashOnly: false,
-                }),
-            updatedAt: new Date(),
-          },
-        });
-
-        if (deviation.stashOnly && !isAuthBlocked) {
-          await deps.prisma.subscriptionQueue.updateMany({
-            where: { deviationId, status: 'pending' },
+        if (isAuthBlocked) {
+          await deps.prisma.deviation.update({
+            where: { id: deviationId },
             data: {
-              status: 'failed',
-              errorMessage: error instanceof Error ? error.message : 'Sta.sh upload failed',
-              completedAt: new Date(),
+              status: 'scheduled',
+              retryCount: 0, // Reconnecting gives the post all its tries again
+              errorMessage: 'Publishing is paused until this DeviantArt account is reconnected.',
+              updatedAt: new Date(),
             },
           });
+        } else {
+          await stopPublishing(
+            deps.prisma,
+            deviation,
+            error instanceof Error ? error.message : 'Unknown error'
+          );
         }
 
         logger.error(
@@ -543,7 +559,9 @@ export async function publishDeviationJob(
         throw terminalError;
       }
 
-      throw error;
+      // The worker picks the wait from this, as the job's own count restarts when
+      // recovery replaces the job.
+      throw Object.assign(error, { publishAttempt: attemptNumber });
     }
   } finally {
     // ALWAYS release lock, even on error

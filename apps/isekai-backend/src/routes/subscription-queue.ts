@@ -316,6 +316,7 @@ router.post('/fill', async (req, res) => {
             stashOnly: true,
             scheduledAt: now,
             actualPublishAt: now,
+            retryCount: 0,
             executionVersion: { increment: 1 },
           },
         });

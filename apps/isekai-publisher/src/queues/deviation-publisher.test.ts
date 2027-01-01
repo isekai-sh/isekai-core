@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { PublishDeferredError } from '@isekai/shared';
+import { Backoffs, DelayedError, type Job } from 'bullmq';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Set environment before imports
@@ -38,7 +40,8 @@ let queueOptions: any = {};
 let workerOptions: any = {};
 const eventHandlers: Map<string, (...args: any[]) => any> = new Map();
 
-vi.mock('bullmq', () => ({
+vi.mock('bullmq', async () => ({
+  ...(await vi.importActual<typeof import('bullmq')>('bullmq')),
   Queue: class MockQueue {
     name: string;
     opts: any;
@@ -56,10 +59,6 @@ vi.mock('bullmq', () => ({
     getJobs = mockQueueGetJobs;
   },
   Worker: class MockWorker {
-    static RateLimitError() {
-      return new Error('bullmq:rateLimitExceeded');
-    }
-
     constructor(name: string, processor: (...args: any[]) => any, options: any) {
       workerProcessor = processor;
       workerOptions = options;
@@ -121,15 +120,9 @@ vi.mock('../lib/structured-logger.js', () => ({
 
 // Mock shared publisher core
 const mockPublishDeviationJob = vi.fn();
-vi.mock('@isekai/shared', () => ({
+vi.mock('@isekai/shared', async () => ({
+  ...(await vi.importActual<typeof import('@isekai/shared')>('@isekai/shared')),
   publishDeviationJob: (...args: any[]) => mockPublishDeviationJob(...args),
-}));
-
-// Mock error categorizer
-vi.mock('../lib/error-categorizer.js', () => ({
-  ErrorCategorizer: class MockErrorCategorizer {
-    categorize = vi.fn();
-  },
 }));
 
 // Mock rate limiter
@@ -412,25 +405,26 @@ describe('deviation-publisher', () => {
       expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
-    it('should defer rate-limited jobs without consuming their retry budget', async () => {
-      mockPublishDeviationJob.mockRejectedValue(
-        new Error('RATE_LIMITED: Wait 229ms - ADAPTIVE_DELAY')
-      );
-
-      const mockJob = {
+    it('delays only the limited job, by the time core asked for', async () => {
+      mockPublishDeviationJob.mockRejectedValue(new PublishDeferredError(60_000, 'RETRY_AFTER'));
+      const job = {
         id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
+        data: { deviationId: 'dev-123', userId: 'user-123', uploadMode: 'single' },
         attemptsMade: 0,
+        attemptsStarted: 1,
         opts: { attempts: 7 },
+        moveToDelayed: vi.fn(),
       };
+      const before = Date.now();
 
-      await expect(workerProcessor(mockJob)).rejects.toThrow('bullmq:rateLimitExceeded');
-      expect(mockWorkerRateLimit).toHaveBeenCalledWith(229);
-      expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
+      // BullMQ leaves a job that throws DelayedError alone, so no attempt is used
+      await expect(workerProcessor(job, 'token')).rejects.toBeInstanceOf(DelayedError);
+
+      expect(job.moveToDelayed).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 'token');
+      const waitMs = job.moveToDelayed.mock.calls[0][0] - before;
+      expect(waitMs).toBeGreaterThanOrEqual(60_000);
+      expect(waitMs).toBeLessThan(62_000);
+      expect(mockWorkerRateLimit).not.toHaveBeenCalled();
     });
 
     it('should pass queueStorageCleanup function to publishDeviationJob', async () => {
@@ -710,89 +704,38 @@ describe('deviation-publisher', () => {
     });
   });
 
-  describe('calculateBackoff', () => {
-    it('should extract wait time from RATE_LIMITED error message', async () => {
-      // Import the module to initialize the queue
-      await import('./deviation-publisher.js');
+  describe('retry delay', () => {
+    /** The delay BullMQ works out for a failed job, after its options went through Redis. */
+    const delayFor = (attemptsMade: number, error: Error, jobOptions = queueOptions) => {
+      const stored = JSON.parse(JSON.stringify(jobOptions.defaultJobOptions));
+      return Backoffs.calculate(
+        stored.backoff,
+        attemptsMade,
+        error,
+        {} as Job,
+        workerOptions.settings?.backoffStrategy
+      );
+    };
+    const outage = (fields = {}) => Object.assign(new Error('x'), { status: 503 }, fields);
 
-      // Create a rate limit error
-      const error = new Error('RATE_LIMITED: Wait 5000ms');
-
-      // Access the backoff function from captured queue options
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(5000);
+    it('survives Redis and follows the error category', () => {
+      expect(delayFor(1, outage())).toBeGreaterThanOrEqual(48_000);
+      expect(delayFor(1, outage())).toBeLessThanOrEqual(72_000);
+      expect(delayFor(5, outage())).toBeGreaterThanOrEqual(16 * 60_000);
+      expect(delayFor(1, new Error('Something odd'))).toBeLessThanOrEqual(6_000);
     });
 
-    it('should extract wait time from RATE_LIMIT error message', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('RATE_LIMIT: Wait 15000ms');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(15000);
+    it("uses the post's own count of tries when recovery started a new job", () => {
+      expect(delayFor(1, outage({ publishAttempt: 5 }))).toBeGreaterThanOrEqual(16 * 60_000);
     });
 
-    it('should use exponential backoff for regular errors - attempt 0', async () => {
-      await import('./deviation-publisher.js');
+    it('applies to jobs queued before the strategy existed', async () => {
+      mockPublishDeviationJob.mockResolvedValue({ success: true, results: [] });
+      const job = { id: 'old', data: {}, opts: { attempts: 7 } as any };
 
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
+      await workerProcessor(job);
 
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(2000); // 2s
-    });
-
-    it('should use exponential backoff for regular errors - attempt 1', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // 4s
-    });
-
-    it('should use exponential backoff for regular errors - attempt 2', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(2, error);
-      expect(backoff).toBe(8000); // 8s
-    });
-
-    it('should cap exponential backoff at 64 seconds', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(10, error);
-      expect(backoff).toBe(64000); // Max 64s
-    });
-
-    it('should handle error without message gracefully', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = {} as Error;
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // Default exponential
-    });
-
-    it('should handle rate limit without wait time in message', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('RATE_LIMITED: Too many requests');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // Falls back to exponential
+      expect(job.opts.backoff).toEqual({ type: 'custom' });
     });
   });
 
@@ -892,7 +835,7 @@ describe('deviation-publisher', () => {
       await import('./deviation-publisher.js');
 
       expect(queueOptions.defaultJobOptions.attempts).toBe(7);
-      expect(queueOptions.defaultJobOptions.backoff).toBeTypeOf('function');
+      expect(queueOptions.defaultJobOptions.backoff).toEqual({ type: 'custom' });
       expect(queueOptions.defaultJobOptions.removeOnComplete).toEqual({
         age: 48 * 3600,
         count: 5000,

@@ -100,7 +100,7 @@ describe('publishDeviationJob', () => {
       // Mock lock release
       mockPrisma.deviation.updateMany.mockResolvedValueOnce({ count: 1 });
       // Mock deviation not found to exit early
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce(null);
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -144,7 +144,7 @@ describe('publishDeviationJob', () => {
         mockPrisma.deviation.updateMany.mockImplementation(async ({ where }: any) => ({
           count: !where.status || where.status.in.includes(post.status) ? 1 : 0,
         }));
-        mockPrisma.deviation.update.mockResolvedValue({});
+        mockPrisma.deviation.update.mockResolvedValue({ retryCount: 1 });
         mockPrisma.deviation.findFirst.mockResolvedValue(post);
         mockPrisma.$transaction.mockImplementation((callback: any) => callback(mockPrisma));
         mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValue({ allowed: true });
@@ -190,7 +190,7 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         status: 'scheduled',
@@ -226,7 +226,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 }); // Lock release
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce(null);
 
       await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow();
@@ -253,7 +253,15 @@ describe('publishDeviationJob', () => {
         reason: 'Rate limit exceeded',
       });
 
-      await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow('RATE_LIMITED');
+      await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toMatchObject({
+        name: 'PublishDeferredError',
+        waitMs: 5000,
+      });
+      // Not a try, and the post is free again while it waits
+      expect(mockPrisma.deviation.update).not.toHaveBeenCalled();
+      expect(mockPrisma.deviation.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ executionLockId: null }) })
+      );
 
       expect(mockDeps.rateLimiter.shouldAllowRequest).toHaveBeenCalledWith('user-123');
     });
@@ -263,7 +271,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         status: 'scheduled',
@@ -302,7 +310,9 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         status: 'scheduled',
@@ -330,7 +340,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce(null);
 
       await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow(
@@ -343,7 +353,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         files: [{ id: 'file-1' }],
@@ -360,7 +370,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         files: [],
@@ -383,7 +393,7 @@ describe('publishDeviationJob', () => {
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
       mockPrisma.deviation.update
-        .mockResolvedValueOnce({}) // Retry tracking
+        .mockResolvedValueOnce({ retryCount: 1 }) // Retry tracking
         .mockResolvedValueOnce({}); // Status update in transaction
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
@@ -423,7 +433,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -470,7 +482,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -535,7 +549,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -604,7 +620,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -654,7 +672,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -714,7 +734,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -771,7 +793,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -808,7 +832,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -848,7 +874,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({}); // Status update to draft
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({}); // Status update to draft
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -865,12 +893,10 @@ describe('publishDeviationJob', () => {
         errorContext: { message: 'DeviantArt API error' },
       });
 
-      mockJob.attemptsMade = 6; // Final attempt
-
       await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow('DeviantArt API error');
 
       // Returned to draft with the whole schedule cleared, so it can be scheduled again
-      expect(mockPrisma.deviation.update).toHaveBeenLastCalledWith(
+      expect(mockPrisma.deviation.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             status: 'draft',
@@ -888,7 +914,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 });
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValue({});
+      mockPrisma.deviation.update.mockResolvedValue({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         status: 'scheduled',
@@ -915,6 +941,7 @@ describe('publishDeviationJob', () => {
         where: { id: 'dev-123' },
         data: expect.objectContaining({
           status: 'scheduled',
+          retryCount: 0,
           errorMessage: expect.stringContaining('reconnected'),
         }),
       });
@@ -927,7 +954,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
@@ -946,8 +975,18 @@ describe('publishDeviationJob', () => {
         errorContext: { message: 'Rate limited' },
       });
 
-      await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toThrow();
+      mockDeps.rateLimiter.recordFailure.mockResolvedValueOnce(60_000);
 
+      await expect(publishDeviationJob(mockJob, mockDeps)).rejects.toMatchObject({
+        name: 'PublishDeferredError',
+        waitMs: 60_000,
+      });
+
+      expect(mockPrisma.deviation.update).toHaveBeenLastCalledWith({
+        where: { id: 'dev-123' },
+        data: expect.objectContaining({ status: 'scheduled', retryCount: { decrement: 1 } }),
+      });
+      expect(mockDeps.metricsCollector.recordJobFailure).not.toHaveBeenCalled();
       expect(mockDeps.rateLimiter.recordFailure).toHaveBeenCalledWith('user-123', '60');
       expect(mockDeps.metricsCollector.recordRateLimitHit).toHaveBeenCalled();
     });
@@ -960,7 +999,7 @@ describe('publishDeviationJob', () => {
         .mockResolvedValueOnce({ count: 1 }); // Lock release
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
-      mockPrisma.deviation.update.mockResolvedValueOnce({});
+      mockPrisma.deviation.update.mockResolvedValueOnce({ retryCount: 1 });
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',
         status: 'scheduled',
@@ -983,7 +1022,9 @@ describe('publishDeviationJob', () => {
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
 
-      mockPrisma.deviation.update.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      mockPrisma.deviation.update
+        .mockResolvedValueOnce({ retryCount: 1 })
+        .mockResolvedValueOnce({});
 
       mockPrisma.deviation.findFirst.mockResolvedValueOnce({
         id: 'dev-123',

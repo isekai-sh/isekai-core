@@ -1,6 +1,7 @@
 import cron from 'node-cron';
-import { returnToDraft } from '@isekai/shared';
+import { interruptedMessage, stopPublishing } from '@isekai/shared';
 import { prisma, Deviation, User } from '../db/index.js';
+import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
 
 /**
@@ -19,7 +20,6 @@ import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-
 
 const STUCK_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 const BATCH_SIZE = 100; // Process in batches to avoid overwhelming DB
-const MAX_RETRY_COUNT = 7;
 
 /**
  * True if a job for this post will still run. Returning its post to draft would make
@@ -133,7 +133,7 @@ async function recoverStuckJobs(): Promise<void> {
           recovered++;
         }
         // Case 2: Interrupted before DeviantArt confirmed it
-        else if (deviation.retryCount < MAX_RETRY_COUNT) {
+        else if (deviation.retryCount < MAX_PUBLISH_ATTEMPTS) {
           await resetAndRetry(deviation);
           console.log(`[Stuck Job Recovery] Reset and queued retry: ${deviation.id}`);
           recovered++;
@@ -229,15 +229,13 @@ async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
       // Past-due recovery only sees posts with a publish time
       scheduledAt: deviation.scheduledAt ?? now,
       actualPublishAt: deviation.actualPublishAt ?? now,
-      retryCount: 0, // Reset retry counter for fresh start
       errorMessage: 'Job was stuck and has been automatically retried',
       updatedAt: now,
     },
   });
   if (reset.count === 0) return;
 
-  // Re-queue job with 1 minute delay
-  const retryAt = new Date(now.getTime() + 60000);
+  const retryAt = new Date(now.getTime() + recoveryDelayMs(deviation.retryCount));
   await scheduleDeviation(deviation.id, deviation.userId, retryAt, deviation.uploadMode);
 
   console.log(`[Stuck Job Recovery] Retry queued for ${deviation.id}`);
@@ -250,13 +248,7 @@ async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
 async function resetToDraft(deviation: DeviationWithUser): Promise<void> {
   console.log(`[Stuck Job Recovery] Resetting to draft: ${deviation.id}`);
 
-  await prisma.deviation.update({
-    where: { id: deviation.id },
-    data: {
-      ...returnToDraft('Job failed after timeout. Please try scheduling again.'),
-      updatedAt: new Date(),
-    },
-  });
+  await stopPublishing(prisma, deviation, interruptedMessage(deviation.retryCount));
 
   console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
 }

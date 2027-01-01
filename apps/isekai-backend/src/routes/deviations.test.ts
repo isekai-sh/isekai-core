@@ -430,6 +430,25 @@ describe('Deviations Routes', () => {
     });
   });
 
+  it.each([
+    ['/:id/schedule', 'failed'],
+    ['/:id/reschedule', 'scheduled'],
+    ['/:id/publish-now', 'failed'],
+  ])('%s gives the post all its tries again', async (path, status) => {
+    const post = { ...mockDeviation, status, retryCount: 6, files: [{ id: 'file-1' }] };
+    mockPrisma.deviation.findFirst.mockResolvedValue(post as any);
+    const req = {
+      user: mockUser,
+      params: { id: mockDeviation.id },
+      body: { scheduledAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() },
+    };
+    const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+
+    await callRoute('post', path.replace(':id', mockDeviation.id), req, res);
+
+    expect(mockPrisma.deviation.updateMany.mock.calls[0][0].data).toMatchObject({ retryCount: 0 });
+  });
+
   describe('when the queue is down', () => {
     const unscheduled = { scheduledAt: null, actualPublishAt: null, jitterSeconds: 0 };
     const schedule = {

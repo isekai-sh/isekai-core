@@ -3,11 +3,12 @@ import { Redis } from 'ioredis';
 import { prisma } from '../db/index.js';
 import { publishToDeviantArt } from '../lib/deviantart.js';
 import type { UploadMode } from '@isekai/shared';
-import { publishDeviationJob } from '@isekai/shared';
+import { publishDeviationJob, PublishDeferredError } from '@isekai/shared';
 import { ErrorCategorizer } from '../lib/error-categorizer.js';
 import { StructuredLogger } from '../lib/structured-logger.js';
 import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
 import { PublisherMetricsCollector } from '../lib/publisher-metrics.js';
+import { deferJob, MAX_PUBLISH_ATTEMPTS, publishBackoff } from '../lib/publish-retry.js';
 import { sendRefreshTokenExpiredJobNotification } from '../lib/email-service.js';
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -32,38 +33,12 @@ const errorCategorizer = new ErrorCategorizer();
 const rateLimiter = new AdaptiveRateLimiter(connection);
 const metricsCollector = new PublisherMetricsCollector(connection);
 
-// Custom backoff strategy that respects rate limit Retry-After headers
-function calculateBackoff(attemptsMade: number, err: Error): number {
-  const errorMessage = err?.message || '';
-
-  // Check if this is a rate limit error with explicit wait time
-  if (errorMessage.includes('RATE_LIMITED') || errorMessage.includes('RATE_LIMIT')) {
-    // Extract wait time from error message (format: "Wait Xms")
-    const match = errorMessage.match(/Wait (\d+)ms/);
-    if (match) {
-      const waitMs = parseInt(match[1]);
-      console.log(
-        `[Backoff] Rate limited - respecting Retry-After: ${waitMs}ms (${Math.round(waitMs / 1000)}s)`
-      );
-      return waitMs;
-    }
-  }
-
-  // Default exponential backoff for other errors
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
-  console.log(
-    `[Backoff] Using exponential backoff: ${exponentialDelay}ms (attempt ${attemptsMade + 1})`
-  );
-  return exponentialDelay;
-}
-
 // Queue for scheduling deviations
 export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('deviation-publisher', {
   connection,
   defaultJobOptions: {
-    attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
-    backoff: calculateBackoff as any, // BullMQ accepts function for custom backoff
+    attempts: MAX_PUBLISH_ATTEMPTS,
+    backoff: { type: 'custom' }, // publishBackoff, set on the worker below
     removeOnComplete: {
       age: 48 * 3600, // Keep completed jobs for 48 hours
       count: 5000,
@@ -79,7 +54,10 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
 export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
   new Worker<DeviationPublishJobData>(
     'deviation-publisher',
-    async (job: Job<DeviationPublishJobData>) => {
+    async (job: Job<DeviationPublishJobData>, token?: string) => {
+      // Jobs queued by an older version have no backoff and would retry at once
+      job.opts.backoff = { type: 'custom' };
+
       try {
         // Use shared publisher core with Publisher-specific dependencies
         return await publishDeviationJob(job, {
@@ -95,13 +73,8 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
           errorCategorizer,
         });
       } catch (error: any) {
-        // Adaptive and upstream rate limits are deferrals, not failed publish
-        // attempts. Return the job to BullMQ's wait list without consuming its
-        // retry budget.
-        const rateLimitWait = error?.message?.match(/RATE_LIMIT(?:ED)?: Wait (\d+)ms/i);
-        if (rateLimitWait) {
-          await deviationPublisherWorker.rateLimit(Math.max(1, Number(rateLimitWait[1])));
-          throw Worker.RateLimitError();
+        if (error instanceof PublishDeferredError) {
+          await deferJob(job, error.waitMs, token);
         }
 
         // Handle refresh token expiration specifically (publisher-specific logic)
@@ -155,6 +128,7 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
         max: parseInt(process.env.PUBLISHER_LIMITER_MAX || '2'),
         duration: 1000,
       },
+      settings: { backoffStrategy: publishBackoff },
     }
   );
 

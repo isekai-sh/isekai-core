@@ -186,7 +186,6 @@ describe('stuck-job-recovery', () => {
           status: 'scheduled',
           scheduledAt: actualPublishAt,
           actualPublishAt,
-          retryCount: 0,
           errorMessage: 'Job was stuck and has been automatically retried',
           updatedAt: expect.any(Date),
         },
@@ -215,20 +214,22 @@ describe('stuck-job-recovery', () => {
       };
 
       prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      prisma.deviation.update.mockResolvedValue({});
 
       startStuckJobRecovery();
       await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
 
       // Should reset to draft instead
-      expect(prisma.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
+      expect(prisma.deviation.updateMany).toHaveBeenCalledWith({
+        where: { id: 'dev-1', status: { in: ['scheduled', 'uploading', 'publishing'] } },
         data: {
           status: 'draft',
           scheduledAt: null,
           actualPublishAt: null,
           jitterSeconds: 0,
-          errorMessage: 'Job failed after timeout. Please try scheduling again.',
+          errorMessage: 'Publishing stopped after 7 tries that did not finish. Please try again.',
+          stashOnly: false,
+          executionLockId: null,
+          executionLockedAt: null,
           updatedAt: expect.any(Date),
         },
       });
@@ -312,7 +313,7 @@ describe('stuck-job-recovery', () => {
       };
 
       prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      prisma.deviation.update.mockRejectedValueOnce(new Error('Database error'));
+      prisma.deviation.updateMany.mockRejectedValueOnce(new Error('Database error'));
 
       startStuckJobRecovery();
       await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
@@ -340,14 +341,14 @@ describe('stuck-job-recovery', () => {
         prisma.user.findUnique.mockResolvedValueOnce({ id: `user-${i}` });
       }
       // First 7 succeed, last 3 fail
-      prisma.deviation.update
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
-        .mockResolvedValueOnce({})
+      prisma.deviation.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
         .mockRejectedValue(new Error('Database error'));
 
       startStuckJobRecovery();

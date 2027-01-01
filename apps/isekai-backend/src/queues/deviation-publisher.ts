@@ -36,40 +36,12 @@ export interface DeviationPublishJobData {
   uploadMode: UploadMode;
 }
 
-// Custom backoff strategy that respects rate limit Retry-After headers
-function calculateBackoff(attemptsMade: number, err: Error): number {
-  const errorMessage = err?.message || '';
-
-  // Check if this is a rate limit error with explicit wait time
-  if (errorMessage.includes('RATE_LIMITED') || errorMessage.includes('RATE_LIMIT')) {
-    // Extract wait time from error message (format: "Wait Xms")
-    const match = errorMessage.match(/Wait (\d+)ms/);
-    if (match) {
-      const waitMs = parseInt(match[1]);
-      console.log(
-        `[Backoff] Rate limited - respecting Retry-After: ${waitMs}ms (${Math.round(
-          waitMs / 1000
-        )}s)`
-      );
-      return waitMs;
-    }
-  }
-
-  // Default exponential backoff for other errors
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
-  console.log(
-    `[Backoff] Using exponential backoff: ${exponentialDelay}ms (attempt ${attemptsMade + 1})`
-  );
-  return exponentialDelay;
-}
-
 // Queue for scheduling deviations
 export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('deviation-publisher', {
   connection,
   defaultJobOptions: {
     attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
-    backoff: calculateBackoff as any, // BullMQ accepts function for custom backoff
+    backoff: { type: 'custom' }, // The publisher's worker decides the delays
     removeOnComplete: {
       age: 48 * 3600, // Keep completed jobs for 48 hours
       count: 5000,

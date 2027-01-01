@@ -126,6 +126,12 @@ SET "scheduled_at" = NULL, "actual_publish_at" = NULL, "jitter_seconds" = 0
 WHERE "status" = 'draft'
   AND ("scheduled_at" IS NOT NULL OR "actual_publish_at" IS NOT NULL OR "jitter_seconds" <> 0);
 
+-- retry_count now limits the tries of a post. The old code left it as it was when a
+-- post was scheduled again, so posts on their way out start with all their tries.
+UPDATE "deviations"
+SET "retry_count" = 0
+WHERE "status" IN ('scheduled', 'publishing') AND "retry_count" <> 0;
+
 -- ---------------------------------------------------------------------------
 -- Generators
 -- ---------------------------------------------------------------------------

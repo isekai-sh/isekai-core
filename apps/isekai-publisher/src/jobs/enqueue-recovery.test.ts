@@ -1,11 +1,13 @@
 /**
  * Scheduler, recovery and publisher core together, on an in-memory database and queue:
- * whatever happens between scheduling a post and queueing it, it is published once.
+ * whatever happens to a post on its way out, it is published once or ends with a reason.
  */
-import { publishDeviationJob } from '@isekai/shared';
+import { publishDeviationJob, PublishDeferredError } from '@isekai/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-type Row = Record<string, any>;
+import { ErrorCategorizer } from '../lib/error-categorizer.js';
+import { publishBackoff } from '../lib/publish-retry.js';
+import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
+import type { Row } from '../test-helpers/memory-db.js';
 
 const world = vi.hoisted(() => ({
   posts: [] as Row[],
@@ -13,61 +15,14 @@ const world = vi.hoisted(() => ({
   automations: [] as Row[],
   subscriptionJobs: [] as Row[],
   commitFails: false,
-  jobs: new Map<string, { state: string; runAt: number; data: Row }>(),
+  jobs: new Map<string, Row>(),
   queue: 'up' as 'up' | 'down' | 'hangs',
 }));
 
-/** The part of Prisma's filter language these jobs use. */
-function matches(row: Row, where: Row = {}): boolean {
-  return Object.entries(where).every(([key, condition]) => {
-    if (key === 'OR') return condition.some((option: Row) => matches(row, option));
-    if (key === 'AND') return condition.every((option: Row) => matches(row, option));
-    if (key === 'user') return matches(world.users[row.userId], condition);
-    const value = row[key] ?? null;
-    if (condition === null || typeof condition !== 'object') return value === condition;
-    if ('in' in condition) return condition.in.includes(value);
-    if ('not' in condition) return value !== condition.not;
-    if ('lt' in condition) return value !== null && value < condition.lt;
-    if ('some' in condition)
-      return (value ?? []).some((item: Row) => matches(item, condition.some));
-    if ('none' in condition) {
-      return !(value ?? []).some((item: Row) => matches(item, condition.none));
-    }
-    throw new Error(`Unsupported filter on ${key}`);
-  });
-}
-
-function assign(row: Row, data: Row) {
-  for (const [key, value] of Object.entries(data)) {
-    row[key] = value?.increment ? row[key] + value.increment : value;
-  }
-}
-
-vi.mock('../db/index.js', () => {
-  const deviation = {
-    findMany: async ({ where, take, orderBy }: Row) => {
-      const [field] = Object.keys(orderBy ?? { id: 'asc' });
-      return world.posts
-        .filter((post) => matches(post, where))
-        .sort((a, b) => (a[field] > b[field] ? 1 : -1))
-        .slice(0, take)
-        .map((post) => ({ ...post }));
-    },
-    findFirst: async ({ where }: Row) => {
-      const post = world.posts.find((row) => matches(row, where));
-      return post ? { ...post, user: world.users[post.userId] } : null;
-    },
-    updateMany: async ({ where, data }: Row) => {
-      const found = world.posts.filter((post) => matches(post, where));
-      found.forEach((post) => assign(post, data));
-      return { count: found.length };
-    },
-    update: async ({ where, data }: Row) => {
-      assign(world.posts.find((post) => matches(post, where))!, data);
-    },
-  };
+vi.mock('../db/index.js', async () => {
+  const { memoryDeviations } = await import('../test-helpers/memory-db.js');
   const prisma: Row = {
-    deviation,
+    deviation: memoryDeviations(world),
     user: { findUnique: async ({ where }: Row) => world.users[where.id] ?? null },
     automation: {
       findMany: async () => world.automations,
@@ -100,7 +55,7 @@ vi.mock('../queues/deviation-publisher.js', () => ({
       const job = world.jobs.get(id);
       return (
         job && {
-          attemptsMade: 0,
+          attemptsMade: job.attemptsMade,
           getState: async () => job.state,
           remove: async () => void world.jobs.delete(id),
         }
@@ -113,6 +68,8 @@ vi.mock('../queues/deviation-publisher.js', () => ({
     world.jobs.set(`deviation-${deviationId}`, {
       state: 'delayed',
       runAt: at.getTime(),
+      attemptsMade: 0,
+      stalls: 0,
       data: { deviationId, userId, uploadMode },
     });
   },
@@ -123,27 +80,51 @@ const publish = vi.fn();
 
 const wait = (minutes: number) => vi.setSystemTime(Date.now() + minutes * MINUTE);
 
+/** Run a job and then do with it what BullMQ would. */
 async function runJob(id: string) {
   const { prisma } = await import('../db/index.js');
   const job = world.jobs.get(id)!;
   const log = { info() {}, warn() {}, error() {} };
-  const result = await publishDeviationJob(
-    { id, data: job.data, attemptsMade: 0, opts: { attempts: 7 } } as any,
-    {
-      prisma,
-      logger: { createJobLogger: () => log },
-      rateLimiter: {
-        shouldAllowRequest: async () => ({ allowed: true }),
-        recordSuccess: async () => {},
-      },
-      metricsCollector: { recordJobStart() {}, recordJobSuccess() {} },
-      publishToDeviantArt: publish,
-      queueStorageCleanup: async () => {},
-      errorCategorizer: {},
+  const limiter = new AdaptiveRateLimiter(null);
+  job.state = 'active';
+  job.startedAt = Date.now();
+  try {
+    const result = await publishDeviationJob(
+      { id, data: job.data, attemptsMade: job.attemptsMade, opts: { attempts: 7 } } as any,
+      {
+        prisma,
+        logger: { createJobLogger: () => log },
+        rateLimiter: {
+          shouldAllowRequest: async () => ({ allowed: true }),
+          recordSuccess: async () => {},
+          recordFailure: limiter.recordFailure.bind(limiter),
+        },
+        metricsCollector: {
+          recordJobStart() {},
+          recordJobSuccess() {},
+          recordJobFailure() {},
+          recordRateLimitHit() {},
+        },
+        publishToDeviantArt: publish,
+        queueStorageCleanup: async () => {},
+        errorCategorizer: new ErrorCategorizer(),
+      }
+    );
+    job.state = 'completed';
+    return result;
+  } catch (error: any) {
+    if (error instanceof PublishDeferredError) {
+      Object.assign(job, { state: 'delayed', runAt: Date.now() + error.waitMs });
+      return;
     }
-  );
-  job.state = 'completed';
-  return result;
+    job.attemptsMade += 1;
+    if (error.name === 'UnrecoverableError' || job.attemptsMade >= 7) {
+      job.state = 'failed';
+      return;
+    }
+    const delay = publishBackoff(job.attemptsMade, 'custom', error);
+    Object.assign(job, { state: 'delayed', runAt: Date.now() + delay });
+  }
 }
 
 async function runDueJobs() {
@@ -233,13 +214,13 @@ describe('posts that were scheduled but not queued', () => {
   it.each(['down', 'hangs'] as const)(
     'publishes once when the queue %s right after the commit',
     async (queue) => {
-      addPost('post');
+      addPost('post', { retryCount: 6 }); // Left from an earlier schedule
       world.queue = queue;
       const run = runScheduler();
       // A queue that never answers leaves the same state behind as a crash at this point
       if (queue === 'down') await run;
       else await vi.advanceTimersByTimeAsync(0);
-      expect(findPost('post').status).toBe('scheduled');
+      expect(findPost('post')).toMatchObject({ status: 'scheduled', retryCount: 0 });
       expect(world.jobs.size).toBe(0);
 
       world.queue = 'up';
@@ -298,7 +279,13 @@ describe('posts that were scheduled but not queued', () => {
         executionLockedAt: now,
       });
       const data = { deviationId: 'post', userId: 'artist', uploadMode: 'single' };
-      world.jobs.set('deviation-post', { state: 'active', runAt: 0, data });
+      world.jobs.set('deviation-post', {
+        state: 'active',
+        runAt: 0,
+        attemptsMade: 0,
+        stalls: 0,
+        data,
+      });
 
       // BullMQ hands the job out again once the dead worker's claim on it expires
       wait(20);
@@ -332,5 +319,146 @@ describe('posts that were scheduled but not queued', () => {
 
     expect(findPost('post').status).toBe('published');
     expect([...world.jobs.keys()]).toEqual(['deviation-post']);
+  });
+});
+
+describe('posts that cannot be published right away', () => {
+  const start = new Date('2030-01-01T10:00:00Z').getTime();
+  const LOCK_MINUTES = 10;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: start });
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation(() => {});
+    }
+    publish.mockReset();
+    world.jobs.clear();
+    Object.assign(world, { posts: [], commitFails: false, queue: 'up' });
+    world.users = { artist: { id: 'artist', deviantArtAuthState: 'active' } };
+    const now = new Date();
+    addPost('post', { status: 'scheduled', scheduledAt: now, actualPublishAt: now });
+    queueJob();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function queueJob() {
+    world.jobs.set('deviation-post', {
+      state: 'delayed',
+      runAt: Date.now(),
+      attemptsMade: 0,
+      stalls: 0,
+      data: { deviationId: 'post', userId: 'artist', uploadMode: 'single' },
+    });
+  }
+
+  /** Let the minutes pass with the publisher and its recovery job running. */
+  async function live(minutes: number) {
+    const { runPastDueRecovery } = await import('./past-due-recovery.js');
+    for (let minute = 1; minute <= minutes; minute++) {
+      for (const [id, job] of world.jobs) {
+        if (job.state === 'delayed' && job.runAt <= Date.now()) {
+          void runJob(id);
+          await vi.advanceTimersByTimeAsync(0);
+        } else if (job.state === 'active' && Date.now() - job.startedAt > LOCK_MINUTES * MINUTE) {
+          // Its worker died: BullMQ hands it out twice more, then fails it unrun
+          job.stalls += 1;
+          if (job.stalls > 2) job.state = 'failed';
+          else Object.assign(job, { state: 'delayed', runAt: Date.now() });
+        }
+      }
+      if (minute % 10 === 0) await runPastDueRecovery();
+      wait(1);
+    }
+  }
+
+  const httpError = (status: number, retryAfter?: string) =>
+    Object.assign(new Error(`HTTP ${status}`), { status, retryAfter });
+  const succeed = async () => ({ deviationId: 'da-1', url: 'https://example.com/1' });
+  const elapsedMinutes = () => (Date.now() - start) / MINUTE;
+
+  it('waits out a long rate limit, however often it comes, and publishes once', async () => {
+    const attempts: number[] = [];
+    publish.mockImplementation(async () => {
+      attempts.push(elapsedMinutes());
+      if (attempts.length <= 9) throw httpError(429, '2700');
+      return succeed();
+    });
+
+    await live(44);
+    // Recovery ran four times while the job was waiting and did not touch it
+    expect(publish).toHaveBeenCalledOnce();
+    expect(world.jobs.get('deviation-post')).toMatchObject({ state: 'delayed', attemptsMade: 0 });
+    expect(findPost('post')).toMatchObject({ executionLockId: null, retryCount: 0 });
+
+    await live(8 * 45 + 10);
+    expect(attempts).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((wake) => wake * 45));
+    expect(findPost('post')).toMatchObject({ status: 'published', retryCount: 1 });
+  });
+
+  it.each([
+    ['503s', () => httpError(503)],
+    ['failed connections', () => new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } })],
+    ['failed token refreshes', () => Object.assign(new Error('x'), { code: 'TOKEN_REFRESH_BUSY' })],
+  ])('survives half an hour of %s', async (_name, error) => {
+    publish.mockImplementation(async () => {
+      if (elapsedMinutes() < 30) throw error();
+      return succeed();
+    });
+
+    await live(60);
+
+    expect(findPost('post').status).toBe('published');
+  });
+
+  it('gives up with the reason when the outage does not end', async () => {
+    publish.mockRejectedValue(httpError(503));
+
+    await live(29);
+    expect(findPost('post').status).toBe('scheduled');
+    await live(120);
+
+    expect(publish).toHaveBeenCalledTimes(6);
+    expect(findPost('post')).toMatchObject({
+      status: 'draft',
+      scheduledAt: null,
+      errorMessage: 'HTTP 503',
+    });
+  });
+
+  it('keeps counting, and waiting longer, when the job is lost between tries', async () => {
+    const attempts: number[] = [];
+    publish.mockImplementation(async () => {
+      attempts.push(elapsedMinutes());
+      throw httpError(503);
+    });
+
+    for (let hour = 0; hour < 12; hour++) {
+      await live(12);
+      world.jobs.clear();
+      await live(48);
+    }
+
+    expect(attempts).toHaveLength(6);
+    expect(attempts[5] - attempts[4]).toBeGreaterThanOrEqual(16);
+    expect(findPost('post').status).toBe('draft');
+  });
+
+  it('stops a post whose worker dies every time', async () => {
+    publish.mockImplementation(() => new Promise(() => {}));
+
+    await live(24 * 60);
+
+    expect(publish).toHaveBeenCalledTimes(7);
+    expect(findPost('post')).toMatchObject({
+      status: 'draft',
+      scheduledAt: null,
+      executionLockId: null,
+      errorMessage: expect.stringContaining('7 tries that did not finish'),
+    });
+    expect(['active', 'delayed']).not.toContain(world.jobs.get('deviation-post')?.state);
   });
 });
