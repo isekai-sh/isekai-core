@@ -16,7 +16,7 @@
 - Rate limit (429) errors
 - Database connection errors
 
-**Handling:** Exponential backoff, circuit breaker.
+**Handling:** Retry with a delay by category. A rate limit only delays the post.
 
 ### Permanent Errors (Not Retryable)
 
@@ -180,7 +180,7 @@
 
 **HTTP:** 429
 **Cause:** DeviantArt API rate limit
-**Solution:** Wait 5 minutes, circuit breaker activates
+**Solution:** Wait for `retryAfter`. Scheduled posts wait by themselves
 
 ### System Errors
 
@@ -231,16 +231,11 @@
 
 ## Publisher Worker Error Codes
 
-### CIRCUIT_OPEN
+### PublishDeferredError
 
-```typescript
-throw new Error('CIRCUIT_OPEN: Rate limit protection active. Wait 5 minutes.');
-```
-
-**Category:** Transient
-**Retry:** Yes (after circuit closes)
-**Cause:** Circuit breaker opened after 3 consecutive 429 errors
-**Backoff:** 30 seconds
+**Category:** Not a failure
+**Retry:** Yes, after the wait it carries. Uses no attempt
+**Cause:** The rate limiter refused the request, or DeviantArt answered 429
 
 ### NETWORK_ERROR
 
@@ -313,40 +308,22 @@ export class ErrorCategorizer {
 
 ## Retry Strategies
 
-### Exponential Backoff
+### Delays by Category
 
-```typescript
-function calculateBackoff(attempt: number): number {
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  return Math.min(2000 * Math.pow(2, attempt), 64000);
-}
-```
+Defined in `error-categorizer.ts` and applied by `publishBackoff`, with 20% jitter:
 
-**Use:** Network errors, DeviantArt 5xx errors.
+| Category                  | Tries | Delays              |
+| ------------------------- | ----- | ------------------- |
+| Server and network errors | 6     | 1, 2, 5, 10, 20 min |
+| Quota exceeded            | 3     | 1, 2 min            |
+| Unknown                   | 3     | 5, 15 s             |
+| Authentication            | 3     | 2, 5 s              |
+| Access token expired      | 2     | 1 s                 |
+| Validation, reconnect     | 1     | none                |
 
-### Rate Limit Backoff
+### Rate Limits
 
-```typescript
-if (error.message.includes('RATE_LIMITED')) {
-  // Extract wait time from error
-  const match = error.message.match(/Wait (\d+)ms/);
-  if (match) {
-    return parseInt(match[1]); // Respect Retry-After
-  }
-}
-```
-
-**Use:** DeviantArt 429 responses with Retry-After header.
-
-### Circuit Breaker Backoff
-
-```typescript
-if (error.message.includes('CIRCUIT_OPEN')) {
-  return 30000; // 30 seconds
-}
-```
-
-**Use:** Circuit breaker open, wait for potential close.
+Only that post's job is delayed, by `Retry-After` or the adaptive delay. No try is used.
 
 ---
 
@@ -450,9 +427,9 @@ await prisma.saleQueue.update({
 
 ### Past-Due Recovery
 
-**Runs:** Every 1 minute
-**Detects:** Scheduled deviations past `actualPublishAt`
-**Action:** Queue for immediate publishing
+**Runs:** Every 10 minutes
+**Detects:** Scheduled deviations past `actualPublishAt` with no job that will still run
+**Action:** Queue again with the same count of tries, or end the post when they are used up
 
 ### Lock Cleanup
 
@@ -468,9 +445,8 @@ await prisma.saleQueue.update({
 
 **Check:**
 
-1. Circuit breaker enabled? (`CIRCUIT_BREAKER_ENABLED=true`)
-2. Rate limiter configured? (`RATE_LIMITER_ENABLED=true`)
-3. Concurrency too high? (Reduce `PUBLISHER_CONCURRENCY`)
+1. Rate limiter configured? (`RATE_LIMITER_ENABLED=true`)
+2. Concurrency too high? (Reduce `PUBLISHER_CONCURRENCY`)
 
 **Solution:**
 
@@ -505,5 +481,5 @@ await prisma.saleQueue.update({
 
 - `.context/workers/publisher.md` - Publisher error handling
 - `.context/features/publishing.md` - Publishing error flow
-- `.context/architecture/patterns.md` - Circuit breaker, adaptive rate limiter
+- `.context/architecture/patterns.md` - Retries, adaptive rate limiter
 - `.context/api/responses.md` - API error formats

@@ -191,28 +191,11 @@ CACHE_STALE_TTL=7200                # 2 hours (rate limit fallback)
 
 ---
 
-## Circuit Breaker
-
-```bash
-CIRCUIT_BREAKER_ENABLED=true
-CIRCUIT_BREAKER_THRESHOLD=3                  # 3 failures → open
-CIRCUIT_BREAKER_OPEN_DURATION_MS=300000      # 5 minutes
-CIRCUIT_BREAKER_PERSIST_TO_REDIS=true
-```
-
-**When Circuit Opens:**
-
-- Stops sending requests to DeviantArt for 5 minutes
-- Returns cached data or 429 error
-- Prevents wasting API quota
-
----
-
 ## Publisher Worker
 
 ```bash
 PUBLISHER_CONCURRENCY=5                      # Concurrent jobs (default: 2)
-PUBLISHER_MAX_ATTEMPTS=7                     # Max retries
+PUBLISHER_MAX_ATTEMPTS=7                     # Max tries per post; below 6 shortens the 30-minute wait for outages
 PUBLISHER_JOB_TIMEOUT_MS=600000              # 10 minutes
 PUBLISHER_STALE_CHECK_INTERVAL_MS=60000      # 1 minute
 PUBLISHER_MAX_STALLED_COUNT=2

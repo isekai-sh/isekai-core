@@ -235,24 +235,20 @@ if (locked.count === 0) {
 
 **Exception:** Can modify email templates, but NOT the timing logic
 
-### Circuit Breaker State Machine
+### Retry Limits and Rate Limits
 
-**Location:** `apps/isekai-publisher/src/lib/circuit-breaker.ts`
+**Location:** `apps/isekai-publisher/src/lib/publish-retry.ts`, `apps/isekai-publisher/src/lib/error-categorizer.ts`
 
 **What NOT to Change:**
 
-- State transitions (closed → open → half-open)
-- Failure threshold (3 consecutive 429s)
-- Open duration (5 minutes)
-- Redis persistence logic
+- `retryCount` is counted before a try starts and is never reset by a recovery job
+- A rate limit delays only that post's job and uses no try
+- Server and network errors are retried for at least 30 minutes
 
 **Why CRITICAL:**
 
-- Protects against catastrophic API bans
-- State machine logic is carefully tuned
-- Distributed state (Redis) requires precise handling
-
-**Exception:** Can adjust thresholds via environment variables (`CIRCUIT_BREAKER_THRESHOLD`, `CIRCUIT_BREAKER_OPEN_DURATION_MS`)
+- Without the count, a post that kills the worker is retried forever
+- Short outages used to send scheduled posts back to draft
 
 ### Publisher Worker Lifecycle
 
@@ -408,12 +404,12 @@ These are outside our control - work around limitations, don't try to change the
 
 ## Summary
 
-| Zone           | Modification Level       | Examples                                        |
-| -------------- | ------------------------ | ----------------------------------------------- |
-| **Free**       | Unrestricted development | Routes, components, tests, docs                 |
-| **Careful**    | Requires understanding   | Prisma schema, auth middleware, storage         |
-| **Critical**   | Expert review required   | Execution locks, token refresh, circuit breaker |
-| **Off-Limits** | External constraints     | DeviantArt API, R2/S3, license terms            |
+| Zone           | Modification Level       | Examples                                     |
+| -------------- | ------------------------ | -------------------------------------------- |
+| **Free**       | Unrestricted development | Routes, components, tests, docs              |
+| **Careful**    | Requires understanding   | Prisma schema, auth middleware, storage      |
+| **Critical**   | Expert review required   | Execution locks, token refresh, retry limits |
+| **Off-Limits** | External constraints     | DeviantArt API, R2/S3, license terms         |
 
 **When in doubt, ask before modifying critical sections.**
 

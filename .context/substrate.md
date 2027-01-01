@@ -35,11 +35,11 @@ Isekai Core is an **open-source DeviantArt automation platform** (AGPL-3.0) that
 
 ### For Architecture
 
-| File                           | Purpose                                        |
-| ------------------------------ | ---------------------------------------------- |
-| `architecture/overview.md`     | 3-tier system design (API + SPA + Worker)      |
-| `architecture/patterns.md`     | Execution locks, circuit breaker, rate limiter |
-| `architecture/dependencies.md` | Tech stack and approved packages               |
+| File                           | Purpose                                   |
+| ------------------------------ | ----------------------------------------- |
+| `architecture/overview.md`     | 3-tier system design (API + SPA + Worker) |
+| `architecture/patterns.md`     | Execution locks, retries, rate limiter    |
+| `architecture/dependencies.md` | Tech stack and approved packages          |
 
 ### For Implementation
 
@@ -105,7 +105,7 @@ isekai-core/
 
 1. **Microservice Publisher** - Dedicated worker isolated from API for fault tolerance (see `decisions/001-microservice-publisher.md`)
 2. **Execution Locks** - UUID-based optimistic locking prevents duplicate publishes (see `decisions/002-execution-locks.md`)
-3. **Circuit Breaker** - Rate limit protection with Redis persistence (see `decisions/003-circuit-breaker.md`)
+3. **Rate Limits** - A rate limit delays only the affected post (see `decisions/003-rate-limits.md`)
 4. **AGPL-3.0 License** - Open-source community project (see `decisions/006-agpl-license.md`)
 
 ## Key Features
@@ -127,9 +127,9 @@ Deviations move through lifecycle states: `review` → `draft` → `scheduled` �
 ### Reliability Features
 
 - Adaptive rate limiter with exponential backoff
-- Circuit breaker for API failures
+- Retries by error category, with a limit per post
 - Stuck job recovery (every 5 minutes)
-- Past-due recovery (every minute)
+- Past-due recovery (every 10 minutes)
 - Lock cleanup (every 30 minutes)
 - Token maintenance (refresh 7 days before expiry)
 

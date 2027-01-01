@@ -145,16 +145,6 @@ BullMQ job queue for asynchronous task processing:
 - **token-maintenance**: OAuth token refresh
 - **r2-cleanup**: Storage file cleanup
 
-### Circuit Breaker
-
-Rate limit protection mechanism. States:
-
-- **closed**: Normal operation
-- **open**: Too many failures, reject requests temporarily
-- **half-open**: Testing if service recovered
-
-Thresholds: 3 consecutive 429s → 5-minute cooldown
-
 ### Adaptive Rate Limiter
 
 Dynamic delay system that adjusts based on API responses:
@@ -180,7 +170,7 @@ Automated recovery process running every 5 minutes:
 
 ### Past-Due Recovery
 
-Every 1 minute, finds `scheduled` deviations with `actualPublishAt` in the past and queues them for immediate publishing.
+Every 10 minutes, finds deviations whose `actualPublishAt` has passed and that have no job left. Queues them again with the same count of tries, or ends them when the tries are used up.
 
 ### Lock Cleanup
 

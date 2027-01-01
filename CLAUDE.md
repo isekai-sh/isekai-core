@@ -73,7 +73,7 @@ pnpm clean               # Clean build artifacts
 | **Rules**        | `.context/ai-rules.md`              | Code style, commits, patterns                    |
 | **Scope**        | `.context/boundaries.md`            | What to modify, what to avoid                    |
 | **Architecture** | `.context/architecture/overview.md` | System design, 3-tier architecture               |
-| **Patterns**     | `.context/architecture/patterns.md` | Execution locks, circuit breaker, rate limiter   |
+| **Patterns**     | `.context/architecture/patterns.md` | Execution locks, retries, rate limiter           |
 | **API**          | `.context/api/endpoints.md`         | All 36 REST endpoints                            |
 | **Database**     | `.context/database/schema.md`       | Prisma schema (20+ models)                       |
 | **Auth**         | `.context/auth/overview.md`         | OAuth flow, sessions, tokens                     |
@@ -107,7 +107,7 @@ isekai-core/
 2. **Microservice Architecture** - Dedicated publisher for fault isolation
 3. **Type Safety** - TypeScript-first with strict mode
 4. **Execution Locks** - Prevent duplicate publishes with UUID-based locking
-5. **Circuit Breaker** - Rate limit protection for DeviantArt API
+5. **Bounded Retries** - Rate limits only delay a post; failures retry by category, up to a limit
 6. **Automation-First** - Workflow system for intelligent scheduling
 7. **Cloud-Native** - Docker Compose, PostgreSQL, Redis, R2
 

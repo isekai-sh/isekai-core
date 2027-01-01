@@ -96,7 +96,7 @@ Isekai Core needs to publish deviations to DeviantArt at scheduled times. This i
 
 1. **Improved Reliability**
    - API remains available even if publisher fails
-   - Circuit breaker isolated to publisher (doesn't affect API)
+   - Rate limiting isolated to publisher (doesn't affect API)
    - Graceful shutdown only drains publisher, not API
 
 2. **Better Performance**
@@ -253,7 +253,7 @@ export async function enqueueDeviation(deviationId: string) {
 - `.context/workers/publisher.md` - Complete publisher architecture
 - `.context/workers/background-jobs.md` - Background job details
 - `.context/architecture/patterns.md` - Worker microservice pattern
-- `.context/decisions/003-circuit-breaker.md` - Rate limit protection
+- `.context/decisions/003-rate-limits.md` - Rate limit handling
 
 ---
 

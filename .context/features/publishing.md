@@ -7,7 +7,7 @@
 
 ## Overview
 
-The **Publishing System** manages the complete lifecycle of deviations from creation to publication on DeviantArt. It uses BullMQ for reliable job processing and implements circuit breaker and adaptive rate limiting patterns.
+The **Publishing System** manages the complete lifecycle of deviations from creation to publication on DeviantArt. It uses BullMQ for reliable job processing and implements retries and adaptive rate limiting patterns.
 
 **Core Components:**
 
@@ -252,7 +252,7 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
   connection: redisConnection,
   defaultJobOptions: {
     attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
-    backoff: calculateBackoff, // Custom backoff strategy
+    backoff: { type: 'custom' }, // publishBackoff, in the worker's settings
     removeOnComplete: {
       age: 48 * 3600, // Keep completed jobs for 48 hours
       count: 5000,
@@ -295,42 +295,9 @@ export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
 
 ### Custom Backoff Strategy
 
-**Adaptive Backoff:**
+`publishBackoff` in `apps/isekai-publisher/src/lib/publish-retry.ts` picks the delay from the error's category and the post's count of tries. The delays are listed in `.context/errors.md`.
 
-```typescript
-function calculateBackoff(attemptsMade: number, err: Error): number {
-  const errorMessage = err?.message || '';
-
-  // 1. Rate limit error - respect Retry-After header
-  if (errorMessage.includes('RATE_LIMITED')) {
-    const match = errorMessage.match(/Wait (\d+)ms/);
-    if (match) {
-      const waitMs = parseInt(match[1]);
-      console.log(`Rate limited - respecting Retry-After: ${waitMs}ms`);
-      return waitMs;
-    }
-  }
-
-  // 2. Circuit breaker open - wait for cooldown
-  if (errorMessage.includes('CIRCUIT_OPEN')) {
-    const waitMs = 30000; // 30 seconds
-    console.log(`Circuit breaker open - waiting ${waitMs}ms`);
-    return waitMs;
-  }
-
-  // 3. Default exponential backoff
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
-  console.log(`Using exponential backoff: ${exponentialDelay}ms (attempt ${attemptsMade + 1})`);
-  return exponentialDelay;
-}
-```
-
-**Why Adaptive?**
-
-- DeviantArt's rate limits vary (some endpoints have specific Retry-After headers)
-- Circuit breaker prevents wasting retries during known outages
-- Exponential backoff prevents thundering herd on transient errors
+A rate limit does not go through the backoff: the worker delays that one job by `Retry-After` or the limiter's adaptive delay, and no attempt is used.
 
 ### Job Processing Flow
 
@@ -667,7 +634,7 @@ if (job) {
 **Actual Throughput:**
 
 - Depends on DeviantArt API latency (~2-5 seconds per publish)
-- Circuit breaker reduces throughput during rate limit events
+- Rate limits reduce the throughput of the limited account only
 - Typically: 100-500 publishes/hour
 
 ### Job Retention
@@ -777,35 +744,11 @@ for (const job of activeJobs) {
 
 **Cause:** Multiple users or automations triggering simultaneously.
 
-**Solution:** Circuit breaker pattern opens after 3 consecutive failures:
-
-```typescript
-// apps/isekai-publisher/src/lib/circuit-breaker.ts
-if (error.status === 429) {
-  circuitBreaker.recordFailure(userId);
-  if (circuitBreaker.isOpen(userId)) {
-    throw new Error('CIRCUIT_OPEN: Wait 5 minutes');
-  }
-}
-```
+**Solution:** None needed. The rate limiter delays the affected posts and they publish when the limit ends.
 
 ### "Past-due recovery isn't running"
 
-**Cause:** Past-due recovery job runs every 1 minute, may miss deviations if actualPublishAt is >1 minute ago.
-
-**Solution:** Past-due recovery batches 50 at a time:
-
-```typescript
-const pastDueDeviations = await prisma.deviation.findMany({
-  where: {
-    status: 'scheduled',
-    actualPublishAt: { lt: new Date() }, // Past due
-    executionLockId: null, // Not locked
-  },
-  take: 50,
-  orderBy: { actualPublishAt: 'asc' },
-});
-```
+**Cause:** It runs every 10 minutes and leaves a post alone while its job is waiting, delayed or active, for example during a long `Retry-After`. Posts of accounts that need to reconnect are skipped.
 
 ---
 
@@ -814,7 +757,7 @@ const pastDueDeviations = await prisma.deviation.findMany({
 - `.context/database/models.md` - Deviation model details
 - `.context/workers/publisher.md` - Publisher microservice architecture
 - `.context/workers/background-jobs.md` - Recovery jobs
-- `.context/architecture/patterns.md` - Execution lock, circuit breaker
+- `.context/architecture/patterns.md` - Execution lock, retries
 - `.context/api/endpoints.md` - Deviation API routes
 - `.context/glossary.md` - Status definitions
 

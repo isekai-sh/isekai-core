@@ -120,7 +120,7 @@
 
 - Sub-millisecond latency
 - Pub/sub for real-time events
-- Atomic operations (circuit breaker state)
+- Atomic operations (rate limit state)
 - Built-in persistence (AOF)
 - Cluster support for scaling
 

@@ -46,7 +46,7 @@ Main Process (apps/isekai-publisher/src/index.ts)
 ├─ Background Jobs (node-cron)
 │   ├─ auto-scheduler (every 5 minutes)
 │   ├─ stuck-job-recovery (every 5 minutes)
-│   ├─ past-due-recovery (every 1 minute)
+│   ├─ past-due-recovery (every 10 minutes)
 │   └─ lock-cleanup (every 30 minutes)
 │
 └─ Graceful Shutdown Handler
@@ -135,21 +135,20 @@ publisher_uptime_seconds 3600
 2. Acquire execution lock (UUID-based)
 3. Fetch deviation + files from database
 4. Get user's valid access token
-5. Check circuit breaker state
-6. Apply rate limiter delay
-7. Upload files to DeviantArt (Stash API)
-8. Submit metadata (Publish API)
-9. Update deviation status → published
-10. Release execution lock
-11. Record success metrics
+5. Ask the rate limiter; if it refuses, delay the job
+6. Upload files to DeviantArt (Stash API)
+7. Submit metadata (Publish API)
+8. Update deviation status → published
+9. Release execution lock
+10. Record success metrics
 ```
 
 **Error Handling:**
 
-- **429 Rate Limit:** Trigger circuit breaker, exponential backoff
-- **Network Error:** Retry with exponential backoff (max 7 attempts)
+- **429 Rate Limit:** Delay this job by `Retry-After`, without using an attempt
+- **Network or Server Error:** 6 tries over about 38 minutes
 - **Auth Error:** Mark as failed, send email to user
-- **Other Error:** Retry up to 7 times, then mark as failed
+- **Other Error:** Up to 3 tries, by category
 
 **Retry Configuration:**
 
@@ -157,36 +156,8 @@ publisher_uptime_seconds 3600
 {
   attempts: 7,
   backoff: {
-    type: 'exponential',
-    delay: 5000  // 5s, 10s, 20s, 40s, 80s, 160s, 320s
+    type: 'custom', // publishBackoff, in the worker's settings
   }
-}
-```
-
-**Circuit Breaker Integration:**
-
-```typescript
-if (circuitBreaker.isOpen()) {
-  // Skip publishing, let job requeue
-  throw new Error('Circuit breaker open - rate limit protection');
-}
-```
-
-**Adaptive Rate Limiter:**
-
-```typescript
-await rateLimiter.waitForSlot(userId);
-
-try {
-  await publishToDeviantArt(deviation);
-  rateLimiter.recordSuccess(userId);
-  circuitBreaker.recordSuccess();
-} catch (error) {
-  if (error.status === 429) {
-    rateLimiter.recordFailure(userId, error.headers['retry-after']);
-    circuitBreaker.recordFailure();
-  }
-  throw error;
 }
 ```
 
@@ -344,43 +315,12 @@ BullMQ automatically moves jobs to failed after 2 stall recoveries.
 
 ### 3. Past-Due Recovery
 
-**Schedule:** Every 1 minute
+**Schedule:** Every 10 minutes
 **Location:** `apps/isekai-publisher/src/jobs/past-due-recovery.ts`
 
-**Purpose:** Queue deviations whose `actualPublishAt` has passed
+**Purpose:** Queue deviations whose `actualPublishAt` has passed and that have no job left
 
-**Logic:**
-
-```typescript
-async function recoverPastDue() {
-  const now = new Date();
-
-  // Find scheduled deviations past their publish time
-  const pastDue = await prisma.deviation.findMany({
-    where: {
-      status: 'scheduled',
-      actualPublishAt: { lte: now },
-      executionLockId: null, // Not currently being processed
-    },
-    take: 50, // Batch size
-  });
-
-  for (const deviation of pastDue) {
-    console.log(`[Recovery] Past due: ${deviation.id} (${deviation.actualPublishAt})`);
-
-    // Add to queue for immediate publishing
-    await deviationQueue.add(
-      'publish',
-      {
-        deviationId: deviation.id,
-      },
-      {
-        priority: 1, // High priority
-      }
-    );
-  }
-}
-```
+**Logic:** See "Job Recovery Patterns" in `.context/architecture/patterns.md`.
 
 **Why Needed:**
 
@@ -620,15 +560,6 @@ RATE_LIMITER_SUCCESS_DECREASE_FACTOR=0.9
 RATE_LIMITER_FAILURE_INCREASE_FACTOR=2.0
 ```
 
-**Circuit Breaker:**
-
-```bash
-CIRCUIT_BREAKER_ENABLED=true
-CIRCUIT_BREAKER_THRESHOLD=3
-CIRCUIT_BREAKER_OPEN_DURATION_MS=300000  # 5 minutes
-CIRCUIT_BREAKER_PERSIST_TO_REDIS=true
-```
-
 **Health Checks:**
 
 ```bash
@@ -723,6 +654,6 @@ PUBLISHER_CONCURRENCY=10  # Process 10 jobs simultaneously
 
 - `.context/workers/background-jobs.md` - Detailed job documentation
 - `.context/features/automation.md` - Auto-scheduler workflow
-- `.context/architecture/patterns.md` - Circuit breaker, rate limiter patterns
+- `.context/architecture/patterns.md` - Retry and rate limiter patterns
 - `.context/decisions/001-microservice-publisher.md` - Why separate microservice
 - `apps/isekai-publisher/src/index.ts` - Main entry point
