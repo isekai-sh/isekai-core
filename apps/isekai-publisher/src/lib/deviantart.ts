@@ -98,6 +98,17 @@ function parseErrorCode(body: string): number | undefined {
   }
 }
 
+/** What DeviantArt says is wrong with a post, for the artist to read. */
+function parseErrorReason(body: string): string {
+  try {
+    const { error_description: reason } = JSON.parse(body);
+    if (typeof reason === 'string' && reason.trim()) return reason.trim().slice(0, 500);
+  } catch {
+    // Not JSON
+  }
+  return body.trim().slice(0, 500);
+}
+
 /** Documented for /stash/submit: the submission to overwrite does not exist, for example. */
 const SUBMIT_CLIENT_ERROR = 1;
 
@@ -227,7 +238,7 @@ export async function uploadToStash(
     } else if (uploadResponse.status === 403) {
       error.message = 'DeviantArt permission denied. Check your account permissions.';
     } else if (uploadResponse.status === 400) {
-      error.message = `DeviantArt validation error: ${errorText}`;
+      error.message = `DeviantArt validation error: ${parseErrorReason(errorText)}`;
     } else if (uploadResponse.status >= 500) {
       error.message = `DeviantArt server error (${uploadResponse.status}). This is temporary.`;
     } else {
@@ -379,7 +390,11 @@ export async function publishStashItem(
       retryAfter,
     });
 
-    const error: any = new Error(`DeviantArt publish error: ${publishResponse.status}`);
+    // Only for a refused post. In other answers the text could change how the error is handled.
+    const reason = publishResponse.status === 400 ? parseErrorReason(errorText) : '';
+    const error: any = new Error(
+      `DeviantArt publish error: ${publishResponse.status}${reason && ` - ${reason}`}`
+    );
     error.status = publishResponse.status;
     error.retryAfter = retryAfter;
     error.responseBody = errorText;

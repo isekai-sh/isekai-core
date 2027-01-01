@@ -1109,6 +1109,25 @@ describe('deviantart', () => {
         });
       });
 
+      it.each([
+        ['the upload', []],
+        ['publishing', [{ ok: true, json: async () => ({ itemid: '12345' }) }]],
+      ])('says why DeviantArt refused %s', async (_step, before) => {
+        before.forEach((response) => mockFetch.mockResolvedValueOnce(response as Response));
+        const reason = 'Title is too long.';
+        const body = { error: 'invalid_request', error_description: reason, status: 'error' };
+        mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 400 }));
+        mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
+
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
+          message: expect.stringMatching(
+            /^DeviantArt (validation|publish) error.*Title is too long\.$/
+          ),
+        });
+      });
+
       it('keeps the status and Retry-After of a 429 from stash/publish', async () => {
         mockFetch
           .mockResolvedValueOnce({
