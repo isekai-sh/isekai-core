@@ -47,7 +47,8 @@ Main Process (apps/isekai-publisher/src/index.ts)
 │   ├─ auto-scheduler (every minute)
 │   ├─ stuck-job-recovery (every 5 minutes)
 │   ├─ past-due-recovery (every 10 minutes)
-│   └─ lock-cleanup (every 30 minutes)
+│   ├─ lock-cleanup (every 30 minutes)
+│   └─ agent-request-expiry (every 5 minutes)
 │
 └─ Shutdown (see below)
     └─ up to 120 seconds to finish running jobs

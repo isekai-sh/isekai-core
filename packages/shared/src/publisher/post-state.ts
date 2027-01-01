@@ -29,6 +29,7 @@ const UNSCHEDULED = {
   scheduledAt: null,
   actualPublishAt: null,
   jitterSeconds: 0,
+  scheduledByAgentKeyId: null,
 } as const;
 
 /** Omit `errorMessage` to keep the saved one; pass null to clear it. */

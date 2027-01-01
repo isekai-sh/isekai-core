@@ -17,10 +17,9 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { canonicalizeSubscriptionTierNames, isRunning, startAutomation } from '@isekai/shared';
-import { serverTimeZone } from '@isekai/shared/env';
+import { canonicalizeSubscriptionTierNames, isRunning } from '@isekai/shared';
 import { prisma } from '../db/index.js';
-import type { Automation, Prisma } from '../db/index.js';
+import { assertHasActiveRule, saveAutomation } from '../lib/automation-changes.js';
 import {
   earliestRun,
   isActive,
@@ -44,17 +43,6 @@ function resolveTargetTierNames(
   } catch (error) {
     throw new AppError(400, error instanceof Error ? error.message : 'Invalid subscription tiers');
   }
-}
-
-/** Save changes. What an automation missed while it was off is not run when it is switched on. */
-async function saveAutomation(automation: Automation, data: Prisma.AutomationUpdateInput) {
-  return prisma.$transaction(async (tx) => {
-    const saved = await tx.automation.update({ where: { id: automation.id }, data });
-    if (saved.enabled && !automation.enabled) {
-      await startAutomation(tx, saved.id, new Date(), serverTimeZone());
-    }
-    return saved;
-  });
 }
 
 // Zod schemas
@@ -407,16 +395,12 @@ router.patch('/:id', async (req, res) => {
 
   // If enabling, validate that at least one rule exists
   if (data.enabled === true) {
-    const ruleCount = await prisma.automationScheduleRule.count({
-      where: { automationId: id, enabled: true },
-    });
-
-    if (ruleCount === 0) {
-      throw new AppError(400, 'Cannot enable automation without at least one active schedule rule');
-    }
+    await assertHasActiveRule(prisma, id);
   }
 
-  const updated = await saveAutomation(automation, { ...data, subscriptionTargetTierNames });
+  const updated = await prisma.$transaction((tx) =>
+    saveAutomation(tx, automation, { ...data, subscriptionTargetTierNames })
+  );
 
   res.json({
     automation: {
@@ -474,16 +458,12 @@ router.post('/:id/toggle', async (req, res) => {
 
   // If enabling, validate that at least one rule exists
   if (newEnabledState === true) {
-    const ruleCount = await prisma.automationScheduleRule.count({
-      where: { automationId: id, enabled: true },
-    });
-
-    if (ruleCount === 0) {
-      throw new AppError(400, 'Cannot enable automation without at least one active schedule rule');
-    }
+    await assertHasActiveRule(prisma, id);
   }
 
-  const updated = await saveAutomation(automation, { enabled: newEnabledState });
+  const updated = await prisma.$transaction((tx) =>
+    saveAutomation(tx, automation, { enabled: newEnabledState })
+  );
 
   res.json({
     automation: {

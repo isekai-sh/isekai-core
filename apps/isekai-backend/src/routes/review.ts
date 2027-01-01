@@ -19,6 +19,7 @@ import { Router } from 'express';
 import { deletePosts } from '@isekai/shared/storage';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
+import { approveReviewed } from '../lib/curation-actions.js';
 import { serializeDeviationFiles } from '../lib/deviation-files.js';
 
 const router = Router();
@@ -75,27 +76,11 @@ router.post('/:id/approve', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
 
-  const deviation = await prisma.deviation.findFirst({
-    where: {
-      id,
-      userId: user.id,
-      status: 'review',
-    },
-  });
-
-  if (!deviation) {
+  const approved = await approveReviewed({ userId: user.id, postIds: [id] });
+  if (approved.length === 0) {
     throw new AppError(404, 'Review deviation not found');
   }
-
-  const updated = await prisma.deviation.update({
-    where: { id },
-    data: {
-      status: 'draft',
-      curationStatus: 'curated',
-      curatedAt: new Date(),
-      updatedAt: new Date(),
-    },
-  });
+  const updated = await prisma.deviation.findUniqueOrThrow({ where: { id } });
 
   res.json({
     ...updated,

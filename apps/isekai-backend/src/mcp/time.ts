@@ -45,6 +45,12 @@ export const timeInput = z.iso
   })
   .transform((text) => new Date(text));
 
+/** What an agent plans must be this far ahead, so that a person can still stop it. */
+export const AGENT_LEAD_MS = 60 * 60 * 1000;
+
+/** The earliest time that an agent may plan something for. */
+export const agentEarliest = () => new Date(Date.now() + AGENT_LEAD_MS);
+
 interface PlannedAutomation {
   enabled: boolean;
   scheduleRules: { enabled: boolean; nextRunAt: Date | null }[];

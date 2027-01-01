@@ -60,6 +60,13 @@ export const searchText = (maxLength: number) =>
     .max(maxLength)
     .refine((text) => !text.includes('\0'), 'must not have a NUL character');
 
+/** An argument with text to save. Postgres cannot hold a NUL. */
+export const plainText = (maxLength: number) =>
+  z
+    .string()
+    .max(maxLength)
+    .regex(/^[^\0]*$/, 'must not have a NUL character');
+
 /** An argument that is the id of a post, an account or something else in Isekai. */
 export const idInput = z
   .string()

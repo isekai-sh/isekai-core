@@ -34,6 +34,7 @@ import {
 export { ALLOWED_MIME_TYPES, MAX_FILE_SIZE, validateFileType, validateFileSize, checkStorageLimit };
 
 const HEAD_TIMEOUT_MS = 10_000;
+const COPY_TIMEOUT_MS = 60_000;
 
 // Create storage service singleton
 let storageService: StorageService | null = null;
@@ -92,6 +93,11 @@ export async function uploadToStorage(
 /** What storage knows about an object, or null if it does not exist. */
 export async function getStoredObject(key: string): Promise<StorageObjectMetadata | null> {
   return getStorageService().head(key, { timeoutMs: HEAD_TIMEOUT_MS });
+}
+
+/** Copy an object to another key inside the storage. */
+export async function copyStoredObject(from: string, to: string): Promise<void> {
+  return getStorageService().copy(from, to, { timeoutMs: COPY_TIMEOUT_MS });
 }
 
 /**

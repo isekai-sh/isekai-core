@@ -21,6 +21,7 @@ const { deviation, deviationFile, transaction } = vi.hoisted(() => {
     findFirst: vi.fn(),
     count: vi.fn(),
     updateMany: vi.fn(),
+    updateManyAndReturn: vi.fn(),
   };
   const deviationFileMock = { updateMany: vi.fn() };
   return {
@@ -36,7 +37,7 @@ vi.mock('../db/index.js', () => ({
   prisma: { deviation, deviationFile, $transaction: transaction },
 }));
 vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
-vi.mock('@isekai/shared/storage', () => ({ THUMBNAIL_VERSION: 1 }));
+vi.mock('@isekai/shared/storage', () => ({ THUMBNAIL_VERSION: 1, lockPosts: vi.fn() }));
 vi.mock('../lib/deviation-files.js', () => ({
   serializeDeviationFiles: vi.fn((files) => files ?? []),
 }));
@@ -79,6 +80,7 @@ describe('curation routes', () => {
     vi.setSystemTime(NOW);
     deviation.findFirst.mockResolvedValue(baseDeviation);
     deviation.updateMany.mockResolvedValue({ count: 1 });
+    deviation.updateManyAndReturn.mockResolvedValue([{ id: 'draft-1' }]);
     deviationFile.updateMany.mockResolvedValue({ count: 1 });
   });
 
@@ -162,15 +164,16 @@ describe('curation routes', () => {
       res
     );
 
-    expect(deviation.updateMany).toHaveBeenCalledWith({
+    expect(deviation.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
-        id: 'draft-1',
+        id: { in: ['draft-1'] },
         userId: 'user-1',
         status: 'draft',
         scheduledAt: null,
         executionLockId: null,
       },
       data: { curationStatus: 'curated', curatedAt: NOW, updatedAt: NOW },
+      select: { id: true },
     });
     expect(res.json).toHaveBeenCalledWith({ deviation: expect.any(Object) });
   });
@@ -257,16 +260,23 @@ describe('curation routes', () => {
       createMockResponse()
     );
 
-    expect(deviation.updateMany).toHaveBeenCalledWith({
+    expect(deviation.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
-        id: 'draft-1',
-        userId: 'user-1',
-        status: 'draft',
-        scheduledAt: null,
-        executionLockId: null,
+        AND: [
+          {
+            id: { in: ['draft-1'] },
+            userId: 'user-1',
+            status: 'draft',
+            scheduledAt: null,
+            executionLockId: null,
+          },
+          {},
+        ],
       },
+      select: { id: true },
       data: expect.objectContaining({
         status: 'trashed',
+        trashedFrom: 'draft',
         discardedAt: NOW,
         purgeAfter: new Date('2026-09-10T04:00:00.000Z'),
         purgeStartedAt: null,
@@ -275,7 +285,7 @@ describe('curation routes', () => {
     expect(deviationFile.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          deviationId: 'draft-1',
+          deviationId: { in: ['draft-1'] },
           thumbnailStatus: { in: ['pending', 'processing', 'failed'] },
         },
       })
@@ -283,7 +293,7 @@ describe('curation routes', () => {
   });
 
   it('loses cleanly to a concurrent scheduler claim', async () => {
-    deviation.updateMany.mockResolvedValue({ count: 0 });
+    deviation.updateManyAndReturn.mockResolvedValue([]);
 
     await expect(
       callRoute(
@@ -307,10 +317,15 @@ describe('curation routes', () => {
         createMockResponse()
       )
     ).rejects.toMatchObject({ statusCode: 404 });
-    expect(deviation.updateMany).not.toHaveBeenCalled();
+    expect(deviation.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
-  it('restores trash only before the purge claim and restarts stopped thumbnail work', async () => {
+  it.each([
+    ['review', 'review'],
+    ['draft', 'draft'],
+    [null, 'draft'], // trashed before the trash remembered it
+  ])('restores trash from %s to %s and restarts stopped thumbnail work', async (from, status) => {
+    deviation.findMany.mockResolvedValue([{ id: 'draft-1', trashedFrom: from }]);
     deviation.findFirst
       .mockResolvedValueOnce({ ...baseDeviation, status: 'trashed' })
       .mockResolvedValueOnce(baseDeviation);
@@ -322,11 +337,18 @@ describe('curation routes', () => {
       createMockResponse()
     );
 
+    expect(deviation.findMany.mock.calls.at(-1)![0].where).toEqual({
+      id: { in: ['draft-1'] },
+      userId: 'user-1',
+      status: 'trashed',
+      purgeStartedAt: null,
+    });
     expect(deviation.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'draft-1', userId: 'user-1', status: 'trashed', purgeStartedAt: null },
+        where: { id: { in: ['draft-1'] } },
         data: expect.objectContaining({
-          status: 'draft',
+          status,
+          trashedFrom: null,
           discardedAt: null,
           purgeAfter: null,
         }),

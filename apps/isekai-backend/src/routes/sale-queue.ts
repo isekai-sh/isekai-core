@@ -18,6 +18,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
+import { addToSaleQueue } from '../lib/sale-queue-add.js';
 import { AppError } from '../middleware/error.js';
 
 const router = Router();
@@ -94,80 +95,29 @@ router.post('/', async (req, res) => {
   const user = req.user!;
   const { deviationIds, pricePresetId } = addToQueueSchema.parse(req.body);
 
-  // Verify price preset belongs to user
-  const preset = await prisma.pricePreset.findFirst({
-    where: { id: pricePresetId, userId: user.id, archivedAt: null },
-  });
-
-  if (!preset) {
-    throw new AppError(404, 'Price preset not found');
-  }
-
-  // Verify deviations exist, are published, and belong to user
-  const deviations = await prisma.deviation.findMany({
-    where: {
-      id: { in: deviationIds },
-      userId: user.id,
-      status: 'published', // Only published deviations can be set for sale
-      deviationUrl: { not: null }, // Must have DeviantArt URL
-    },
-    select: { id: true },
-  });
-
-  if (deviations.length === 0) {
+  const { added, alreadyQueued, notSellable } = await addToSaleQueue(
+    user.id,
+    [...new Set(deviationIds)] as string[],
+    pricePresetId
+  );
+  if (added.length + alreadyQueued.length === 0) {
     throw new AppError(400, 'No valid published deviations found');
   }
-
-  if (deviations.length !== deviationIds.length) {
-    const foundIds = new Set(deviations.map((d) => d.id));
-    const notFound = deviationIds.filter((id) => !foundIds.has(id));
-    console.warn(`Some deviations not found or not published: ${notFound.join(', ')}`);
+  if (notSellable.length > 0) {
+    console.warn(`Some deviations not found or not published: ${notSellable.join(', ')}`);
   }
-
-  // Check for existing queue entries
-  const existing = await prisma.saleQueue.findMany({
-    where: {
-      deviationId: { in: deviations.map((d) => d.id) },
-    },
-    select: { deviationId: true },
-  });
-
-  const existingIds = new Set(existing.map((e) => e.deviationId));
-  const newIds = deviations.map((d) => d.id).filter((id) => !existingIds.has(id));
-
-  if (newIds.length === 0) {
+  if (added.length === 0) {
     return res.json({
       created: 0,
-      skipped: existingIds.size,
+      skipped: alreadyQueued.length,
       message: 'All deviations already in queue',
     });
   }
 
-  // Calculate price for each entry (fixed or random from preset range)
-  let finalPrice: number;
-  if (preset.minPrice !== null && preset.maxPrice !== null) {
-    // Random price within range - use Math.floor to ensure INT
-    const range = preset.maxPrice - preset.minPrice;
-    finalPrice = preset.minPrice + Math.floor(Math.random() * (range + 1));
-  } else {
-    // Fixed price
-    finalPrice = preset.price;
-  }
-
-  // Create queue entries for new deviations
-  const created = await prisma.saleQueue.createMany({
-    data: newIds.map((deviationId) => ({
-      userId: user.id,
-      deviationId,
-      pricePresetId,
-      price: finalPrice,
-    })),
-  });
-
   res.status(201).json({
-    created: created.count,
-    skipped: existingIds.size,
-    message: `Added ${created.count} deviation(s) to sale queue`,
+    created: added.length,
+    skipped: alreadyQueued.length,
+    message: `Added ${added.length} deviation(s) to sale queue`,
   });
 });
 

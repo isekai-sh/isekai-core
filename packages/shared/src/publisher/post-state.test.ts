@@ -18,7 +18,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { markFailed, returnToDraft, stopPublishing } from './post-state.js';
 
-const unscheduled = { scheduledAt: null, actualPublishAt: null, jitterSeconds: 0 };
+const unscheduled = {
+  scheduledAt: null,
+  actualPublishAt: null,
+  jitterSeconds: 0,
+  scheduledByAgentKeyId: null,
+};
 
 describe('post state', () => {
   it('clears the schedule on every return to draft', () => {

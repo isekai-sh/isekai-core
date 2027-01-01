@@ -22,7 +22,7 @@
 
 import type { Prisma } from '../db/index.js';
 import { prisma } from '../db/index.js';
-import type { AgentCall } from '../lib/agent-access.js';
+import { POST_NOT_FOUND, type AgentCall } from '../lib/agent-access.js';
 import { AppError } from '../middleware/error.js';
 import { idInput } from './text.js';
 
@@ -58,10 +58,7 @@ export async function findPost<Include extends Prisma.DeviationInclude>(
     include,
   });
   if (!post) {
-    throw new AppError(
-      404,
-      'Post not found in the accounts of this key. Use search_posts to find it.'
-    );
+    throw new AppError(404, POST_NOT_FOUND);
   }
   call.done(post.userId, [post.id]);
   return post as Prisma.DeviationGetPayload<{ include: Include }>;

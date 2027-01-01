@@ -284,7 +284,7 @@ describe('uploads routes', () => {
       });
       (getPublicUrl as any).mockImplementation((key: string) => `https://cdn.example.com/${key}`);
       (prisma.deviationFile.findUnique as any).mockResolvedValue(null);
-      (prisma.deviationFile.create as any).mockResolvedValue(mockDeviationFile);
+      (prisma.deviationFile.create as any).mockImplementation(({ data }: any) => data);
     });
 
     it('should complete upload with all required fields', async () => {

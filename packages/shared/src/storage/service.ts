@@ -16,6 +16,7 @@
  */
 
 import {
+  CopyObjectCommand,
   S3Client,
   PutObjectCommand,
   DeleteObjectCommand,
@@ -143,6 +144,15 @@ export class S3StorageService implements StorageService {
       if (isMissingObject(error)) return null;
       throw error;
     }
+  }
+
+  async copy(from: string, to: string, options: RequestOptions = {}): Promise<void> {
+    const command = new CopyObjectCommand({
+      Bucket: this.bucket,
+      Key: to,
+      CopySource: encodeURI(`${this.bucket}/${from}`),
+    });
+    await this.client.send(command, sendOptions(options));
   }
 
   async delete(key: string, options: RequestOptions = {}): Promise<void> {

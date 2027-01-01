@@ -17,12 +17,17 @@
 
 import type { Tool } from '../tool.js';
 import { getOverview, listAccounts } from './accounts.js';
-import { listAutomations } from './automations.js';
+import { listAutomations, updateAutomation } from './automations.js';
+import { organizeDrafts, reviewPosts, updatePosts } from './edit.js';
 import { listFolders } from './folders.js';
 import { viewImage } from './images.js';
 import { getPost, searchPosts } from './posts.js';
 import { listPresets } from './presets.js';
+import { getRequest, requestPublishNow } from './publish.js';
 import { listQueue } from './queue.js';
+import { queueSales } from './sales.js';
+import { schedulePosts, unschedulePosts } from './schedule.js';
+import { finishUpload, startUpload } from './uploads.js';
 
 /** Every tool, in the order agents see them. The list is the same for every key. */
 export const tools: Tool[] = [
@@ -35,4 +40,15 @@ export const tools: Tool[] = [
   listAutomations,
   listQueue,
   listPresets,
+  startUpload,
+  finishUpload,
+  updatePosts,
+  reviewPosts,
+  organizeDrafts,
+  schedulePosts,
+  unschedulePosts,
+  queueSales,
+  requestPublishNow,
+  getRequest,
+  updateAutomation,
 ];

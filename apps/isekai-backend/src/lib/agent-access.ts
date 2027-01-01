@@ -46,6 +46,10 @@ export function serverDay(now = new Date()): Date {
   return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
 }
 
+/** The same words for a post of another account and one that does not exist. */
+export const POST_NOT_FOUND =
+  'Post not found in the accounts of this key. Use search_posts to find it.';
+
 export type RefusalReason =
   | 'key_invalid'
   | 'missing_permission'
@@ -240,6 +244,16 @@ export async function withDailyPost<T>(keyId: string, work: () => Promise<T>): P
     );
     throw error;
   }
+}
+
+/** The same for work that publishes several posts together or none of them. */
+export function withDailyPosts<T>(
+  keyId: string,
+  count: number,
+  work: () => Promise<T>
+): Promise<T> {
+  if (count === 0) return work();
+  return withDailyPost(keyId, () => withDailyPosts(keyId, count - 1, work));
 }
 
 // ---------------------------------------------------------------------------

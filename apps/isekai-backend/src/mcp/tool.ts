@@ -129,7 +129,7 @@ function checkArguments<Shape extends z.ZodRawShape>(schema: z.ZodObject<Shape>,
 }
 
 /** Only messages written for people. Others can hold internal addresses, storage keys or tokens. */
-function messageFor(tool: string, error: unknown): string {
+export function messageFor(tool: string, error: unknown): string {
   if (error instanceof AppError) return error.message;
   if (isRedisUnavailable(error)) return new ServiceUnavailableError().message;
   console.error(`[MCP] ${tool} failed:`, error);

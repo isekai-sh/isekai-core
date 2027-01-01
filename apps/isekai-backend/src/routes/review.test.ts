@@ -27,6 +27,8 @@ vi.mock('../db/index.js', () => ({
       findMany: vi.fn(),
       findFirst: vi.fn(),
       count: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      updateManyAndReturn: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
@@ -39,7 +41,8 @@ vi.mock('../lib/deviation-files.js', () => ({
   serializeDeviationFiles: vi.fn((files) => files ?? []),
 }));
 
-vi.mock('@isekai/shared/storage', () => ({ deletePosts: vi.fn() }));
+vi.mock('@isekai/shared/storage', () => ({ deletePosts: vi.fn(), THUMBNAIL_VERSION: 1 }));
+vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 
 import { prisma } from '../db/index.js';
 import { deletePosts } from '@isekai/shared/storage';
@@ -260,23 +263,17 @@ describe('review routes', () => {
       });
       const res = createMockResponse();
 
-      (prisma.deviation.findFirst as any).mockResolvedValue(mockDeviation);
-      (prisma.deviation.update as any).mockResolvedValue({
+      (prisma.deviation.updateManyAndReturn as any).mockResolvedValue([{ id: 'deviation-123' }]);
+      (prisma.deviation.findUniqueOrThrow as any).mockResolvedValue({
         ...mockDeviation,
         status: 'draft',
       });
 
       await callRoute('POST', '/:id/approve', req, res);
 
-      expect(prisma.deviation.findFirst).toHaveBeenCalledWith({
-        where: {
-          id: 'deviation-123',
-          userId: 'user-123',
-          status: 'review',
-        },
-      });
-      expect(prisma.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'deviation-123' },
+      expect(prisma.deviation.updateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: { in: ['deviation-123'] }, userId: 'user-123', status: 'review' },
+        select: { id: true },
         data: {
           status: 'draft',
           curationStatus: 'curated',
@@ -299,7 +296,7 @@ describe('review routes', () => {
       });
       const res = createMockResponse();
 
-      (prisma.deviation.findFirst as any).mockResolvedValue(null);
+      (prisma.deviation.updateManyAndReturn as any).mockResolvedValue([]);
 
       await expect(callRoute('POST', '/:id/approve', req, res)).rejects.toThrow(
         'Review deviation not found'
@@ -313,7 +310,7 @@ describe('review routes', () => {
       });
       const res = createMockResponse();
 
-      (prisma.deviation.findFirst as any).mockResolvedValue(null);
+      (prisma.deviation.updateManyAndReturn as any).mockResolvedValue([]);
 
       await expect(callRoute('POST', '/:id/approve', req, res)).rejects.toThrow(
         'Review deviation not found'
@@ -327,8 +324,8 @@ describe('review routes', () => {
       });
       const res = createMockResponse();
 
-      (prisma.deviation.findFirst as any).mockResolvedValue(mockDeviation);
-      (prisma.deviation.update as any).mockResolvedValue({
+      (prisma.deviation.updateManyAndReturn as any).mockResolvedValue([{ id: 'deviation-123' }]);
+      (prisma.deviation.findUniqueOrThrow as any).mockResolvedValue({
         ...mockDeviation,
         status: 'draft',
         scheduledAt: new Date('2024-01-15T10:00:00Z'),

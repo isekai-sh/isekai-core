@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { startRule } from '@isekai/shared';
 import { serverTimeZone } from '@isekai/shared/env';
 import { Prisma, prisma } from '../db/index.js';
+import { createRule } from '../lib/automation-changes.js';
 import { isActive, isSameSchedule, serializeRule } from '../lib/automation-schedule.js';
 import { AppError } from '../middleware/error.js';
 
@@ -140,13 +141,7 @@ router.post('/', async (req, res) => {
     createData.dailyQuota = ruleData.dailyQuota;
   }
 
-  const rule = await prisma.$transaction(async (tx) => {
-    const created = await tx.automationScheduleRule.create({ data: createData });
-    return tx.automationScheduleRule.update({
-      where: { id: created.id },
-      data: await startRule(tx, created, new Date(), serverTimeZone()),
-    });
-  });
+  const rule = await prisma.$transaction((tx) => createRule(tx, createData));
 
   res.status(201).json({
     rule: serializeRule(rule, isActive(automation, req.user!)),
