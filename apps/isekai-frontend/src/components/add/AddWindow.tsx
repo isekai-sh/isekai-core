@@ -153,11 +153,8 @@ export function AddWindow({ onClose }: { onClose(): void }) {
           ) : (
             <ul
               aria-label="Chosen images"
-              className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto sm:grid-cols-8"
+              className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto sm:max-h-40 sm:grid-cols-8"
             >
-              {files.map((file) => (
-                <ChosenFile key={file.id} file={file} />
-              ))}
               <li>
                 <button
                   type="button"
@@ -168,6 +165,9 @@ export function AddWindow({ onClose }: { onClose(): void }) {
                   <ImagePlus className="h-5 w-5" aria-hidden="true" />
                 </button>
               </li>
+              {files.map((file) => (
+                <ChosenFile key={file.id} file={file} />
+              ))}
             </ul>
           )}
           {refused.length > 0 && (
