@@ -179,7 +179,8 @@ describe('ScheduleWindow', () => {
     data.posts[1].state = 'published';
     await waitFor(() => expect(submit()).toBeEnabled());
     await user.click(submit());
-    expect(await screen.findByText(/Post 1: It cannot be scheduled now/)).toBeInTheDocument();
+    const reason = await screen.findByText(/It cannot be scheduled now/);
+    expect(reason.closest('li')).toHaveTextContent('Post 1');
     expect(screen.getByText('2 of them have their time now.')).toBeInTheDocument();
     expect(onDone.mock.calls[0][0].refused).toMatchObject([{ id: 'p1' }]);
     expect(onClose).not.toHaveBeenCalled();

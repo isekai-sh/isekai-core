@@ -106,7 +106,8 @@ describe('Ready', () => {
     await user.click(bar().getByRole('button', { name: /^More/ }));
     await user.click(await screen.findByRole('menuitem', { name: 'Reject' }));
 
-    expect(await screen.findByText(/B: Only from Review or Ready/)).toBeInTheDocument();
+    const reason = await screen.findByText(/Only from Review or Ready/);
+    expect(reason.closest('li')).toHaveTextContent('B');
     expect(screen.getByText('1 selected')).toBeInTheDocument();
     expect(await box('B')).toBeChecked();
     expect(screen.queryByRole('checkbox', { name: 'Select A' })).not.toBeInTheDocument();
@@ -269,7 +270,8 @@ describe('Failed', () => {
     await user.click(await box('B'));
     api.world.scenario = 'failing';
     await user.click(bar().getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText(/A: Something went wrong on the server/)).toBeInTheDocument();
+    const reason = await screen.findByText(/Something went wrong on the server/);
+    expect(reason.closest('li')).toHaveTextContent('A, B');
     expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
 
