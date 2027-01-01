@@ -30,7 +30,7 @@ const ORDER = { oldest: 'Oldest first.', newest: 'Newest first.', random: 'In ra
 /**
  * "3 posts a day, at 10:30, 15:30 and 20:30. Oldest first."
  *
- * A plain version. W7 finishes it: weekdays, several lines, sale, private copies, random delay.
+ * Still missing: weekdays, several lines, sale, private copies and the random delay.
  */
 export function automationSentence({ schedule, audience, takes }: DescribedAutomation): string {
   const lines = schedule.map(({ posts, times = [], everyMinutes }) =>

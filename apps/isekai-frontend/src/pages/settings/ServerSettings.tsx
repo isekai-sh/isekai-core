@@ -44,7 +44,6 @@ import {
   Server,
   HardDrive,
   Settings as SettingsIcon,
-  User,
   ShieldCheck,
   ShieldAlert,
 } from 'lucide-react';

@@ -44,7 +44,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { templates } from '@/lib/api/saved';
 import { pricePresets } from '@/lib/api/sales';
 import { ErrorState } from '@/components/ErrorState';
 import { useToast } from '@/hooks/use-toast';

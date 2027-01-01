@@ -17,7 +17,7 @@ import type { DeviationIngestSource, DeviationStatus, DraftCurationStatus } from
 import { prisma } from '../db/index.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
 
-// Not mounted any more. Home replaces it, and W2 deletes this file.
+// Not mounted any more. Home replaces it.
 interface DashboardCounts {
   review: number;
   uncurated: number;

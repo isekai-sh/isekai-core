@@ -95,10 +95,7 @@ describe('postSentence', () => {
       'For subscribers of Tall. Waiting for your browser helper',
       post({ state: 'waiting_helper', audience: { tiers: ['Tall'] } }),
     ],
-    [
-      'Went out yesterday 21:36',
-      post({ state: 'published', publishedAt: '2026-12-31T14:36:00Z' }),
-    ],
+    ['Went out yesterday 21:36', post({ state: 'published', publishedAt: '2026-12-31T14:36:00Z' })],
     [
       'Sent to subscribers of Tall today 17:36',
       post({
