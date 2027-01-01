@@ -384,7 +384,7 @@ describe('cache routes', () => {
     it('should include ISO timestamp in all success responses', async () => {
       const routes = [
         { method: 'POST', path: '/reset', body: {} },
-        { method: 'POST', path: '/invalidate', body: { pattern: 'test:*' } },
+        { method: 'POST', path: '/invalidate', body: { pattern: 'isekai:test:*' } },
         { method: 'GET', path: '/summary', body: {} },
         { method: 'GET', path: '/stats', body: {} },
       ];

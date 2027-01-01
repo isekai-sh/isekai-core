@@ -717,6 +717,67 @@ describe.skipIf(!isConfigured)('accounts', () => {
     });
   });
 
+  describe('keys', () => {
+    it('open their own routes only, for their own account only', async () => {
+      const { app, base } = await start('redis');
+      await clear();
+      await addAccount('kenji');
+      await addAccount('yuki');
+      const { generateApiKey } = await import('./lib/api-key-utils.js');
+      const { generateAgentKey } = await import('./lib/agent-access.js');
+      const [upload, revoked, agent] = [generateApiKey(), generateApiKey(), generateAgentKey()];
+      const own = { userId: uuid('yuki'), name: 'key' };
+      for (const [{ hash, prefix }, revokedAt] of [
+        [upload, null],
+        [revoked, new Date()],
+      ] as const) {
+        await prisma.apiKey.create({
+          data: { ...own, keyHash: hash, keyPrefix: prefix, revokedAt },
+        });
+      }
+      await prisma.agentKey.create({
+        data: {
+          ...own,
+          keyHash: agent.hash,
+          keyPrefix: agent.prefix,
+          permissions: ['edit', 'schedule', 'publish'],
+          expiresAt: inDays(1),
+          accounts: { create: { userId: own.userId } },
+        },
+      });
+
+      const ask = async (key: string, { method, path }: AppRoute, headers = {}) => {
+        const { status } = await new Browser(base).send(method, path.replace(/:\w+/g, uuid('x')), {
+          account: KENJI.account,
+          body: method === 'GET' ? undefined : {},
+          headers: { authorization: `Bearer ${key}`, ...headers },
+        });
+        return status;
+      };
+      const isOpen = ({ path }: AppRoute) => /^\/api\/(auth|config|health|ready)(\/|$)/.test(path);
+      const routes = routesOf(app)
+        .filter((route) => !isOpen(route))
+        // Its one route takes every method
+        .map((route) => (route.path === '/mcp' ? { ...route, method: 'POST' } : route));
+      expect(routes.length).toBeGreaterThan(130);
+      for (const route of routes) {
+        const isForUploadKeys = /^\/api\/(comfyui|sale-queue|subscription-queue)(\/|$)/.test(
+          route.path
+        );
+        const isForAgents = route.path === '/mcp';
+        expect({ route, isOpen: (await ask(upload.key, route)) !== 401 }).toEqual({
+          route,
+          isOpen: isForUploadKeys,
+        });
+        expect({ route, isOpen: (await ask(agent.key, route)) !== 401 }).toEqual({
+          route,
+          isOpen: isForAgents,
+        });
+        expect({ route, status: await ask(revoked.key, route) }).toEqual({ route, status: 401 });
+      }
+    }, 60_000);
+  });
+
   describe.each(['redis', 'postgres'] as const)('sessions in %s', (choice) => {
     let store: Store;
     let base: string;
