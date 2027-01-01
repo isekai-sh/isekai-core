@@ -18,11 +18,13 @@ const isConfigured = vi.hoisted(() => {
   process.env.REDIS_URL = INTEGRATION_REDIS_URL;
   return true;
 });
-vi.mock('../lib/env.js', () => ({ env: { COMFYUI_ALLOW_DIRECT_TO_DRAFT: true } }));
+vi.mock('../lib/env.js', () => ({
+  env: { COMFYUI_ALLOW_DIRECT_TO_DRAFT: true, DRAFT_TRASH_RETENTION_DAYS: 7 },
+}));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => {
   const pass = (_req: unknown, _res: unknown, next: () => void) => next();
-  return { scheduleRateLimit: pass, batchRateLimit: pass, comfyUIUploadLimiter: pass };
+  return { limitPosts: vi.fn(), comfyUIUploadLimiter: pass };
 });
 vi.mock('../queues/thumbnails.js', () => ({ queueThumbnailGenerationNonFatal: vi.fn() }));
 
@@ -162,8 +164,8 @@ describe.skipIf(!isConfigured)('data safety', () => {
     Object.assign(process.env, s3.env, { SESSION_STORE: 'redis' });
     ({ prisma } = await import('../db/index.js'));
     routers = {
-      posts: (await import('./deviations.js')).deviationsRouter,
-      review: (await import('./review.js')).reviewRouter,
+      posts: (await import('./posts.js')).postsRouter,
+      files: (await import('./deviations.js')).deviationsRouter,
       uploads: (await import('./uploads.js')).uploadsRouter,
       comfyui: (await import('./comfyui.js')).comfyuiRouter,
       admin: (await import('./admin.js')).adminRouter,
@@ -202,37 +204,17 @@ describe.skipIf(!isConfigured)('data safety', () => {
   });
 
   describe('deleting', () => {
+    const removePost = ({ id }: { id: string }) =>
+      call('posts', 'post', '/remove', { body: { ids: [id] } });
     const DELETES: [string, string, (post: { id: string }) => ReturnType<typeof call>][] = [
-      ['a post', 'draft', ({ id }) => call('posts', 'delete', '/:id', { params: { id } })],
-      [
-        'a scheduled post',
-        'scheduled',
-        ({ id }) => call('posts', 'delete', '/:id', { params: { id } }),
-      ],
-      [
-        'posts in a batch',
-        'draft',
-        ({ id }) => call('posts', 'post', '/batch-delete', { body: { deviationIds: [id] } }),
-      ],
+      ['a post', 'draft', removePost],
+      ['a scheduled post', 'scheduled', removePost],
+      ['a post in Review', 'review', removePost],
+      ['a post in Trash', 'trashed', removePost],
       [
         'a file',
         'draft',
         ({ id }) => call('uploads', 'delete', '/:fileId', { params: { fileId: `${id}-1` } }),
-      ],
-      [
-        'files in a batch',
-        'draft',
-        ({ id }) => call('uploads', 'post', '/batch-delete', { body: { fileIds: [`${id}-1`] } }),
-      ],
-      [
-        'a rejected post',
-        'review',
-        ({ id }) => call('review', 'post', '/:id/reject', { params: { id } }),
-      ],
-      [
-        'rejected posts in a batch',
-        'review',
-        ({ id }) => call('review', 'post', '/batch-reject', { body: { deviationIds: [id] } }),
       ],
     ];
 
@@ -262,24 +244,21 @@ describe.skipIf(!isConfigured)('data safety', () => {
       expect(await queuedKeys()).toEqual(allKeys(post.keys));
     });
 
-    it.each(DELETES.filter(([, status]) => status !== 'review'))(
-      '%s is refused while it is being published',
-      async (_name, status, remove) => {
-        const post = await addPost({
-          status,
-          executionLockId: 'worker',
-          executionLockedAt: new Date(),
-        });
+    it.each(DELETES)('%s is refused while it is being published', async (_name, status, remove) => {
+      const post = await addPost({
+        status,
+        executionLockId: 'worker',
+        executionLockedAt: new Date(),
+      });
 
-        const { code, body } = await remove(post);
+      const { code, body } = await remove(post);
 
-        expect(body.errors?.[0].error ?? body.message).toMatch(/being published right now/);
-        expect(code).toBe(body.errors ? 200 : 409);
-        expect(await prisma.deviationFile.count()).toBe(1);
-        expect(s3.deleted).toEqual([]);
-        expect(await queuedKeys()).toEqual([]);
-      }
-    );
+      expect(body.refused?.[0].reason ?? body.message).toMatch(/being published right now/);
+      expect(code).toBe(body.refused ? 200 : 409);
+      expect(await prisma.deviationFile.count()).toBe(1);
+      expect(s3.deleted).toEqual([]);
+      expect(await queuedKeys()).toEqual([]);
+    });
 
     it('removes the job of a scheduled post, and only that one', async () => {
       const gone = await addPost({ status: 'scheduled' });
@@ -288,23 +267,20 @@ describe.skipIf(!isConfigured)('data safety', () => {
         await publishQueue.add('publish', {}, { jobId: `deviation-${id}`, delay: 1e6 });
       }
 
-      await call('posts', 'delete', '/:id', { params: { id: gone.id } });
+      await removePost(gone);
 
       expect(await publishQueue.getJob(`deviation-${gone.id}`)).toBeUndefined();
       expect(await publishQueue.getJob(`deviation-${kept.id}`)).toBeDefined();
     });
 
-    it('either approves or rejects a post', async () => {
+    it('a rejected post keeps its images, as it can be restored', async () => {
       const post = await addPost({ status: 'review' });
 
-      await Promise.all([
-        call('review', 'post', '/batch-approve', { body: { deviationIds: [post.id] } }),
-        call('review', 'post', '/batch-reject', { body: { deviationIds: [post.id] } }),
-      ]);
+      await call('posts', 'post', '/reject', { body: { ids: [post.id] } });
 
-      const isKept = (await prisma.deviation.count({ where: { status: 'draft' } })) === 1;
-      expect(await prisma.deviationFile.count()).toBe(isKept ? 1 : 0);
-      expect(await queuedKeys()).toEqual(isKept ? [] : allKeys(post.keys));
+      expect(await prisma.deviation.count({ where: { status: 'trashed' } })).toBe(1);
+      expect(await prisma.deviationFile.count()).toBe(1);
+      expect(await queuedKeys()).toEqual([]);
     });
   });
 
@@ -690,7 +666,7 @@ describe.skipIf(!isConfigured)('data safety', () => {
         await addPost({ userId: 'other' }, [{}, {}]),
       ];
 
-      const { code } = await call('posts', 'patch', '/:id/files/reorder', {
+      const { code } = await call('files', 'patch', '/:id/files/reorder', {
         params: { id: mine.id },
         body: { fileIds: [`${mine.id}-2`, `${theirs.id}-2`, `${mine.id}-1`] },
       });
@@ -706,7 +682,7 @@ describe.skipIf(!isConfigured)('data safety', () => {
 
     it('puts files that are left out of an order behind the others', async () => {
       const post = await addPost({}, [{}, {}, {}]);
-      await call('posts', 'patch', '/:id/files/reorder', {
+      await call('files', 'patch', '/:id/files/reorder', {
         params: { id: post.id },
         body: { fileIds: [`${post.id}-3`] },
       });

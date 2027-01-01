@@ -218,7 +218,7 @@ describe('uploads routes', () => {
       (validateFileType as any).mockReturnValue(false);
 
       await expect(callRoute('POST', '/presigned', req, res)).rejects.toThrow(
-        'Invalid file type. Allowed: JPEG, PNG, GIF, WebP, MP4, WebM, MOV'
+        'This type of file does not work'
       );
     });
 
@@ -236,9 +236,7 @@ describe('uploads routes', () => {
       (validateFileType as any).mockReturnValue(true);
       (validateFileSize as any).mockReturnValue(false);
 
-      await expect(callRoute('POST', '/presigned', req, res)).rejects.toThrow(
-        'File size exceeds 50MB limit'
-      );
+      await expect(callRoute('POST', '/presigned', req, res)).rejects.toThrow('larger than 50 MB');
     });
   });
 
@@ -335,7 +333,7 @@ describe('uploads routes', () => {
         'the post is full',
         () => vi.mocked(lockPostForEdit).mockResolvedValue(postWith(Array.from(Array(100).keys()))),
         400,
-        'Maximum 100 files per deviation',
+        'A post can have at most 100 files.',
       ],
       [
         'the id belongs to another file',
@@ -393,7 +391,7 @@ describe('uploads routes', () => {
         'the size is not allowed',
         () => (validateFileSize as any).mockReturnValue(false),
         400,
-        '50MB',
+        '50 MB',
       ],
     ])('should refuse when %s', async (_name, arrange, statusCode, message) => {
       vi.spyOn(console, 'error').mockImplementationOnce(() => {});
@@ -456,53 +454,7 @@ describe('uploads routes', () => {
 
     it("should return 404 for an unknown file or someone else's", async () => {
       (prisma.deviationFile.findFirst as any).mockResolvedValue(null);
-      await expect(remove()).rejects.toThrow('File not found');
-    });
-  });
-
-  describe('POST /batch-delete', () => {
-    const removeAll = async (fileIds: unknown) => {
-      const res = createMockResponse();
-      const req = createMockRequest({ user: mockUser, body: { fileIds } });
-      await callRoute('POST', '/batch-delete', req, res);
-      return res;
-    };
-    const owned = (id: string, deviationId: string, userId = 'user-123') => ({
-      ...mockDeviationFile,
-      id,
-      deviationId,
-      deviation: { userId },
-    });
-
-    it('should batch delete files of several posts', async () => {
-      const files = [owned('file-1', 'a'), owned('file-2', 'a'), owned('file-3', 'b')];
-      (prisma.deviationFile.findMany as any).mockResolvedValue(files);
-      vi.mocked(lockPostsWithFiles).mockResolvedValue([
-        { id: 'a', files: files.slice(0, 2) },
-        { id: 'b', files: files.slice(2) },
-      ] as any);
-
-      const res = await removeAll(['file-1', 'file-2', 'file-3']);
-
-      expect(lockPostsWithFiles).toHaveBeenCalledWith(prisma, ['a', 'b'], 'user-123');
-      expect(vi.mocked(deleteFiles).mock.calls.map(([, ids]) => ids)).toEqual([
-        ['file-1', 'file-2'],
-        ['file-3'],
-      ]);
-      expect(res.json).toHaveBeenCalledWith({ success: true, deletedCount: 3 });
-    });
-
-    it.each([['not-an-array'], [[]]])('should reject %j as fileIds', async (fileIds) => {
-      await expect(removeAll(fileIds)).rejects.toThrow('fileIds array is required');
-    });
-
-    it('should reject when user does not own all files', async () => {
-      (prisma.deviationFile.findMany as any).mockResolvedValue([
-        owned('file-1', 'a'),
-        owned('file-2', 'b', 'different-user'),
-      ]);
-      await expect(removeAll(['file-1', 'file-2'])).rejects.toThrow('Unauthorized');
-      expect(deleteFiles).not.toHaveBeenCalled();
+      await expect(remove()).rejects.toThrow('deleted already');
     });
   });
 });

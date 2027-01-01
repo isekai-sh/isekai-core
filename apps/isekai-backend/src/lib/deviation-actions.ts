@@ -23,6 +23,7 @@ import {
   NO_FILE_MAY_BE_LIVE,
   returnToDraft,
 } from '@isekai/shared';
+import { MAX_DAYS_AHEAD } from '@isekai/shared/api';
 import { isRedisUnavailable } from '@isekai/shared/redis';
 import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
@@ -35,6 +36,8 @@ import {
 } from '../queues/deviation-publisher.js';
 import { afterCommit } from './after-commit.js';
 import { serializeDeviationFiles } from './deviation-files.js';
+import { helperStage, WAITING_FOR_HELPER } from './post-row.js';
+import { BROWSER_LEASE_MS } from './stash-copy.js';
 
 /**
  * Scheduling actions on one post, shared by the single and batch routes.
@@ -43,27 +46,37 @@ import { serializeDeviationFiles } from './deviation-files.js';
  * publisher, an automation or Curation got there first.
  */
 
-const ONE_HOUR_MS = 60 * 60 * 1000;
-const MAX_SCHEDULE_MS = 365 * 24 * ONE_HOUR_MS;
-const BEING_PUBLISHED = 'This post is being published right now, so it cannot be changed';
+const MAX_SCHEDULE_MS = MAX_DAYS_AHEAD * 24 * 60 * 60 * 1000;
+/** So that an agent's posts do not all go out on the minute. People get the minute they chose. */
+const AGENT_DELAY_SECONDS = 300;
 
-export const withFiles = { files: { include: { variants: true } } } as const;
+const beingPublished = () =>
+  new AppError(409, 'This post is being published right now, so it cannot be changed', {
+    code: 'being_published',
+  });
+
+/** What every action needs of a post: its files and its jobs for subscribers */
+export const withFiles = {
+  files: { include: { variants: true } },
+  subscriptionQueues: { select: { id: true, status: true, dryRun: true } },
+} as const;
 export type DeviationWithFiles = Prisma.DeviationGetPayload<{ include: typeof withFiles }>;
 
+/** Any minute from now on. What agents plan must be further ahead, which their tools check. */
 export function parseScheduleDate(scheduledAt: unknown): Date {
   if (!scheduledAt) {
-    throw new AppError(400, 'scheduledAt is required');
+    throw new AppError(400, 'Choose a time');
   }
 
   const date = new Date(scheduledAt as string);
   if (Number.isNaN(date.getTime())) {
-    throw new AppError(400, 'scheduledAt is not a valid date');
+    throw new AppError(400, 'This is not a valid time');
   }
-  if (date.getTime() < Date.now() + ONE_HOUR_MS) {
-    throw new AppError(400, 'Scheduled time must be at least 1 hour in the future');
+  if (date.getTime() <= Date.now()) {
+    throw new AppError(400, 'This time has passed');
   }
   if (date.getTime() > Date.now() + MAX_SCHEDULE_MS) {
-    throw new AppError(400, 'Cannot schedule more than 365 days in the future');
+    throw new AppError(400, `This is more than ${MAX_DAYS_AHEAD} days ahead`);
   }
   return date;
 }
@@ -73,14 +86,15 @@ export interface ActedBy {
   agentKeyId?: string;
 }
 
-/** Schedule fields with a random delay of 0-5 minutes, and all tries available. */
+/** Schedule fields with all tries available, and without the error of an earlier one. */
 function scheduleFields(scheduledAt: Date, { agentKeyId = null }: ActedBy) {
-  const jitterSeconds = Math.floor(Math.random() * 301);
+  const jitterSeconds = agentKeyId ? Math.floor(Math.random() * (AGENT_DELAY_SECONDS + 1)) : 0;
   return {
     scheduledAt,
     jitterSeconds,
     actualPublishAt: new Date(scheduledAt.getTime() + jitterSeconds * 1000),
     retryCount: 0,
+    errorMessage: null,
     scheduledByAgentKeyId: agentKeyId,
   };
 }
@@ -120,7 +134,9 @@ async function updateUnlessChanged(
     data: { ...data, updatedAt: new Date() },
   });
   if (updated.count === 0) {
-    throw new AppError(409, 'This post changed or started publishing. Refresh and try again.');
+    throw new AppError(409, 'This post changed or started publishing. Refresh and try again.', {
+      code: 'changed',
+    });
   }
   return db.deviation.findUniqueOrThrow({ where: { id: deviation.id } });
 }
@@ -130,23 +146,71 @@ function assertScheduled(deviation: DeviationWithFiles, action: string) {
     deviation.status === 'publishing' ||
     (deviation.status === 'scheduled' && deviation.executionLockId)
   ) {
-    throw new AppError(409, BEING_PUBLISHED);
+    throw beingPublished();
   }
   if (deviation.status !== 'scheduled') {
-    throw new AppError(400, `Only scheduled deviations can be ${action}`);
+    throw new AppError(400, `Only scheduled posts can be ${action}`);
   }
 }
 
 /** Everything that can publish a post asks this first. Only the artist's answer clears it. */
 function assertNotMaybeLive(deviation: DeviationWithFiles) {
   if (mayBeLive(deviation.files)) {
-    throw new AppError(409, MAY_BE_LIVE_MESSAGE);
+    throw new AppError(409, MAY_BE_LIVE_MESSAGE, { code: 'may_be_live' });
   }
+}
+
+/** The browser helper would send it to subscribers as well. */
+function assertNotWithHelper(deviation: DeviationWithFiles) {
+  if (helperStage(deviation.subscriptionQueues ?? []) === 'waiting') {
+    throw new AppError(409, 'This post waits for your browser helper. Move it to Ready first.');
+  }
+}
+const NOT_WITH_HELPER = { NOT: WAITING_FOR_HELPER } satisfies Prisma.DeviationWhereInput;
+
+/**
+ * End the jobs for subscribers, in the transaction that sends the post another way. Otherwise a
+ * retry would bring them back. Refused while the browser helper works on one.
+ *
+ * @returns how to put them back
+ */
+export async function closeHelperJobs(
+  db: Prisma.TransactionClient,
+  deviation: DeviationWithFiles
+): Promise<() => Promise<void>> {
+  const jobs = (deviation.subscriptionQueues ?? []).filter(
+    ({ status }) => !['completed', 'skipped'].includes(status)
+  );
+  if (jobs.length > 0) {
+    const closed = await db.subscriptionQueue.updateMany({
+      where: {
+        id: { in: jobs.map(({ id }) => id) },
+        OR: [
+          { status: { in: ['pending', 'failed', 'needs_attention'] } },
+          { status: 'processing', lockedAt: { lt: new Date(Date.now() - BROWSER_LEASE_MS) } },
+        ],
+      },
+      data: { status: 'skipped', processingBy: null, lockedAt: null },
+    });
+    if (closed.count < jobs.length) {
+      throw new AppError(
+        409,
+        'Your browser helper works on this post right now. Try again in a few minutes.'
+      );
+    }
+  }
+  return async () => {
+    for (const { id, status } of jobs) {
+      // Nobody works on it any more
+      const before = status === 'processing' ? 'pending' : status;
+      await prisma.subscriptionQueue.updateMany({ where: { id }, data: { status: before } });
+    }
+  };
 }
 
 function assertHasFiles(deviation: DeviationWithFiles) {
   if (!deviation.files || deviation.files.length === 0) {
-    throw new AppError(400, 'Deviation must have at least one file');
+    throw new AppError(400, 'This post has no image');
   }
 }
 
@@ -183,17 +247,22 @@ export async function schedulePost(
   by: ActedBy = {}
 ) {
   if (deviation.status !== 'draft' && deviation.status !== 'failed') {
-    throw new AppError(400, 'Only drafts and failed deviations can be scheduled');
+    throw new AppError(400, 'Only Ready and failed posts can be scheduled');
   }
   assertNotMaybeLive(deviation);
+  assertNotWithHelper(deviation);
   assertHasFiles(deviation);
 
   const fields = scheduleFields(scheduledAt, by);
-  const updated = await updateUnlessChanged(
-    deviation,
-    { status: 'scheduled', ...fields },
-    NO_FILE_MAY_BE_LIVE
-  );
+  const [updated, reopenJobs] = await prisma.$transaction(async (tx) => [
+    await updateUnlessChanged(
+      deviation,
+      { status: 'scheduled', ...fields },
+      { ...NO_FILE_MAY_BE_LIVE, ...NOT_WITH_HELPER },
+      tx
+    ),
+    await closeHelperJobs(tx, deviation),
+  ]);
 
   try {
     await scheduleDeviation(
@@ -208,7 +277,8 @@ export async function schedulePost(
       where: { id: deviation.id },
       data: { ...stateAfterQueueError(deviation, 'schedule', error), updatedAt: new Date() },
     });
-    throw queueError(error, 'Failed to schedule deviation. Please try again.');
+    await reopenJobs();
+    throw queueError(error, 'This post could not be scheduled. Try again.');
   }
 
   return serializeDeviation(updated, deviation.files);
@@ -238,7 +308,9 @@ export async function reschedulePost(
   } catch (error) {
     logFailure(`[Reschedule] Could not remove the job of deviation ${deviation.id}:`, error);
     if (isRedisUnavailable(error)) throw new ServiceUnavailableError();
-    throw new AppError(409, 'This post could not be moved, it may be publishing. Try again.');
+    throw new AppError(409, 'This post could not be moved, it may be publishing. Try again.', {
+      code: 'being_published',
+    });
   }
 
   const fields = scheduleFields(scheduledAt, by);
@@ -290,45 +362,66 @@ export async function cancelPost(deviation: DeviationWithFiles) {
   return serializeDeviation(updated, deviation.files);
 }
 
-/** "Back to draft" for a failed post. From there automations can pick it up again. */
+/**
+ * "Back to Ready" for a failed post. From there automations can pick it up again, and it no longer
+ * belongs to the one that planned it before.
+ */
 export async function returnPostToDraft(deviation: DeviationWithFiles) {
   if (deviation.status !== 'failed') {
-    throw new AppError(400, 'Only failed deviations can be moved back to drafts');
+    throw new AppError(400, 'Only failed posts can be moved back to Ready');
   }
   assertNotMaybeLive(deviation);
   if (isFullyLive(deviation.files, deviation.uploadMode)) {
     throw new AppError(
       409,
-      'This post is already live on DeviantArt, so it cannot be a draft again. Retry to finish it; nothing is sent again.'
+      'This post is already live on DeviantArt, so it cannot be Ready again. Retry to finish it; nothing is sent again.'
     );
   }
 
-  const updated = await updateUnlessChanged(deviation, returnToDraft(null), NO_FILE_MAY_BE_LIVE);
+  const updated = await prisma.$transaction(async (tx) => {
+    await closeHelperJobs(tx, deviation);
+    return updateUnlessChanged(
+      deviation,
+      { ...returnToDraft(null), automationId: null },
+      NO_FILE_MAY_BE_LIVE,
+      tx
+    );
+  });
   return serializeDeviation(updated, deviation.files);
 }
 
 /** Refuse a post that cannot be published right now. */
 export function assertPublishable(deviation: DeviationWithFiles) {
   if (deviation.status === 'scheduled' && deviation.executionLockId) {
-    throw new AppError(409, 'This deviation is currently being published. Please wait.');
+    throw beingPublished();
   }
   if (!['draft', 'scheduled', 'failed'].includes(deviation.status)) {
-    throw new AppError(400, `Deviation cannot be published (status: ${deviation.status})`);
+    throw new AppError(400, `This post cannot be published (status: ${deviation.status})`);
   }
   assertNotMaybeLive(deviation);
+  assertNotWithHelper(deviation);
   assertHasFiles(deviation);
 }
 
 /**
- * The saved half of publishing now. The caller queues the job afterwards, with
+ * The saved half of publishing now, in a transaction. The caller queues the job afterwards, with
  * `publishDeviationNow`. The post is dated now, so past-due recovery finds it if its job is lost.
+ *
+ * @returns how to put the jobs for subscribers back that this ended
  */
 export async function claimForPublishing(
   db: Prisma.TransactionClient,
   deviation: DeviationWithFiles,
   { agentKeyId = null }: ActedBy = {}
-): Promise<void> {
+): Promise<() => Promise<void>> {
   assertPublishable(deviation);
+  const user = await db.user.findUnique({
+    where: { id: deviation.userId },
+    select: { postingPausedAt: true },
+  });
+  if (user?.postingPausedAt) {
+    throw new AppError(409, 'Posting is paused. Resume it first.', { code: 'posting_paused' });
+  }
   const now = new Date();
   await updateUnlessChanged(
     deviation,
@@ -338,90 +431,31 @@ export async function claimForPublishing(
       actualPublishAt: now,
       jitterSeconds: 0,
       retryCount: 0,
+      errorMessage: null,
       scheduledByAgentKeyId: agentKeyId,
     },
-    NO_FILE_MAY_BE_LIVE,
+    { ...NO_FILE_MAY_BE_LIVE, ...NOT_WITH_HELPER },
     db
   );
+  return closeHelperJobs(db, deviation);
 }
 
 export async function publishPostNow(deviation: DeviationWithFiles) {
-  await claimForPublishing(prisma, deviation);
+  const reopenJobs = await prisma.$transaction((tx) => claimForPublishing(tx, deviation));
 
   try {
     await publishDeviationNow(deviation.id, deviation.userId, deviation.uploadMode);
   } catch (error) {
     logFailure(`[Publish Now] Failed to queue deviation ${deviation.id}:`, error);
     // Only if the job did not reach the queue after all and start
-    await prisma.deviation.updateMany({
+    const undone = await prisma.deviation.updateMany({
       where: { id: deviation.id, status: 'publishing', executionLockId: null },
       data: { ...stateAfterQueueError(deviation, 'publish', error), updatedAt: new Date() },
     });
-    throw queueError(error, 'Failed to queue deviation for publishing. Please try again.');
+    if (undone.count > 0) await reopenJobs();
+    throw queueError(error, 'This post could not be sent. Try again.');
   }
 
   const updated = await prisma.deviation.findUniqueOrThrow({ where: { id: deviation.id } });
   return serializeDeviation(updated, deviation.files);
-}
-
-export interface BatchError {
-  id: string;
-  error: string;
-}
-
-/** Counts for a batch response. `errors` is left out when there are none. */
-function batchOutcome(total: number, errors: BatchError[]) {
-  return {
-    errors: errors.length > 0 ? errors : undefined,
-    summary: { total, succeeded: total - errors.length, failed: errors.length },
-  };
-}
-
-/** Load the requested posts. Ids that are unknown or someone else's become errors. */
-async function loadBatch(deviationIds: unknown, userId: string) {
-  if (!Array.isArray(deviationIds) || deviationIds.length === 0) {
-    throw new AppError(400, 'deviationIds array is required');
-  }
-
-  const ids: string[] = [...new Set(deviationIds)];
-  const found = await prisma.deviation.findMany({
-    where: { id: { in: ids }, userId },
-    include: withFiles,
-  });
-  const byId = new Map(found.map((deviation) => [deviation.id, deviation]));
-
-  const deviations: DeviationWithFiles[] = [];
-  const errors: BatchError[] = [];
-  for (const id of ids) {
-    const deviation = byId.get(id);
-    if (deviation) deviations.push(deviation);
-    else errors.push({ id, error: 'Deviation not found' });
-  }
-  return { total: ids.length, deviations, errors };
-}
-
-/** Run an action on each post. One that is refused does not stop the others. */
-export async function runBatch<T>(
-  deviationIds: unknown,
-  userId: string,
-  action: (deviation: DeviationWithFiles) => Promise<T>
-) {
-  const { total, deviations, errors } = await loadBatch(deviationIds, userId);
-  const results: T[] = [];
-
-  for (const deviation of deviations) {
-    try {
-      results.push(await action(deviation));
-    } catch (error) {
-      if (!(error instanceof AppError)) {
-        logFailure(`[Batch] Failed for deviation ${deviation.id}:`, error);
-      }
-      errors.push({
-        id: deviation.id,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-    }
-  }
-
-  return { deviations: results, ...batchOutcome(total, errors) };
 }

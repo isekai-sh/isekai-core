@@ -37,12 +37,12 @@ import { syncStashItem } from '../lib/stash-copy.js';
 
 const router = Router();
 
-const INVALID_TYPE = 'Invalid file type. Allowed: JPEG, PNG, GIF, WebP, MP4, WebM, MOV';
-const INVALID_SIZE = 'File size exceeds 50MB limit';
+const INVALID_TYPE = 'This type of file does not work. Use JPEG, PNG, GIF, WebP, MP4, WebM or MOV.';
+const INVALID_SIZE = 'This file is larger than 50 MB.';
 
 /** Without the file, its post would look safe to publish again. */
 function assertNotMaybeLive(files: Pick<DeviationFile, 'publishState'>[]) {
-  if (mayBeLive(files)) throw new AppError(409, MAY_BE_LIVE_MESSAGE);
+  if (mayBeLive(files)) throw new AppError(409, MAY_BE_LIVE_MESSAGE, { code: 'may_be_live' });
 }
 
 // Get presigned URL for upload
@@ -101,7 +101,7 @@ const completeSchema = z.object({
   duration: mediaNumber,
 });
 
-// Complete upload (link file to deviation). A repeated request for the same file succeeds
+// Complete upload (link file to its post). A repeated request for the same file succeeds
 // without adding it again.
 router.post('/complete', async (req, res) => {
   const user = req.user!;
@@ -147,24 +147,17 @@ router.post('/complete', async (req, res) => {
   res.json({ success: true });
 });
 
-/** Remove files of one or more of the user's posts, or none if one cannot be removed. */
-async function deleteOwnFiles(
+async function deleteOwnFile(
   tx: Prisma.TransactionClient,
-  files: Pick<DeviationFile, 'id' | 'deviationId'>[],
+  { id, deviationId }: Pick<DeviationFile, 'id' | 'deviationId'>,
   userId: string
 ): Promise<number> {
-  const ids = new Set(files.map((file) => file.id));
-  const postIds = [...new Set(files.map((file) => file.deviationId))];
-  let count = 0;
-  for (const post of await lockPostsWithFiles(tx, postIds, userId)) {
-    const removed = post.files.filter((file) => ids.has(file.id));
-    assertNotMaybeLive(removed);
-    count += await deleteFiles(
-      tx,
-      removed.map((file) => file.id)
-    );
-    await syncStashItem(tx, post.id, removed);
-  }
+  const [post] = await lockPostsWithFiles(tx, [deviationId], userId);
+  const removed = post?.files.filter((file) => file.id === id) ?? [];
+  if (removed.length === 0) return 0;
+  assertNotMaybeLive(removed);
+  const count = await deleteFiles(tx, [id]);
+  await syncStashItem(tx, post.id, removed);
   return count;
 }
 
@@ -176,38 +169,12 @@ router.delete('/:fileId', async (req, res) => {
   const file = await prisma.deviationFile.findFirst({
     where: { id: fileId, deviation: { userId: user.id } },
   });
-  const count = file ? await prisma.$transaction((tx) => deleteOwnFiles(tx, [file], user.id)) : 0;
+  const count = file ? await prisma.$transaction((tx) => deleteOwnFile(tx, file, user.id)) : 0;
   if (count === 0) {
-    throw new AppError(404, 'File not found');
+    throw new AppError(404, 'This file was deleted already.');
   }
 
   res.status(204).send();
-});
-
-// Batch delete files
-router.post('/batch-delete', async (req, res) => {
-  const { fileIds } = req.body;
-  const user = req.user!;
-
-  if (!Array.isArray(fileIds) || fileIds.length === 0) {
-    throw new AppError(400, 'fileIds array is required');
-  }
-
-  const files = await prisma.deviationFile.findMany({
-    where: { id: { in: fileIds } },
-    include: { deviation: { select: { userId: true } } },
-  });
-
-  // Verify ownership
-  if (files.some((f) => f.deviation.userId !== user.id)) {
-    throw new AppError(403, 'Unauthorized');
-  }
-
-  const deletedCount = await prisma.$transaction((tx) => deleteOwnFiles(tx, files, user.id), {
-    timeout: 60_000,
-  });
-
-  res.json({ success: true, deletedCount });
 });
 
 export { router as uploadsRouter };

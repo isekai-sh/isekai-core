@@ -1,6 +1,7 @@
 import { Queue, Worker, Job } from 'bullmq';
 import { logQueueError } from '@isekai/shared/redis';
-import { prisma } from '../db/index.js';
+import { filesInOrder } from '@isekai/shared';
+import { prisma, type DeviationFileVariant } from '../db/index.js';
 import { deleteFiles, lockPosts } from '@isekai/shared/storage';
 import { StructuredLogger } from '../lib/structured-logger.js';
 import { queueRedis } from '../lib/queue-redis.js';
@@ -34,9 +35,20 @@ export const storageCleanupQueue = new Queue<StorageCleanupJobData>('storage-cle
   },
 });
 
+const PICTURE_WIDTH = 400;
+
+/** The thumbnail that lists show from now on: the largest one up to 400 px. */
+function pictureToKeep({ variants }: { variants: DeviationFileVariant[] }): string | null {
+  const [best] = variants
+    .filter((variant) => variant.width <= PICTURE_WIDTH)
+    .sort((a, b) => b.width - a.width);
+  return best?.storageKey ?? null;
+}
+
 /**
  * Worker to process storage cleanup jobs
- * Removes the records of published files and has their objects deleted
+ * Removes the records of published files and has their objects deleted. One small picture stays,
+ * so that people still see what went out.
  */
 export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
   'storage-cleanup',
@@ -55,13 +67,33 @@ export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
     // could not be published again.
     const files = await prisma.$transaction(async (tx) => {
       await lockPosts(tx, [deviationId]);
-      const published = await tx.deviationFile.findMany({
-        where: { deviationId, publishState: 'published' },
-        include: { variants: true },
+      const post = await tx.deviation.findUnique({
+        where: { id: deviationId },
+        include: { files: { include: { variants: true } } },
       });
+      if (!post) return [];
+      const published = post.files.filter((file) => file.publishState === 'published');
+
+      // Kept by an earlier run, if the files of this post went out at different times
+      let picture = post.thumbnailKey;
+      const [first] = filesInOrder(published);
+      if (!picture && first) {
+        picture = pictureToKeep(first);
+        const isStillMade = ['pending', 'processing'].includes(first.thumbnailStatus);
+        if (!picture && isStillMade && attemptNumber < (job.opts.attempts ?? 1)) {
+          throw new Error('The thumbnail of this post is still being made, so the files stay');
+        }
+        if (picture) {
+          await tx.deviation.update({
+            where: { id: deviationId },
+            data: { thumbnailKey: picture },
+          });
+        }
+      }
       await deleteFiles(
         tx,
-        published.map((file) => file.id)
+        published.map((file) => file.id),
+        picture ?? undefined
       );
       return published;
     });

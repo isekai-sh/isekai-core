@@ -602,11 +602,17 @@ WHERE "apply_if_empty" AND "value" = 'true'::jsonb
 CREATE INDEX "automation_execution_logs_automation_id_planned_for_id_idx"
   ON "automation_execution_logs"("automation_id", "planned_for", "id");
 CREATE INDEX "deviations_automation_run_id_idx" ON "deviations"("automation_run_id");
+CREATE INDEX "deviations_user_id_status_created_at_idx"
+  ON "deviations"("user_id", "status", "created_at");
 CREATE INDEX "deviations_user_id_status_actual_publish_at_idx"
   ON "deviations"("user_id", "status", "actual_publish_at");
 CREATE INDEX "deviations_user_id_status_published_at_idx"
   ON "deviations"("user_id", "status", "published_at");
 CREATE INDEX "deviations_user_id_upload_batch_id_idx" ON "deviations"("user_id", "upload_batch_id");
+CREATE INDEX "deviations_thumbnail_key_idx" ON "deviations"("thumbnail_key");
+-- Every list loads the files and the subscriber jobs of its posts
+CREATE INDEX "deviation_files_deviation_id_idx" ON "deviation_files"("deviation_id");
+CREATE INDEX "subscription_queue_deviation_id_idx" ON "subscription_queue"("deviation_id");
 
 ALTER TABLE "deviations"
   ADD CONSTRAINT "deviations_automation_run_id_fkey"

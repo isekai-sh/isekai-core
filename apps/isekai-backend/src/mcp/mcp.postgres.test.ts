@@ -631,7 +631,7 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
 
       expect(await search({})).toEqual(['later', 'soon', 'raw', 'draft']);
       expect(await search({ status: ['trashed'] })).toEqual(['gone']);
-      expect(await search({ status: ['draft'], curation: 'uncurated' })).toEqual(['raw']);
+      expect(await search({ status: ['draft'], looked_at: false })).toEqual(['raw']);
       expect(await search({ text: 'red dragon' })).toEqual(['draft']);
       expect(await search({ tag: 'cat' })).toEqual(['draft']);
       expect(await search({ folder_id: 'F-1' })).toEqual(['raw']);

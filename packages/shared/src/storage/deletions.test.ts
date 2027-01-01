@@ -67,6 +67,19 @@ describe('storage deletions', () => {
     );
   });
 
+  it('spares the object that is kept, and queues it once its post is removed', async () => {
+    const kept = 'a.png.derivatives/thumb/v1/400.webp';
+    tx.deviationFile.findMany.mockResolvedValue([{ storageKey: 'a.png', variants: [] }]);
+    tx.deviationFile.deleteMany.mockResolvedValue({ count: 1 });
+    await deleteFiles(db, ['file'], kept);
+    expect(queued()).toHaveLength(5);
+    expect(queued()).not.toContain(kept);
+
+    tx.deviation.findMany.mockResolvedValue([{ id: 'post', thumbnailKey: kept, files: [] }]);
+    await deletePosts(db, { id: 'post' });
+    expect(queued()).toContain(kept);
+  });
+
   it('removes only the posts that still match once they are locked', async () => {
     tx.deviation.findMany
       .mockResolvedValueOnce([{ id: 'kept' }, { id: 'gone' }])

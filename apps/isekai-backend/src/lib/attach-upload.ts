@@ -67,7 +67,7 @@ export async function attachUpload(
   upload: Upload
 ): Promise<DeviationFile> {
   if (post.files.length >= MAX_FILES_PER_POST) {
-    throw new AppError(400, `Maximum ${MAX_FILES_PER_POST} files per deviation`);
+    throw new AppError(400, `A post can have at most ${MAX_FILES_PER_POST} files.`);
   }
   if (!(await claimUpload(tx, upload.storageKey))) {
     throw new AppError(409, 'This upload was already used or has expired. Upload the file again.');
