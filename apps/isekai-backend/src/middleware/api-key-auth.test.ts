@@ -38,6 +38,11 @@ vi.mock('../lib/api-key-utils.js', () => ({
   isValidApiKeyFormat: vi.fn((key: string) => key.startsWith('isk_') && key.length === 68),
 }));
 
+// The limit on rejected keys is covered in comfyui-rate-limit.test.ts.
+vi.mock('./rate-limit.js', () => ({
+  comfyUIBadKeyLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
 import { apiKeyAuthMiddleware } from './api-key-auth.js';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';

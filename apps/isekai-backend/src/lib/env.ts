@@ -109,6 +109,11 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
+  // ComfyUI uploads allowed per API key every 15 minutes
+  COMFYUI_UPLOAD_RATE_LIMIT: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().int().positive().default(1000)
+  ),
   DRAFT_TRASH_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
 
   // SaaS: Account Limits (0 = unlimited, for self-hosted)

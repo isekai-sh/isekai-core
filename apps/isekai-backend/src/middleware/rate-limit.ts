@@ -20,11 +20,32 @@ import rateLimit from 'express-rate-limit';
 import RedisStore from 'rate-limit-redis';
 import { RedisClientManager } from '../lib/redis-client.js';
 
-// ComfyUI upload rate limit - 100 requests per 15 minutes
+const UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+
+// ComfyUI uploads per API key. One ComfyUI server can serve many artists from one address, so
+// the address is not used here. Must run after apiKeyAuthMiddleware.
 export const comfyUIUploadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100,
-  message: 'Too many upload requests, please try again later',
+  windowMs: UPLOAD_WINDOW_MS,
+  // Read per request; lib/env.ts validates the value at startup.
+  limit: () => Number(process.env.COMFYUI_UPLOAD_RATE_LIMIT) || 1000,
+  keyGenerator: (req) => req.apiKeyAuth!.apiKeyId,
+  message: {
+    error: 'Too Many Requests',
+    message: 'Upload limit reached for this API key. Try again later.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Requests with a missing or wrong API key, per IP. Only rejected requests are counted, so
+// other artists behind the same address can keep uploading with their own keys.
+export const comfyUIBadKeyLimiter = rateLimit({
+  windowMs: UPLOAD_WINDOW_MS,
+  limit: 100,
+  message: {
+    error: 'Too Many Requests',
+    message: 'Too many requests with an invalid API key. Try again later.',
+  },
   standardHeaders: true,
   legacyHeaders: false,
 });

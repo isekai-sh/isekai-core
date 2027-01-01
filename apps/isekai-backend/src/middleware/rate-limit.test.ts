@@ -96,8 +96,10 @@ describe('rate-limit middleware', () => {
       expect(mockRateLimit).toHaveBeenCalledWith(
         expect.objectContaining({
           windowMs: 15 * 60 * 1000,
-          max: 100,
-          message: 'Too many upload requests, please try again later',
+          message: {
+            error: 'Too Many Requests',
+            message: 'Upload limit reached for this API key. Try again later.',
+          },
         })
       );
     });
