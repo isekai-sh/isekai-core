@@ -38,12 +38,8 @@ import {
 } from '../lib/deviation-actions.js';
 import type { DeviationWithFiles } from '../lib/deviation-actions.js';
 import { confirmLive, publishAgain } from '../lib/live-answers.js';
-import {
-  assertNotInBrowser,
-  changesStashCopy,
-  markStashOutdated,
-  syncStashItem,
-} from '../lib/stash-copy.js';
+import { editPost, type PostChanges } from '../lib/edit-post.js';
+import { syncStashItem } from '../lib/stash-copy.js';
 
 const router = Router();
 
@@ -218,25 +214,7 @@ router.patch('/:id', async (req, res) => {
     );
   }
 
-  // The publisher works with the version it has read, so this edit would be lost
-  if (deviation.executionLockId) {
-    throw new AppError(409, 'This post is being published right now. Try again in a few minutes.');
-  }
-
-  const isStashCopyOutdated = changesStashCopy(deviation, data);
-  if (isStashCopyOutdated) await assertNotInBrowser(id);
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const edited = await tx.deviation.updateMany({
-      where: { id, status: deviation.status, executionLockId: null },
-      data: { ...data, updatedAt: new Date() },
-    });
-    if (edited.count === 0) {
-      throw new AppError(409, 'This post changed or started publishing. Refresh and try again.');
-    }
-    if (isStashCopyOutdated) await markStashOutdated(tx, id);
-    return tx.deviation.findUniqueOrThrow({ where: { id } });
-  });
+  const updated = await editPost(deviation, data as PostChanges);
 
   res.json({
     ...updated,

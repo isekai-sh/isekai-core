@@ -26,28 +26,16 @@ import {
   validateFileType,
   validateFileSize,
   generateStorageKey,
-  getPublicUrl,
   getPresignedUploadUrl,
-  getStoredObject,
   isUploadKeyOf,
 } from '../lib/upload-service.js';
-import {
-  claimUpload,
-  deleteFiles,
-  isThumbnailMimeType,
-  reserveUpload,
-  THUMBNAIL_VERSION,
-} from '@isekai/shared/storage';
+import { deleteFiles, reserveUpload } from '@isekai/shared/storage';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
+import { assertUploaded, attachUpload, UPLOAD_HOLD_MS, type Upload } from '../lib/attach-upload.js';
 import { lockPostForEdit, lockPostsWithFiles } from '../lib/deviation-files.js';
 import { syncStashItem } from '../lib/stash-copy.js';
 
 const router = Router();
-
-const MAX_FILES_PER_POST = 100;
-
-/** An upload that is not attached to a post within this time is deleted. */
-const UPLOAD_HOLD_MS = 24 * 60 * 60 * 1000;
 
 const INVALID_TYPE = 'Invalid file type. Allowed: JPEG, PNG, GIF, WebP, MP4, WebM, MOV';
 const INVALID_SIZE = 'File size exceeds 50MB limit';
@@ -113,24 +101,6 @@ const completeSchema = z.object({
   duration: mediaNumber,
 });
 
-/** The object has to be in storage, with the size and type the client says it has. */
-async function assertUploaded(storageKey: string, mimeType: string, fileSize: number) {
-  let object: Awaited<ReturnType<typeof getStoredObject>>;
-  try {
-    object = await getStoredObject(storageKey);
-  } catch (error) {
-    console.error(`[Uploads] Could not check ${storageKey}:`, error);
-    throw new AppError(503, 'File storage does not answer right now. Try again in a moment.');
-  }
-  if (!object) {
-    throw new AppError(409, 'This file did not reach storage. Upload it again.');
-  }
-  const storedType = object.contentType?.split(';')[0].trim().toLowerCase();
-  if (object.contentLength !== fileSize || storedType !== mimeType) {
-    throw new AppError(409, 'The uploaded file has another size or type. Upload it again.');
-  }
-}
-
 // Complete upload (link file to deviation). A repeated request for the same file succeeds
 // without adding it again.
 router.post('/complete', async (req, res) => {
@@ -161,47 +131,16 @@ router.post('/complete', async (req, res) => {
     await assertUploaded(upload.storageKey, upload.mimeType, upload.fileSize);
   }
 
-  const thumbnailable = isThumbnailMimeType(upload.mimeType);
   const createdFile = await prisma.$transaction(async (tx) => {
     const post = await lockPostForEdit(tx, upload.deviationId, user.id);
 
     const saved = await tx.deviationFile.findUnique({ where: { id: upload.fileId } });
     if (isAttached(saved)) return null;
     if (saved) throw new AppError(409, 'This file id is already used');
-    if (post.files.length >= MAX_FILES_PER_POST) {
-      throw new AppError(400, `Maximum ${MAX_FILES_PER_POST} files per deviation`);
-    }
-    if (!(await claimUpload(tx, upload.storageKey))) {
-      throw new AppError(
-        409,
-        'This upload was already used or has expired. Upload the file again.'
-      );
-    }
-
-    const file = await tx.deviationFile.create({
-      data: {
-        id: upload.fileId,
-        deviationId: post.id,
-        originalFilename: upload.originalFilename,
-        storageKey: upload.storageKey,
-        storageUrl: getPublicUrl(upload.storageKey),
-        mimeType: upload.mimeType,
-        fileSize: upload.fileSize,
-        width: upload.width,
-        height: upload.height,
-        duration: upload.duration,
-        // Not the number of files: after a deletion that can be taken
-        sortOrder: Math.max(-1, ...post.files.map((other) => other.sortOrder)) + 1,
-        thumbnailStatus: thumbnailable ? 'pending' : 'skipped',
-        thumbnailVersion: thumbnailable ? 0 : THUMBNAIL_VERSION,
-        thumbnailUpdatedAt: thumbnailable ? null : new Date(),
-      },
-    });
-    await syncStashItem(tx, post.id);
-    return file;
+    return attachUpload(tx, post, upload as Upload);
   });
 
-  if (createdFile && thumbnailable) {
+  if (createdFile?.thumbnailStatus === 'pending') {
     await queueThumbnailGenerationNonFatal(createdFile.id);
   }
 

@@ -456,6 +456,18 @@ describe('Deviations Routes', () => {
       expect(res.status).toHaveBeenCalledWith(404);
     });
 
+    it('refuses an edit between Publish now and the publisher, which would go out unseen', async () => {
+      const post = { ...mockDeviation, status: 'publishing', executionLockId: null };
+      mockPrisma.deviation.findFirst.mockResolvedValue(post as any);
+      const req = { user: mockUser, params: { id: post.id }, body: { title: 'Updated' } };
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+
+      await callRoute('patch', `/${post.id}`, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(mockPrisma.deviation.updateMany).not.toHaveBeenCalled();
+    });
+
     const patchDate = async (status: string) => {
       mockPrisma.deviation.findFirst.mockResolvedValue({ ...mockDeviation, status } as any);
       mockPrisma.deviation.update.mockResolvedValue({ ...mockDeviation, status } as any);

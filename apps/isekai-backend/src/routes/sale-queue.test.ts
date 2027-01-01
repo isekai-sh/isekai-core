@@ -27,7 +27,7 @@ vi.mock('../db/index.js', () => ({
       findFirst: vi.fn(),
       count: vi.fn(),
       create: vi.fn(),
-      createMany: vi.fn(),
+      createManyAndReturn: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
@@ -219,7 +219,7 @@ describe('sale-queue routes', () => {
       (prisma.pricePreset.findFirst as any).mockResolvedValue(mockPricePreset);
       (prisma.deviation.findMany as any).mockResolvedValue([mockDeviation]);
       (prisma.saleQueue.findMany as any).mockResolvedValue([]);
-      (prisma.saleQueue.createMany as any).mockResolvedValue({ count: 1 });
+      (prisma.saleQueue.createManyAndReturn as any).mockImplementation(({ data }: any) => data);
 
       await callRoute('POST', '/', req, res);
 
@@ -239,7 +239,7 @@ describe('sale-queue routes', () => {
         },
         select: { id: true },
       });
-      expect(prisma.saleQueue.createMany).toHaveBeenCalledWith({
+      expect(prisma.saleQueue.createManyAndReturn).toHaveBeenCalledWith({
         data: [
           {
             userId: 'user-123',
@@ -248,6 +248,8 @@ describe('sale-queue routes', () => {
             price: 2500,
           },
         ],
+        skipDuplicates: true,
+        select: { deviationId: true },
       });
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith({
@@ -277,19 +279,21 @@ describe('sale-queue routes', () => {
       (prisma.pricePreset.findFirst as any).mockResolvedValue(rangePreset);
       (prisma.deviation.findMany as any).mockResolvedValue([mockDeviation]);
       (prisma.saleQueue.findMany as any).mockResolvedValue([]);
-      (prisma.saleQueue.createMany as any).mockResolvedValue({ count: 1 });
+      (prisma.saleQueue.createManyAndReturn as any).mockImplementation(({ data }: any) => data);
 
       await callRoute('POST', '/', req, res);
 
-      expect(prisma.saleQueue.createMany).toHaveBeenCalledWith({
+      expect(prisma.saleQueue.createManyAndReturn).toHaveBeenCalledWith({
         data: [
           expect.objectContaining({
             price: expect.any(Number),
           }),
         ],
+        skipDuplicates: true,
+        select: { deviationId: true },
       });
 
-      const callArgs = (prisma.saleQueue.createMany as any).mock.calls[0][0];
+      const callArgs = (prisma.saleQueue.createManyAndReturn as any).mock.calls[0][0];
       const price = callArgs.data[0].price;
       expect(price).toBeGreaterThanOrEqual(2000);
       expect(price).toBeLessThanOrEqual(5000);
@@ -349,16 +353,18 @@ describe('sale-queue routes', () => {
       (prisma.saleQueue.findMany as any).mockResolvedValue([
         { deviationId: '00000000-0000-0000-0000-000000000002' },
       ]);
-      (prisma.saleQueue.createMany as any).mockResolvedValue({ count: 1 });
+      (prisma.saleQueue.createManyAndReturn as any).mockImplementation(({ data }: any) => data);
 
       await callRoute('POST', '/', req, res);
 
-      expect(prisma.saleQueue.createMany).toHaveBeenCalledWith({
+      expect(prisma.saleQueue.createManyAndReturn).toHaveBeenCalledWith({
         data: [
           expect.objectContaining({
             deviationId: '00000000-0000-0000-0000-000000000003',
           }),
         ],
+        skipDuplicates: true,
+        select: { deviationId: true },
       });
       expect(res.json).toHaveBeenCalledWith({
         created: 1,
@@ -387,7 +393,7 @@ describe('sale-queue routes', () => {
 
       await callRoute('POST', '/', req, res);
 
-      expect(prisma.saleQueue.createMany).not.toHaveBeenCalled();
+      expect(prisma.saleQueue.createManyAndReturn).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith({
         created: 0,
         skipped: 1,
