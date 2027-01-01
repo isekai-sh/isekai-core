@@ -326,7 +326,7 @@ describe('MCP endpoint', () => {
       createdAt: at,
     };
     mocks.prisma.saleQueue.findMany.mockResolvedValue([
-      { ...item, price: 1550, pricePreset: { name: 'Low', currency: 'USD' } },
+      { ...item, price: 1550, currency: 'USD', pricePreset: { name: 'Low' } },
     ]);
     mocks.prisma.subscriptionQueue.findMany.mockResolvedValue([
       { ...item, targetTierNames: ['Gold'] },

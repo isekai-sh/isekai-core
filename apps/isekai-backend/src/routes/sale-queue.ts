@@ -17,15 +17,29 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { prisma } from '../db/index.js';
+import { Prisma, prisma } from '../db/index.js';
+import { noteHelperSeen } from '../lib/helper-state.js';
+import { leaseExpired, leaseHeld, SALE_MAX_ATTEMPTS } from '../lib/sale-lease.js';
 import { addToSaleQueue } from '../lib/sale-queue-add.js';
 import { AppError } from '../middleware/error.js';
 
+/*
+ * The browser helper that people have installed uses these routes. Their paths and formats do not
+ * change; the app itself uses /sales.
+ */
 const router = Router();
+
+// A request with an upload key comes from the helper
+router.use((req, _res, next) => {
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    void noteHelperSeen(req.user!.id).catch(() => {});
+  }
+  next();
+});
 
 // Validation schemas
 const addToQueueSchema = z.object({
-  deviationIds: z.array(z.string().uuid()).min(1).max(50), // Batch up to 50
+  deviationIds: z.array(z.string().uuid()).min(1).max(100),
   pricePresetId: z.string().uuid(),
 });
 
@@ -35,6 +49,57 @@ const updateStatusSchema = z.object({
   errorDetails: z.any().optional(),
   screenshotKey: z.string().optional(),
 });
+
+// Today's helper sends no client id with its results
+const resultSchema = z.object({ clientId: z.string().min(1).max(200).optional() });
+
+const failSchema = resultSchema.extend({
+  errorMessage: z.string(),
+  errorDetails: z.any().optional(),
+  screenshotKey: z.string().optional(),
+});
+
+interface Priced {
+  price: number;
+  currency?: string;
+  pricePreset?: { currency?: string } | null;
+}
+
+/** The helper reads the currency from the saved price. A typed price has none. */
+function forHelper<T extends Priced>(item: T) {
+  const currency = item.currency ?? item.pricePreset?.currency ?? 'USD';
+  return {
+    ...item,
+    pricePreset: item.pricePreset
+      ? { ...item.pricePreset, currency }
+      : {
+          id: null,
+          name: 'Typed price',
+          price: item.price,
+          minPrice: null,
+          maxPrice: null,
+          currency,
+        },
+  };
+}
+
+/** Only while the helper that reports still holds the job. */
+const heldJob = (id: string, userId: string, clientId?: string): Prisma.SaleQueueWhereInput => ({
+  id,
+  userId,
+  status: 'processing',
+  lockedAt: leaseHeld(),
+  ...(clientId && { processingBy: clientId }),
+});
+
+async function findItem(id: string, userId: string) {
+  const item = await prisma.saleQueue.findFirst({ where: { id, userId } });
+  if (!item) throw new AppError(404, 'Queue item not found');
+  return item;
+}
+
+const notHeld = () =>
+  new AppError(409, 'This job is no longer held by this browser helper. It is tried again later.');
 
 // ============================================================================
 // USER-FACING ENDPOINTS
@@ -87,7 +152,7 @@ router.get('/', async (req, res) => {
     prisma.saleQueue.count({ where }),
   ]);
 
-  res.json({ items, total, page: pageNum, limit: limitNum });
+  res.json({ items: items.map(forHelper), total, page: pageNum, limit: limitNum });
 });
 
 // POST /api/sale-queue - Add deviations to sale queue
@@ -127,13 +192,7 @@ router.patch('/:id', async (req, res) => {
   const user = req.user!;
   const data = updateStatusSchema.parse(req.body);
 
-  const item = await prisma.saleQueue.findFirst({
-    where: { id, userId: user.id },
-  });
-
-  if (!item) {
-    throw new AppError(404, 'Queue item not found');
-  }
+  await findItem(id, user.id);
 
   const updated = await prisma.saleQueue.update({
     where: { id },
@@ -143,6 +202,10 @@ router.patch('/:id', async (req, res) => {
       errorDetails: data.errorDetails,
       screenshotKey: data.screenshotKey,
       completedAt: data.status === 'completed' ? new Date() : null,
+      // A job that is processing is held from now, any other by nobody
+      ...(data.status === 'processing'
+        ? { lockedAt: new Date() }
+        : { lockedAt: null, processingBy: null }),
     },
   });
 
@@ -154,22 +217,19 @@ router.delete('/:id', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
 
-  const item = await prisma.saleQueue.findFirst({
-    where: { id, userId: user.id },
+  await findItem(id, user.id);
+
+  // In one step, so that a helper cannot take it in between
+  const { count } = await prisma.saleQueue.deleteMany({
+    where: {
+      id,
+      userId: user.id,
+      OR: [{ status: { not: 'processing' } }, ...leaseExpired()],
+    },
   });
-
-  if (!item) {
-    throw new AppError(404, 'Queue item not found');
-  }
-
-  // Prevent deletion if currently processing
-  if (item.status === 'processing') {
+  if (count === 0) {
     throw new AppError(400, 'Cannot delete item currently being processed', true);
   }
-
-  await prisma.saleQueue.delete({
-    where: { id },
-  });
 
   res.status(204).send();
 });
@@ -178,7 +238,7 @@ router.delete('/:id', async (req, res) => {
 // AUTOMATION CLIENT ENDPOINTS
 // ============================================================================
 
-// GET /api/sale-queue/next - Fetch next pending item (for automation client)
+// GET /api/sale-queue/next - Claim the next item (for the browser helper)
 router.get('/next', async (req, res) => {
   const user = req.user!;
   const { clientId } = req.query;
@@ -187,34 +247,38 @@ router.get('/next', async (req, res) => {
     throw new AppError(400, 'clientId query parameter required');
   }
 
-  // Find next pending item and lock it atomically
-  const item = await prisma.$transaction(async (tx) => {
-    const pending = await tx.saleQueue.findFirst({
-      where: {
-        userId: user.id,
-        status: 'pending',
-        OR: [
-          { lockedAt: null }, // Not locked
-          {
-            // Or locked but stale (>10 minutes)
-            lockedAt: {
-              lt: new Date(Date.now() - 10 * 60 * 1000),
-            },
-          },
-        ],
-      },
-      include: {
-        deviation: true,
-        pricePreset: true,
-      },
-      orderBy: { createdAt: 'asc' },
+  // A job that the helper never finished, again and again, is not taken for ever
+  await prisma.saleQueue.updateMany({
+    where: {
+      userId: user.id,
+      status: 'processing',
+      attempts: { gte: SALE_MAX_ATTEMPTS },
+      OR: leaseExpired(),
+    },
+    data: {
+      status: 'failed',
+      errorMessage: 'The browser helper stopped before it finished',
+      completedAt: new Date(),
+      processingBy: null,
+      lockedAt: null,
+    },
+  });
+
+  // Several helpers can ask at once. The claim only counts if the job is still free.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const claimable: Prisma.SaleQueueWhereInput = {
+      userId: user.id,
+      OR: [{ status: 'pending' }, { status: 'processing', OR: leaseExpired() }],
+    };
+    const next = await prisma.saleQueue.findFirst({
+      where: claimable,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
     });
+    if (!next) break;
 
-    if (!pending) return null;
-
-    // Lock the item
-    return await tx.saleQueue.update({
-      where: { id: pending.id },
+    const claimed = await prisma.saleQueue.updateMany({
+      where: { AND: [{ id: next.id }, claimable] },
       data: {
         status: 'processing',
         processingBy: clientId,
@@ -222,74 +286,74 @@ router.get('/next', async (req, res) => {
         lastAttemptAt: new Date(),
         attempts: { increment: 1 },
       },
-      include: {
-        deviation: true,
-        pricePreset: true,
-      },
     });
-  });
+    if (claimed.count === 0) continue;
 
-  if (!item) {
-    return res.json({ item: null, message: 'Queue empty' });
+    const item = await prisma.saleQueue.findUnique({
+      where: { id: next.id },
+      include: { deviation: true, pricePreset: true },
+    });
+    return res.json({ item: item && forHelper(item) });
   }
 
-  res.json({ item });
+  res.json({ item: null, message: 'Queue empty' });
+});
+
+// POST /api/sale-queue/:id/heartbeat - Keep holding a slow job
+router.post('/:id/heartbeat', async (req, res) => {
+  const { id } = req.params;
+  const user = req.user!;
+  const { clientId } = resultSchema.parse(req.body ?? {});
+
+  const { count } = await prisma.saleQueue.updateMany({
+    where: heldJob(id, user.id, clientId),
+    data: { lockedAt: new Date() },
+  });
+  if (count === 0) {
+    await findItem(id, user.id);
+    throw notHeld();
+  }
+
+  res.json({ ok: true });
 });
 
 // POST /api/sale-queue/:id/complete - Mark item as completed
 router.post('/:id/complete', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
+  const { clientId } = resultSchema.parse(req.body ?? {});
 
-  const item = await prisma.saleQueue.findFirst({
-    where: { id, userId: user.id },
-  });
-
-  if (!item) {
-    throw new AppError(404, 'Queue item not found');
-  }
-
-  const updated = await prisma.saleQueue.update({
-    where: { id },
+  const { count } = await prisma.saleQueue.updateMany({
+    where: heldJob(id, user.id, clientId),
     data: {
       status: 'completed',
       completedAt: new Date(),
       processingBy: null,
       lockedAt: null,
       errorMessage: null, // Clear any previous errors
-      errorDetails: null,
+      errorDetails: Prisma.DbNull,
     },
   });
+  const item = await findItem(id, user.id);
+  // The same report again, after its answer was lost, is fine
+  if (count === 0 && item.status !== 'completed') throw notHeld();
 
-  res.json(updated);
+  res.json(item);
 });
 
 // POST /api/sale-queue/:id/fail - Mark item as failed
 router.post('/:id/fail', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
+  const { clientId, errorMessage, errorDetails, screenshotKey } = failSchema.parse(req.body);
 
-  const failSchema = z.object({
-    errorMessage: z.string(),
-    errorDetails: z.any().optional(),
-    screenshotKey: z.string().optional(),
-  });
-
-  const { errorMessage, errorDetails, screenshotKey } = failSchema.parse(req.body);
-
-  const item = await prisma.saleQueue.findFirst({
-    where: { id, userId: user.id },
-  });
-
-  if (!item) {
-    throw new AppError(404, 'Queue item not found');
-  }
+  const item = await findItem(id, user.id);
 
   // Retry logic: max 3 attempts, then mark as failed
-  const shouldRetry = item.attempts < 3;
+  const shouldRetry = item.attempts < SALE_MAX_ATTEMPTS;
 
-  const updated = await prisma.saleQueue.update({
-    where: { id },
+  const { count } = await prisma.saleQueue.updateMany({
+    where: heldJob(id, user.id, clientId),
     data: {
       status: shouldRetry ? 'pending' : 'failed',
       errorMessage,
@@ -301,8 +365,9 @@ router.post('/:id/fail', async (req, res) => {
       ...(shouldRetry ? {} : { completedAt: new Date() }),
     },
   });
+  if (count === 0) throw notHeld();
 
-  res.json({ item: updated, willRetry: shouldRetry });
+  res.json({ item: await findItem(id, user.id), willRetry: shouldRetry });
 });
 
 // POST /api/sale-queue/cleanup - Unlock stale jobs (admin/manual cleanup)

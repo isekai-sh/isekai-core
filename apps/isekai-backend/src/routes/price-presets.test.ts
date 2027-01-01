@@ -181,7 +181,7 @@ describe('price-presets routes', () => {
 
       (prisma.pricePreset.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow('Price preset not found');
+      await expect(callRoute('GET', '/:id', req, res)).rejects.toThrow('Saved price not found');
     });
   });
 
@@ -531,7 +531,7 @@ describe('price-presets routes', () => {
 
       (prisma.pricePreset.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('PATCH', '/:id', req, res)).rejects.toThrow('Price preset not found');
+      await expect(callRoute('PATCH', '/:id', req, res)).rejects.toThrow('Saved price not found');
     });
 
     it('should unset other defaults when setting as default', async () => {
@@ -642,7 +642,7 @@ describe('price-presets routes', () => {
 
       (prisma.pricePreset.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Price preset not found');
+      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Saved price not found');
     });
 
     it('should throw 400 when preset has pending sales', async () => {
@@ -666,7 +666,7 @@ describe('price-presets routes', () => {
       (prisma.saleQueue.count as any).mockResolvedValue(5);
 
       await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
-        'Cannot delete preset with 5 pending/processing sale(s)'
+        '5 posts are still waiting to be listed at this price'
       );
 
       expect(prisma.pricePreset.delete).not.toHaveBeenCalled();
@@ -724,7 +724,7 @@ describe('price-presets routes', () => {
       (prisma.automation.count as any).mockResolvedValue(3);
 
       await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
-        'Cannot delete preset - used by 3 automation(s) with sale queue enabled'
+        '3 automations put posts up for sale at this price'
       );
 
       expect(prisma.pricePreset.delete).not.toHaveBeenCalled();

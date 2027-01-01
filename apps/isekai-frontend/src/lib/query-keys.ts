@@ -77,12 +77,10 @@ export const connectionKeys = { all: ['connections'] } as const;
 
 export const galleryFolderKeys = {
   all: ['gallery-folders'],
-  /** Gallery page: infinite query of all folders. */
-  pages: ['gallery-folders', 'pages'],
-  /** Folder picker. */
-  picker: ['gallery-folders', 'picker'],
-  /** One gallery: to find its name. */
-  detail: ['gallery-folders', 'detail'],
+  /** Every folder, as one list */
+  list: ['gallery-folders', 'list'],
+  /** Infinite query of the posts in a folder */
+  posts: (id: string) => ['gallery-folders', 'posts', id],
 } as const;
 
 /** After posts, their times or the pause changed: everything that shows them. */

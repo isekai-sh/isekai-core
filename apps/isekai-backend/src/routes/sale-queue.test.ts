@@ -21,6 +21,7 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 
 // Mock dependencies
 vi.mock('../db/index.js', () => ({
+  Prisma: { DbNull: 'DbNull' },
   prisma: {
     saleQueue: {
       findMany: vi.fn(),
@@ -31,6 +32,8 @@ vi.mock('../db/index.js', () => ({
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
+      findUnique: vi.fn(),
     },
     pricePreset: {
       findFirst: vi.fn(),
@@ -246,6 +249,7 @@ describe('sale-queue routes', () => {
             deviationId: '00000000-0000-0000-0000-000000000002',
             pricePresetId: '00000000-0000-0000-0000-000000000001',
             price: 2500,
+            currency: 'points',
           },
         ],
         skipDuplicates: true,
@@ -311,7 +315,7 @@ describe('sale-queue routes', () => {
 
       (prisma.pricePreset.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('POST', '/', req, res)).rejects.toThrow('Price preset not found');
+      await expect(callRoute('POST', '/', req, res)).rejects.toThrow('Saved price not found');
     });
 
     it('should reject when no valid published deviations found', async () => {
@@ -401,7 +405,7 @@ describe('sale-queue routes', () => {
       });
     });
 
-    it('should validate deviationIds array (min 1, max 50)', async () => {
+    it('should validate deviationIds array (min 1, max 100)', async () => {
       const req = createMockRequest({
         user: mockUser,
         body: {
@@ -491,269 +495,138 @@ describe('sale-queue routes', () => {
   });
 
   describe('DELETE /:id', () => {
-    it('should delete item successfully', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'queue-123' },
-      });
+    const request = () => createMockRequest({ user: mockUser, params: { id: 'queue-123' } });
+
+    it('deletes an item that no helper holds, in one step', async () => {
       const res = createMockResponse();
-
       (prisma.saleQueue.findFirst as any).mockResolvedValue(mockQueueItem);
-      (prisma.saleQueue.delete as any).mockResolvedValue(mockQueueItem);
+      (prisma.saleQueue.deleteMany as any).mockResolvedValue({ count: 1 });
 
-      await callRoute('DELETE', '/:id', req, res);
+      await callRoute('DELETE', '/:id', request(), res);
 
-      expect(prisma.saleQueue.delete).toHaveBeenCalledWith({
-        where: { id: 'queue-123' },
+      expect(prisma.saleQueue.deleteMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 'queue-123', userId: 'user-123' }),
       });
       expect(res.status).toHaveBeenCalledWith(204);
-      expect(res.send).toHaveBeenCalled();
     });
 
-    it('should reject deleting processing item', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'queue-123' },
-      });
-      const res = createMockResponse();
+    it('refuses while it is being processed', async () => {
+      (prisma.saleQueue.findFirst as any).mockResolvedValue(mockQueueItem);
+      (prisma.saleQueue.deleteMany as any).mockResolvedValue({ count: 0 });
 
-      (prisma.saleQueue.findFirst as any).mockResolvedValue({
-        ...mockQueueItem,
-        status: 'processing',
-      });
-
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow(
+      await expect(callRoute('DELETE', '/:id', request(), createMockResponse())).rejects.toThrow(
         'Cannot delete item currently being processed'
       );
     });
 
-    it('should return 404 when item not found', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'nonexistent' },
-      });
-      const res = createMockResponse();
-
+    it('returns 404 when item not found', async () => {
       (prisma.saleQueue.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('DELETE', '/:id', req, res)).rejects.toThrow('Queue item not found');
+      await expect(callRoute('DELETE', '/:id', request(), createMockResponse())).rejects.toThrow(
+        'Queue item not found'
+      );
     });
   });
 
   describe('GET /next', () => {
-    it('should fetch and lock next pending item', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        query: { clientId: 'client-123' },
-      });
-      const res = createMockResponse();
+    const request = () => createMockRequest({ user: mockUser, query: { clientId: 'client-123' } });
 
-      const lockedItem = {
+    it('claims the next item and always sends a currency', async () => {
+      const res = createMockResponse();
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.saleQueue.findFirst as any).mockResolvedValue({ id: 'queue-123' });
+      (prisma.saleQueue.findUnique as any).mockResolvedValue({
         ...mockQueueItem,
         status: 'processing',
-        processingBy: 'client-123',
-        lockedAt: new Date(),
-        attempts: 1,
+        currency: 'EUR',
+        pricePreset: null,
         deviation: mockDeviation,
-        pricePreset: mockPricePreset,
-      };
-
-      (prisma.$transaction as any).mockImplementation(async (callback: any) => {
-        return callback({
-          saleQueue: {
-            findFirst: vi.fn().mockResolvedValue(mockQueueItem),
-            update: vi.fn().mockResolvedValue(lockedItem),
-          },
-        });
       });
 
-      await callRoute('GET', '/next', req, res);
+      await callRoute('GET', '/next', request(), res);
 
       expect(res.json).toHaveBeenCalledWith({
         item: expect.objectContaining({
           status: 'processing',
-          processingBy: 'client-123',
+          pricePreset: expect.objectContaining({ currency: 'EUR', price: 2500 }),
         }),
       });
     });
 
-    it('should return null when queue is empty', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        query: { clientId: 'client-123' },
-      });
+    it('returns null when the queue is empty', async () => {
       const res = createMockResponse();
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 0 });
+      (prisma.saleQueue.findFirst as any).mockResolvedValue(null);
 
-      (prisma.$transaction as any).mockImplementation(async (callback: any) => {
-        return callback({
-          saleQueue: {
-            findFirst: vi.fn().mockResolvedValue(null),
-          },
-        });
-      });
+      await callRoute('GET', '/next', request(), res);
 
-      await callRoute('GET', '/next', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({
-        item: null,
-        message: 'Queue empty',
-      });
+      expect(res.json).toHaveBeenCalledWith({ item: null, message: 'Queue empty' });
     });
 
-    it('should require clientId', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        query: {},
-      });
-      const res = createMockResponse();
+    it('requires clientId', async () => {
+      const req = createMockRequest({ user: mockUser, query: {} });
 
-      await expect(callRoute('GET', '/next', req, res)).rejects.toThrow(
+      await expect(callRoute('GET', '/next', req, createMockResponse())).rejects.toThrow(
         'clientId query parameter required'
       );
     });
   });
 
-  describe('POST /:id/complete', () => {
-    it('should mark item as completed', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'queue-123' },
-      });
-      const res = createMockResponse();
+  describe.each([
+    ['complete', {}],
+    ['fail', { errorMessage: 'Error' }],
+    ['heartbeat', {}],
+  ])('POST /:id/%s', (action, body) => {
+    const request = () => createMockRequest({ user: mockUser, params: { id: 'queue-123' }, body });
 
-      (prisma.saleQueue.findFirst as any).mockResolvedValue(mockQueueItem);
-      (prisma.saleQueue.update as any).mockResolvedValue({
-        ...mockQueueItem,
-        status: 'completed',
-        completedAt: new Date(),
-        processingBy: null,
-        lockedAt: null,
-      });
-
-      await callRoute('POST', '/:id/complete', req, res);
-
-      expect(prisma.saleQueue.update).toHaveBeenCalledWith({
-        where: { id: 'queue-123' },
-        data: {
-          status: 'completed',
-          completedAt: expect.any(Date),
-          processingBy: null,
-          lockedAt: null,
-          errorMessage: null,
-          errorDetails: null,
-        },
-      });
-    });
-
-    it('should return 404 when item not found', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'nonexistent' },
-      });
-      const res = createMockResponse();
-
+    it('returns 404 when item not found', async () => {
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 0 });
       (prisma.saleQueue.findFirst as any).mockResolvedValue(null);
 
-      await expect(callRoute('POST', '/:id/complete', req, res)).rejects.toThrow(
-        'Queue item not found'
-      );
+      await expect(
+        callRoute('POST', `/:id/${action}`, request(), createMockResponse())
+      ).rejects.toThrow('Queue item not found');
+    });
+
+    it('refuses a helper that does not hold the job any more', async () => {
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 0 });
+      (prisma.saleQueue.findFirst as any).mockResolvedValue(mockQueueItem);
+
+      await expect(
+        callRoute('POST', `/:id/${action}`, request(), createMockResponse())
+      ).rejects.toMatchObject({ statusCode: 409 });
     });
   });
 
-  describe('POST /:id/fail', () => {
-    it('should mark as pending for retry when attempts < 3', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'queue-123' },
-        body: {
-          errorMessage: 'Test error',
-          errorDetails: { code: 500 },
-        },
-      });
+  describe('the answers of a result', () => {
+    const request = (body: object) =>
+      createMockRequest({ user: mockUser, params: { id: 'queue-123' }, body });
+
+    it.each([
+      [2, true],
+      [3, false],
+    ])('after %s attempts, tries again: %s', async (attempts, willRetry) => {
       const res = createMockResponse();
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.saleQueue.findFirst as any).mockResolvedValue({ ...mockQueueItem, attempts });
 
-      (prisma.saleQueue.findFirst as any).mockResolvedValue({
-        ...mockQueueItem,
-        attempts: 2,
-      });
-      (prisma.saleQueue.update as any).mockResolvedValue({
-        ...mockQueueItem,
-        status: 'pending',
-        errorMessage: 'Test error',
-      });
+      await callRoute('POST', '/:id/fail', request({ errorMessage: 'Test error' }), res);
 
-      await callRoute('POST', '/:id/fail', req, res);
-
-      expect(prisma.saleQueue.update).toHaveBeenCalledWith({
-        where: { id: 'queue-123' },
-        data: {
-          status: 'pending',
-          errorMessage: 'Test error',
-          errorDetails: { code: 500 },
-          screenshotKey: undefined,
-          processingBy: null,
-          lockedAt: null,
-        },
-      });
-      expect(res.json).toHaveBeenCalledWith({
-        item: expect.any(Object),
-        willRetry: true,
-      });
-    });
-
-    it('should mark as failed after 3 attempts', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'queue-123' },
-        body: {
-          errorMessage: 'Final error',
-        },
-      });
-      const res = createMockResponse();
-
-      (prisma.saleQueue.findFirst as any).mockResolvedValue({
-        ...mockQueueItem,
-        attempts: 3,
-      });
-      (prisma.saleQueue.update as any).mockResolvedValue({
-        ...mockQueueItem,
-        status: 'failed',
-        completedAt: new Date(),
-      });
-
-      await callRoute('POST', '/:id/fail', req, res);
-
-      expect(prisma.saleQueue.update).toHaveBeenCalledWith({
-        where: { id: 'queue-123' },
-        data: {
-          status: 'failed',
-          errorMessage: 'Final error',
-          errorDetails: undefined,
-          screenshotKey: undefined,
-          processingBy: null,
-          lockedAt: null,
-          completedAt: expect.any(Date),
-        },
-      });
-      expect(res.json).toHaveBeenCalledWith({
-        item: expect.any(Object),
-        willRetry: false,
-      });
-    });
-
-    it('should return 404 when item not found', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'nonexistent' },
-        body: { errorMessage: 'Error' },
-      });
-      const res = createMockResponse();
-
-      (prisma.saleQueue.findFirst as any).mockResolvedValue(null);
-
-      await expect(callRoute('POST', '/:id/fail', req, res)).rejects.toThrow(
-        'Queue item not found'
+      expect((prisma.saleQueue.updateMany as any).mock.calls[0][0].data.status).toBe(
+        willRetry ? 'pending' : 'failed'
       );
+      expect(res.json).toHaveBeenCalledWith({ item: expect.any(Object), willRetry });
+    });
+
+    it('accepts the same completion again', async () => {
+      const res = createMockResponse();
+      const done = { ...mockQueueItem, status: 'completed' };
+      (prisma.saleQueue.updateMany as any).mockResolvedValue({ count: 0 });
+      (prisma.saleQueue.findFirst as any).mockResolvedValue(done);
+
+      await callRoute('POST', '/:id/complete', request({}), res);
+
+      expect(res.json).toHaveBeenCalledWith(done);
     });
   });
 

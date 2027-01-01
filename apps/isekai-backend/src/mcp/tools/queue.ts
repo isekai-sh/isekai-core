@@ -58,11 +58,7 @@ export const listQueue = readTool({
         loadPage(args, order, ({ where, ...page }) =>
           prisma.saleQueue.findMany({
             where: { AND: [filter, where] },
-            include: {
-              user,
-              deviation: post,
-              pricePreset: { select: { name: true, currency: true } },
-            },
+            include: { user, deviation: post, pricePreset: { select: { name: true } } },
             ...page,
           })
         ),
@@ -71,15 +67,17 @@ export const listQueue = readTool({
       return {
         items: rows.map((item) => ({
           ...common(item),
-          price: `${(item.price / 100).toFixed(2)} ${item.pricePreset.currency}`,
-          price_preset: clip(item.pricePreset.name, 100),
+          price: `${(item.price / 100).toFixed(2)} ${item.currency}`,
+          // Absent when the price was typed
+          price_preset: item.pricePreset ? clip(item.pricePreset.name, 100) : undefined,
         })),
         total,
         next_cursor,
       };
     }
 
-    const filter = { userId, status: { in: statuses as never[] } };
+    // The checks before a submission are part of it, not entries of their own
+    const filter = { userId, status: { in: statuses as never[] }, dryRun: false };
     const [total, { rows, next_cursor }] = await Promise.all([
       prisma.subscriptionQueue.count({ where: filter }),
       loadPage(args, order, ({ where, ...page }) =>
@@ -95,7 +93,6 @@ export const listQueue = readTool({
       items: rows.map((item) => ({
         ...common(item),
         tiers: item.targetTierNames.map((name) => clip(name, 100)),
-        practice_run: item.dryRun,
       })),
       total,
       next_cursor,

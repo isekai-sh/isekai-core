@@ -269,6 +269,8 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
         targetTierName: `Tier ${mark}`,
         targetTierNames: [`Tier ${mark}`],
         idempotencyKey: mark,
+        // Not a check before a submission: those are not listed
+        dryRun: false,
       },
     });
     await prisma.automation.create({
@@ -925,8 +927,21 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
       total: 1,
       items: [{ status: 'pending', price: '50.00 USD', price_preset: 'Price MINE' }],
     });
+    // A check before a submission is part of it, not an entry of its own
+    const [queued] = await prisma.subscriptionQueue.findMany({ where: { userId } });
+    await prisma.subscriptionQueue.create({
+      data: {
+        userId,
+        deviationId: queued.deviationId,
+        targetTierName: 'Tier MINE',
+        targetTierNames: ['Tier MINE'],
+        idempotencyKey: 'check',
+        dryRun: true,
+      },
+    });
     expect(await call(client, 'list_queue', { queue: 'subscription' })).toMatchObject({
-      items: [{ tiers: ['Tier MINE'], practice_run: true }],
+      total: 1,
+      items: [{ tiers: ['Tier MINE'] }],
     });
     for (const queue of ['sale', 'subscription']) {
       const args = { queue, status: ['completed', 'needs_attention'] };

@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { SALE_STATES, type SaleState } from '@isekai/shared/api';
+import { PAGE_SIZE, SALE_STATES, type SaleState } from '@isekai/shared/api';
 import { aSale, inMinutes, toRow } from '../rows';
 import { FakeError, notFound, type Context, type Routes } from './server';
 
@@ -28,9 +28,15 @@ function one({ data, params }: Context) {
 export const saleRoutes: Routes = {
   'GET /sales': ({ data, query, now }) => {
     const state = query.get('state');
+    // Waiting also holds what is being listed, like the server
+    const all = data.sales.filter(
+      (sale) => !state || sale.state === state || (state === 'waiting' && sale.state === 'listing')
+    );
+    const start = Number(query.get('cursor') ?? 0);
+    const end = start + Number(query.get('limit') ?? PAGE_SIZE);
     return {
-      items: data.sales.filter((sale) => !state || sale.state === state),
-      next: null,
+      items: all.slice(start, end),
+      next: end < all.length ? String(end) : null,
       totals: Object.fromEntries(
         SALE_STATES.map((each) => [each, data.sales.filter((sale) => sale.state === each).length])
       ) as Record<SaleState, number>,

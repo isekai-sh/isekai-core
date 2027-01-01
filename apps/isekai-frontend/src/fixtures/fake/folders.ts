@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { aPicture, inDays } from '../rows';
+import { aPicture } from '../rows';
 import { notFound, type Routes } from './server';
 
 export const folderRoutes: Routes = {
@@ -28,29 +28,22 @@ export const folderRoutes: Routes = {
       nextOffset: end,
     };
   },
-  'GET /galleries/:id': ({ data, params, now }) => {
+  // As DeviantArt sends them, in pages
+  'GET /galleries/:id': ({ data, params, query }) => {
     const folder = data.folders.find(({ folderid }) => folderid === params.id);
     if (!folder) throw notFound();
+    const offset = Number(query.get('offset') ?? 0);
+    const end = Math.min(offset + Number(query.get('limit') ?? 24), folder.size ?? 0);
     return {
-      results: Array.from({ length: folder.size ?? 0 }, (_, index) => ({
-        deviationId: `${params.id}-${index}`,
-        title: `${folder.name} ${index + 1}`,
+      results: Array.from({ length: Math.max(0, end - offset) }, (_, index) => ({
+        deviationid: `${params.id}-${offset + index}`,
+        title: `${folder.name} ${offset + index + 1}`,
         url: 'https://www.deviantart.com/example',
-        thumbUrl: aPicture(`${folder.name}${index}`),
-        previewUrl: aPicture(`${folder.name}${index}`),
-        author: { username: data.account.username, avatarUrl: '', userId: '' },
-        stats: { favourites: index * 3, comments: index },
-        publishedTime: inDays(-index, now),
-        isDownloadable: false,
-        isMature: false,
-        category: null,
-        tierAccess: null,
-        isExclusive: false,
-        isPremium: false,
-        printId: null,
+        preview: { src: aPicture(`${folder.name}${offset + index}`) },
+        is_mature: (offset + index) % 9 === 4,
       })),
-      hasMore: false,
-      nextOffset: 0,
+      hasMore: end < (folder.size ?? 0),
+      nextOffset: end,
     };
   },
   'POST /galleries/folders/create': ({ data, body, world }) => {
@@ -66,7 +59,8 @@ export const folderRoutes: Routes = {
   'PATCH /galleries/folders/:id': ({ data, params, body }) => {
     const folder = data.folders.find(({ folderid }) => folderid === params.id);
     if (!folder) throw notFound();
-    return Object.assign(folder, body);
+    const { foldername, ...changes } = body;
+    return Object.assign(folder, changes, foldername && { name: foldername });
   },
   'DELETE /galleries/folders/:id': ({ data, params }) => {
     data.folders = data.folders.filter(({ folderid }) => folderid !== params.id);
