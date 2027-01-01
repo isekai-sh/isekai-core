@@ -31,6 +31,7 @@ import {
   Send,
   Copy,
   Key,
+  AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NavUserDropdown } from '@/components/nav-user-dropdown';
@@ -44,6 +45,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useWhitelabelStore } from '@/stores/whitelabel';
 import { useReviewCount } from '@/hooks/useReviewCount';
+import { useFailedCount } from '@/hooks/useFailedCount';
 import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { AuthHealthBanner } from '@/components/AuthHealthBanner';
 
@@ -59,6 +61,7 @@ const deviationItems: NavItem[] = [
   { path: '/review', label: 'Review', icon: ClipboardCheck },
   { path: '/draft', label: 'Draft', icon: FileImage },
   { path: '/scheduled', label: 'Scheduled', icon: Clock },
+  { path: '/failed', label: 'Failed', icon: AlertCircle },
   { path: '/published', label: 'Published', icon: History },
 ];
 
@@ -92,17 +95,18 @@ export function ScrollableLayout() {
   const location = useLocation();
   const { config: whitelabelConfig } = useWhitelabelStore();
   const { count: reviewCount } = useReviewCount();
-  const allNavItems = getAllNavItems();
+  const failedCount = useFailedCount();
+  const badges: Record<string, number | undefined> = {
+    '/review': reviewCount ?? undefined,
+    '/failed': failedCount,
+  };
+  const withBadge = (item: NavItem): NavItem => ({ ...item, badge: badges[item.path] });
+  const allNavItems = getAllNavItems().map(withBadge);
   const mobileNavItems = allNavItems.slice(0, 4);
   const moreItems = [...allNavItems.slice(4), galleryItem];
 
   const productName = whitelabelConfig?.productName || 'Isekai';
   const logoUrl = whitelabelConfig?.logoUrl || '/isekai-logo.svg';
-
-  const deviationItemsWithBadge = deviationItems.map((item) => ({
-    ...item,
-    badge: item.path === '/review' ? reviewCount : undefined,
-  }));
 
   const isDeviationActive =
     deviationItems.some(
@@ -150,10 +154,10 @@ export function ScrollableLayout() {
                 <NavDropdown
                   label="Deviation"
                   icon={Send}
-                  items={deviationItemsWithBadge}
+                  items={deviationItems.map(withBadge)}
                   isActive={isDeviationActive}
                   location={location}
-                  totalBadge={reviewCount}
+                  totalBadge={(reviewCount ?? 0) + (failedCount ?? 0)}
                   extraItem={galleryItem}
                   separatorAfterFirst
                 />
@@ -189,13 +193,7 @@ export function ScrollableLayout() {
       </main>
 
       {/* Mobile bottom tab bar */}
-      <BottomTabBar
-        items={mobileNavItems.map((item) => ({
-          ...item,
-          badge: item.path === '/review' ? reviewCount : undefined,
-        }))}
-        moreItems={moreItems}
-      />
+      <BottomTabBar items={mobileNavItems} moreItems={moreItems} />
     </div>
   );
 }
@@ -319,6 +317,7 @@ function BottomTabBar({ items, moreItems }: { items: NavItem[]; moreItems: NavIt
   const location = useLocation();
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const moreBadge = moreItems.reduce((total, item) => total + (item.badge ?? 0), 0);
   const isMoreActive = moreItems.some(
     (item) => location.pathname === item.path || location.pathname.startsWith(item.path + '/')
   );
@@ -364,7 +363,14 @@ function BottomTabBar({ items, moreItems }: { items: NavItem[]; moreItems: NavIt
               isMoreActive ? 'text-primary' : 'text-muted-foreground'
             )}
           >
-            <MoreHorizontal className="h-5 w-5" />
+            <div className="relative">
+              <MoreHorizontal className="h-5 w-5" />
+              {moreBadge > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[8px] font-bold text-primary-foreground">
+                  {moreBadge > 99 ? '99+' : moreBadge}
+                </span>
+              )}
+            </div>
             <span>More</span>
             {isMoreActive && (
               <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full bg-primary" />
@@ -388,7 +394,14 @@ function BottomTabBar({ items, moreItems }: { items: NavItem[]; moreItems: NavIt
                         : 'hover:bg-muted text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    <Icon className="h-5 w-5" />
+                    <div className="relative">
+                      <Icon className="h-5 w-5" />
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span className="absolute -top-1 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[8px] font-bold text-primary-foreground">
+                          {item.badge > 99 ? '99+' : item.badge}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[10px] font-medium">{item.label}</span>
                   </Link>
                 );

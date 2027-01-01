@@ -528,10 +528,11 @@ export function Dashboard() {
             href="/draft"
           />
           <MetricCard
-            label="Publishing failed · 24h"
+            label="Failed"
             value={counts.failed}
-            detail="Rolling 24 hours"
+            detail="Could not be published"
             icon={AlertCircle}
+            href="/failed"
           />
           <MetricCard
             label="Exclusive jobs"

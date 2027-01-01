@@ -192,8 +192,16 @@ export const auth = {
   getDeviantArtAuthUrl: () => `${API_URL}/auth/deviantart`,
 };
 
+/** Result of a batch request. Posts that were refused are in `errors`, with the reason. */
+export interface BatchOutcome {
+  errors?: { id: string; error: string }[];
+  summary?: { total: number; succeeded: number; failed: number };
+}
+type BatchDeviations = BatchOutcome & { deviations: Deviation[] };
+
 // Deviations
 export const deviations = {
+  /** `status` can be several statuses, separated by commas. */
   list: (params?: { status?: string; curation?: CurationScope; page?: number; limit?: number }) => {
     const searchParams = new URLSearchParams();
     if (params?.status) searchParams.set('status', params.status);
@@ -216,7 +224,21 @@ export const deviations = {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
-  delete: (id: string) => request<void>(`/deviations/${id}`, { method: 'DELETE' }),
+  /** `mayBeLive`: the artist was warned that the original may be the only copy. */
+  delete: (id: string, { mayBeLive = false }: { mayBeLive?: boolean } = {}) =>
+    request<void>(`/deviations/${id}${mayBeLive ? '?mayBeLive=true' : ''}`, { method: 'DELETE' }),
+  returnToDraft: (id: string) =>
+    request<Deviation>(`/deviations/${id}/return-to-draft`, { method: 'POST' }),
+  confirmLive: (id: string, data: { url: string; fileId: string }) =>
+    request<Deviation>(`/deviations/${id}/confirm-live`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  publishAgain: (id: string, fileId: string) =>
+    request<Deviation>(`/deviations/${id}/publish-again`, {
+      method: 'POST',
+      body: JSON.stringify({ fileId }),
+    }),
   schedule: (id: string, scheduledAt: string) =>
     request<Deviation>(`/deviations/${id}/schedule`, {
       method: 'POST',
@@ -231,27 +253,32 @@ export const deviations = {
       body: JSON.stringify({ fileIds }),
     }),
   batchDelete: (deviationIds: string[]) =>
-    request<{ success: boolean; deletedCount: number }>('/deviations/batch-delete', {
+    request<BatchOutcome & { success: boolean; deletedCount: number }>('/deviations/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ deviationIds }),
+    }),
+  batchReturnToDraft: (deviationIds: string[]) =>
+    request<BatchDeviations>('/deviations/batch-return-to-draft', {
       method: 'POST',
       body: JSON.stringify({ deviationIds }),
     }),
   batchSchedule: (deviationIds: string[], scheduledAt: string) =>
-    request<{ deviations: Deviation[] }>('/deviations/batch-schedule', {
+    request<BatchDeviations>('/deviations/batch-schedule', {
       method: 'POST',
       body: JSON.stringify({ deviationIds, scheduledAt }),
     }),
   batchReschedule: (deviationIds: string[], scheduledAt: string) =>
-    request<{ deviations: Deviation[] }>('/deviations/batch-reschedule', {
+    request<BatchDeviations>('/deviations/batch-reschedule', {
       method: 'POST',
       body: JSON.stringify({ deviationIds, scheduledAt }),
     }),
   batchCancel: (deviationIds: string[]) =>
-    request<{ deviations: Deviation[] }>('/deviations/batch-cancel', {
+    request<BatchDeviations>('/deviations/batch-cancel', {
       method: 'POST',
       body: JSON.stringify({ deviationIds }),
     }),
   batchPublishNow: (deviationIds: string[]) =>
-    request<{ deviations: Deviation[] }>('/deviations/batch-publish-now', {
+    request<BatchDeviations>('/deviations/batch-publish-now', {
       method: 'POST',
       body: JSON.stringify({ deviationIds }),
     }),
