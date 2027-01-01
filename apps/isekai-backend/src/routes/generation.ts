@@ -13,6 +13,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import {
+  ComfyUnreachableError,
+  NO_GENERATOR_FAILURES,
+  checkComfyServer,
+  readComfyJson,
+  recordComfyAnswer,
+  recordComfyFailure,
+} from '@isekai/shared';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
@@ -144,6 +152,15 @@ async function requireOwnedRecipe(id: string, userId: string) {
   });
   if (!recipe) throw new AppError(404, 'Generation recipe not found');
   return recipe;
+}
+
+/** A server marked as offline may be back: ask it before refusing. */
+async function requireComfyAnswer(connection: { baseUrl: string; unreachableSince: Date | null }) {
+  if (!connection.unreachableSince) return;
+  const reason = await checkComfyServer(prisma, connection.baseUrl);
+  if (reason) {
+    throw new AppError(409, `ComfyUI is offline, so nothing was queued. ${reason}.`);
+  }
 }
 
 async function readComfyLogs(baseUrl: string) {
@@ -325,7 +342,14 @@ router.put('/connections/:id', async (req, res) => {
 
   const connection = await prisma.comfyConnection.update({
     where: { id: req.params.id },
-    data: { ...data, baseUrl },
+    data: {
+      ...data,
+      baseUrl,
+      // What is saved about the old server, or from before it was switched off, says nothing
+      ...(baseUrl !== currentConnection.baseUrl || (data.enabled && !currentConnection.enabled)
+        ? { lastOkAt: null, unreachableSince: null, lastError: null }
+        : {}),
+    },
   });
   res.json({ connection: serializeConnection(connection) });
 });
@@ -348,19 +372,14 @@ router.post('/connections/:id/test', async (req, res) => {
   const connection = await requireOwnedConnection(req.params.id, req.user!.id);
   const startedAt = Date.now();
   try {
-    const response = await fetch(`${connection.baseUrl}/system_stats`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error(`ComfyUI returned HTTP ${response.status}`);
-    const details = (await response.json()) as unknown;
-    res.json({ ok: true, latencyMs: Date.now() - startedAt, details });
+    const details = await readComfyJson(connection.baseUrl, '/system_stats');
+    const latencyMs = Date.now() - startedAt;
+    await recordComfyAnswer(prisma, connection.baseUrl);
+    res.json({ ok: true, latencyMs, details });
   } catch (error) {
-    throw new AppError(
-      502,
-      error instanceof Error
-        ? `Could not reach ComfyUI: ${error.message}`
-        : 'Could not reach ComfyUI'
-    );
+    if (!(error instanceof ComfyUnreachableError)) throw error;
+    await recordComfyFailure(prisma, connection.baseUrl, error.message);
+    throw new AppError(502, `Could not reach ComfyUI: ${error.message}`);
   }
 });
 
@@ -388,6 +407,8 @@ router.get('/recipes', async (req, res) => {
   const [recipes, availableStock] = await Promise.all([
     prisma.generationRecipe.findMany({
       where: { userId },
+      // Up to 1 MB each, and only needed to edit one: GET /recipes/:id
+      omit: { workflow: true },
       include: {
         connection: true,
         runs: { orderBy: { createdAt: 'desc' }, take: 5 },
@@ -415,6 +436,13 @@ router.get('/recipes', async (req, res) => {
       runs: recipe.runs.map(serializeRun),
       activeRunCount: recipe._count.runs,
     })),
+  });
+});
+
+router.get('/recipes/:id', async (req, res) => {
+  const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
+  res.json({
+    recipe: { ...serializeRecipe(recipe), connection: serializeConnection(recipe.connection) },
   });
 });
 
@@ -467,14 +495,21 @@ router.put('/recipes/:id', async (req, res) => {
   const data = recipeSchema.parse(req.body);
   await assertRecipeCanBeSaved(userId, data);
 
-  let validatedWorkflow: ReturnType<typeof validateGenerationWorkflow>;
+  // Without a workflow the saved one stays
+  let validatedWorkflow: ReturnType<typeof validateGenerationWorkflow> | null = null;
   try {
-    validatedWorkflow = validateGenerationWorkflow(data.workflow);
+    if (data.workflow !== undefined) validatedWorkflow = validateGenerationWorkflow(data.workflow);
   } catch (error) {
     throw new AppError(400, error instanceof Error ? error.message : 'Invalid workflow');
   }
 
-  const workflowChanged = validatedWorkflow.workflowHash !== existing.workflowHash;
+  const workflowChanged =
+    validatedWorkflow !== null && validatedWorkflow.workflowHash !== existing.workflowHash;
+  // Old failures say nothing about what runs from now on. A pause stays until Resume.
+  const runsSomethingElse =
+    workflowChanged ||
+    data.connectionId !== existing.connectionId ||
+    data.triggerMode !== existing.triggerMode;
   const recipe = await prisma.generationRecipe.update({
     where: { id: existing.id },
     data: {
@@ -490,9 +525,16 @@ router.put('/recipes/:id', async (req, res) => {
       targetStock: data.targetStock,
       scheduledQuantity: data.scheduledQuantity,
       cooldownMinutes: data.checkIntervalMinutes,
-      workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
-      workflowHash: validatedWorkflow.workflowHash,
+      ...(validatedWorkflow
+        ? {
+            workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
+            workflowHash: validatedWorkflow.workflowHash,
+          }
+        : {}),
       workflowVersion: workflowChanged ? { increment: 1 } : undefined,
+      ...(runsSomethingElse ? { consecutiveFailures: 0, nextAttemptAt: null } : {}),
+      // Only automatic generators are paused
+      ...(data.triggerMode === 'manual' ? NO_GENERATOR_FAILURES : {}),
     },
     include: { connection: true },
   });
@@ -511,11 +553,22 @@ router.delete('/recipes/:id', async (req, res) => {
   res.status(204).send();
 });
 
+router.post('/recipes/:id/resume', async (req, res) => {
+  const existing = await requireOwnedRecipe(req.params.id, req.user!.id);
+  const recipe = await prisma.generationRecipe.update({
+    where: { id: existing.id },
+    data: NO_GENERATOR_FAILURES,
+    include: { connection: true },
+  });
+  res.json({ recipe: serializeRecipe(recipe) });
+});
+
 router.post('/recipes/:id/run', async (req, res) => {
   const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
   if (!recipe.connection.enabled) throw new AppError(409, 'The ComfyUI connection is disabled');
 
   const { quantity } = z.object({ quantity: z.number().int().min(1).default(1) }).parse(req.body);
+  await requireComfyAnswer(recipe.connection);
 
   const runs = await createRuns(recipe, quantity, 'manual');
   if (!runs) throw new AppError(409, 'This generator already has queued or running work');
@@ -669,15 +722,34 @@ router.get('/runs/:id/report', async (req, res) => {
 router.post('/runs/:id/retry', async (req, res) => {
   const run = await prisma.generationRun.findFirst({
     where: { id: req.params.id, userId: req.user!.id },
+    include: { recipe: { select: { connection: true } } },
   });
   if (!run) throw new AppError(404, 'Generation run not found');
   if (run.status !== 'failed' && run.status !== 'timed_out') {
     throw new AppError(409, 'Only failed or timed-out runs can be retried');
   }
+  await requireComfyAnswer(run.recipe.connection);
 
-  const updated = await prisma.generationRun.update({
-    where: { id: run.id },
-    data: { status: 'queued', errorMessage: null, submittedAt: null, completedAt: null },
+  const updated = await prisma.$transaction(async (tx) => {
+    // ComfyUI answers a known prompt id with its old result, so every try has its own
+    const retried = await tx.generationRun.updateMany({
+      where: { id: run.id, status: run.status, attempt: run.attempt },
+      data: {
+        status: 'queued',
+        attempt: { increment: 1 },
+        comfyPromptId: null,
+        errorMessage: null,
+        submittedAt: null,
+        completedAt: null,
+      },
+    });
+    if (retried.count === 0) throw new AppError(409, 'This run was already retried');
+    // Someone asked for it, so it does not wait after the last failure
+    await tx.generationRecipe.update({
+      where: { id: run.recipeId },
+      data: { nextAttemptAt: null },
+    });
+    return tx.generationRun.findUniqueOrThrow({ where: { id: run.id } });
   });
   await queueGenerationRunNonFatal(run.id);
   res.status(202).json({ run: serializeRun(updated) });
