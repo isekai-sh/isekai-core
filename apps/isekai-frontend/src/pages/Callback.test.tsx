@@ -18,10 +18,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import { Callback } from './Callback';
-import { useAuthStore } from '@/stores/auth';
+import { leaveTo } from '@/lib/account-address';
+import { useSessionStore } from '@/stores/session';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
-vi.mock('@/stores/auth');
+vi.mock('@/lib/account-address', async () => ({
+  ...(await vi.importActual('@/lib/account-address')),
+  leaveTo: vi.fn(),
+}));
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
@@ -33,21 +37,13 @@ vi.mock('react-router-dom', async () => {
 
 describe('Callback', () => {
   const mockNavigate = vi.fn();
-  const mockFetchUser = vi.fn();
+  const load = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(useNavigate).mockReturnValue(mockNavigate);
-    mockFetchUser.mockResolvedValue(undefined); // Always return a promise
-    vi.mocked(useAuthStore).mockReturnValue({
-      user: null,
-      isAuthenticated: false,
-      isLoading: false,
-      error: null,
-      fetchUser: mockFetchUser,
-      logout: vi.fn(),
-      setUser: vi.fn(),
-    });
+    load.mockResolvedValue(undefined);
+    useSessionStore.setState({ load });
   });
 
   it('should display loading state', () => {
@@ -69,18 +65,18 @@ describe('Callback', () => {
     });
   });
 
-  it('should fetch user and navigate to dashboard on success', async () => {
+  it('should load the accounts and open Home, as a new page', async () => {
     vi.mocked(useSearchParams).mockReturnValue([new URLSearchParams(), vi.fn()]);
-    mockFetchUser.mockResolvedValue(undefined);
+    load.mockResolvedValue(undefined);
 
     render(<Callback />);
 
     await waitFor(() => {
-      expect(mockFetchUser).toHaveBeenCalled();
+      expect(load).toHaveBeenCalled();
     });
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+      expect(leaveTo).toHaveBeenCalledWith('/');
     });
   });
 

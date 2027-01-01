@@ -15,6 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+// Not under an account: the page after the login can be of another one
 const KEY = 'isekai:return-to';
 const isAuthPage = (path: string) => /^\/(login|callback)\b/.test(path);
 
@@ -24,9 +25,9 @@ export function rememberPage(): void {
   if (!isAuthPage(pathname)) sessionStorage.setItem(KEY, pathname + search + hash);
 }
 
-/** The page to open after a login. Works once. */
+/** The address to open after a login, with the account in it. Works once. */
 export function takeRememberedPage(): string {
   const path = sessionStorage.getItem(KEY);
   sessionStorage.removeItem(KEY);
-  return path && /^\/(?![/\\])/.test(path) ? path : '/dashboard';
+  return path && /^\/(?![/\\])/.test(path) ? path : '/';
 }

@@ -8,7 +8,7 @@
  */
 
 import { useMemo } from 'react';
-import type { GenerationRun } from '@/lib/api';
+import type { GenerationRun } from '@/lib/api/generation';
 import { ComfyServerLog } from '@/components/ComfyServerLog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

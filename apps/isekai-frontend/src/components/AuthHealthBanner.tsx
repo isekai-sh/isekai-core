@@ -14,25 +14,28 @@
 
 import { useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
-import { auth } from '@/lib/api';
-import { rememberPage } from '@/lib/return-to';
-import { useAuthStore } from '@/stores/auth';
+import { session } from '@/lib/api/session';
+import { useAccount } from '@/stores/session';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 
 export function AuthHealthBanner() {
-  const user = useAuthStore((state) => state.user);
+  const account = useAccount();
   const { toast } = useToast();
   const [reconnecting, setReconnecting] = useState(false);
 
-  if (!user?.tokenStatus?.needsReauth) return null;
+  if (!account.needsReconnect) return null;
 
   const reconnect = async () => {
     setReconnecting(true);
     try {
-      const { authUrl } = await auth.getReauthorizationUrl();
-      rememberPage();
-      window.location.assign(authUrl);
+      const { pathname, search } = window.location;
+      const { url } = await session.start({
+        intent: 'reconnect',
+        accountId: account.id,
+        returnTo: pathname + search,
+      });
+      window.location.assign(url);
     } catch {
       toast({
         title: 'Could not start reconnect',
@@ -52,8 +55,8 @@ export function AuthHealthBanner() {
           <div>
             <p className="font-medium">DeviantArt needs to be reconnected</p>
             <p className="text-sm text-muted-foreground">
-              Automations are paused for @{user.username}. Scheduled posts are preserved and resume
-              after reconnecting.
+              Automations are paused for @{account.username}. Scheduled posts are preserved and
+              resume after reconnecting.
             </p>
           </div>
         </div>

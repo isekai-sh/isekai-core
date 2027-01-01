@@ -19,11 +19,6 @@
 
 import { ZodIssueCode, type ZodError, type ZodIssue } from 'zod';
 
-export interface FieldError {
-  field: string;
-  message: string;
-}
-
 // Zod's own wording. Anything else was written for the schema and is kept.
 const DEFAULT_MESSAGE = /^(Required$|Expected |Invalid|String must |Number must |Array must )/;
 
@@ -78,11 +73,15 @@ function flatten(issue: ZodIssue): ZodIssue[] {
 
 export function describeValidationError(error: ZodError): {
   message: string;
-  fields: FieldError[];
+  /** By path, such as "schedule.0.times.1". The first problem of each field. */
+  fields: Record<string, string>;
 } {
-  const fields = error.issues.flatMap(flatten).map((issue) => ({
-    field: issue.path.join('.'),
-    message: `${fieldLabel(issue.path)}: ${plainMessage(issue)}`,
-  }));
-  return { message: fields.map((field) => field.message).join('. '), fields };
+  const messages: string[] = [];
+  const fields: Record<string, string> = {};
+  for (const issue of error.issues.flatMap(flatten)) {
+    const message = `${fieldLabel(issue.path)}: ${plainMessage(issue)}`;
+    messages.push(message);
+    fields[issue.path.join('.')] ??= message;
+  }
+  return { message: messages.join('. '), fields };
 }

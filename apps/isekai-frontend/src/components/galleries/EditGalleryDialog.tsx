@@ -31,7 +31,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
-import { galleries } from '@/lib/api';
+import { galleries } from '@/lib/api/folders';
 import { galleryFolderKeys } from '@/lib/query-keys';
 
 interface EditGalleryDialogProps {

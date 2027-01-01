@@ -24,7 +24,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { ErrorState } from '@/components/ErrorState';
-import { galleries } from '@/lib/api';
+import { galleries } from '@/lib/api/folders';
 import { galleryFolderKeys } from '@/lib/query-keys';
 
 interface GallerySelectorProps {

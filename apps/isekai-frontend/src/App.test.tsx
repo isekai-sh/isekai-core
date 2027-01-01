@@ -19,202 +19,304 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { BrowserRouter } from 'react-router-dom';
+import { createFakeApi, type FakeAnswer, type FakeApi } from '@/fixtures/fake/server';
 
-// The whole app with its real store, API client and query client. Only the network is replaced.
+// The whole app with its real stores, API client and query client. Only the network is replaced.
 
-type Answer = [status: number, body: unknown, headers?: Record<string, string>];
 // Every test loads the app anew
 vi.setConfig({ testTimeout: 30_000 });
 
-let answers: Record<string, () => Answer>;
-const fetchMock = vi.fn(async (url: string) => {
-  const path = url.replace(/^\/api/, '').split('?')[0];
-  const [status, body, headers] = answers[path]?.() ?? [200, {}];
-  return new Response(JSON.stringify(body), {
+const leaveTo = vi.fn();
+
+let fake: FakeApi;
+/** Instead of the fake API, by the start of the address */
+let answers: Record<string, () => Omit<FakeAnswer, 'delayMs'>>;
+const fetchMock = vi.fn(async (address: string, init: RequestInit = {}) => {
+  const url = address.replace(/^\/api/, '');
+  const special = Object.keys(answers).find((start) => url.startsWith(start));
+  const { status, body } = special
+    ? answers[special]()
+    : fake.handle({
+        method: init.method ?? 'GET',
+        url,
+        headers: init.headers as Record<string, string>,
+        body: init.body && JSON.parse(init.body as string),
+      });
+  return new Response(body === undefined ? null : JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json', ...headers },
+    // Keeps the client from trying again, so the tests do not have to wait
+    headers: { 'Content-Type': 'application/json', 'Retry-After': '10' },
   });
 });
 const requests = (path: string) =>
   fetchMock.mock.calls.filter(([url]) => url.includes(path)).length;
 
-const USER = {
-  id: 'u',
-  username: 'artist',
-  deviantartId: 'd',
-  tokenStatus: { needsReauth: false },
-};
-const signedIn = (): Answer => [200, USER];
-const unauthorized = (): Answer => [401, { error: 'Unauthorized', message: 'Please log in' }];
-// Retry-After keeps the client from trying again, so the tests do not have to wait
-const outage = (): Answer => [503, { message: 'Isekai is restarting' }, { 'Retry-After': '10' }];
-const draft = { id: '1', title: 'My draft', status: 'draft', tags: [], files: [], galleryIds: [] };
+const unauthorized = () => ({ status: 401, body: { message: 'Please sign in' } });
+const outage = () => ({ status: 503, body: { message: 'Isekai is restarting' } });
 
-async function open(path: string) {
-  window.history.replaceState(null, '', path);
+async function open(address: string) {
+  window.history.replaceState(null, '', address);
   vi.resetModules();
-  const [{ default: App }, { createQueryClient }] = await Promise.all([
-    import('./App'),
-    import('./lib/query-client'),
-  ]);
+  // jsdom cannot load another page
+  vi.doMock('@/lib/account-address', async () => ({
+    ...(await vi.importActual('@/lib/account-address')),
+    leaveTo,
+  }));
+  // First and alone: modules that load it at the same time could get the real one
+  const { accountInAddress, basenameOf } = await import('./lib/account-address');
+  const { default: App } = await import('./App');
+  const { createQueryClient } = await import('./lib/query-client');
+  // As in main.tsx
   render(
     <QueryClientProvider client={createQueryClient()}>
-      <MemoryRouter initialEntries={[path]}>
+      <BrowserRouter basename={basenameOf(accountInAddress())}>
         <App />
-      </MemoryRouter>
+      </BrowserRouter>
     </QueryClientProvider>
   );
   return userEvent.setup();
 }
+const address = () => window.location.pathname + window.location.search;
+const postsPage = () => screen.findByRole('heading', { name: 'Posts' });
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.clear();
   fetchMock.mockClear();
+  leaveTo.mockClear();
   vi.stubGlobal('fetch', fetchMock);
-  answers = {
-    '/auth/me': signedIn,
-    '/config/instance': () => [200, { tier: 'self-hosted', timezone: 'Asia/Jakarta' }],
-    '/deviations': () => [200, { deviations: [draft], total: 1 }],
-    '/review': () => [200, { deviations: [], total: 0 }],
-    '/galleries/all': () => [
-      200,
-      { galleries: [{ folderid: 'f', name: 'Landscapes' }], hasMore: false, nextOffset: 0 },
-    ],
-    '/templates': () => [200, { templates: [] }],
-  };
+  fake = createFakeApi('full');
+  answers = {};
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('addresses', () => {
+  it.each([
+    ['/@mira/', '/@mira/', 'Home'],
+    ['/@mira/dashboard', '/@mira', 'Home'],
+    ['/@mira/review', '/@mira/review', 'Review'],
+    ['/@mira/draft', '/@mira/posts/ready', 'Posts'],
+    ['/@mira/schedule', '/@mira/posts/ready', 'Posts'],
+    ['/@mira/scheduled', '/@mira/posts/coming', 'Posts'],
+    ['/@mira/queue', '/@mira/posts/coming', 'Posts'],
+    ['/@mira/published', '/@mira/posts/published', 'Posts'],
+    ['/@mira/history', '/@mira/posts/published', 'Posts'],
+    ['/@mira/activity', '/@mira/posts/published', 'Posts'],
+    ['/@mira/failed', '/@mira/posts/failed', 'Posts'],
+    ['/@mira/posts', '/@mira/posts/ready', 'Posts'],
+    ['/@mira/posts?q=ember', '/@mira/posts?q=ember', 'Posts'],
+    ['/@mira/posts/trash', '/@mira/posts/trash', 'Posts'],
+    ['/@mira/automation', '/@mira/automations', 'Automations'],
+    ['/@mira/automation/a1', '/@mira/automations/a1', 'Automation'],
+    ['/@mira/automations/new', '/@mira/automations/new', 'Automation'],
+    ['/@mira/subscription-queue', '/@mira/automations/history', 'History'],
+    ['/@mira/exclusives-queue', '/@mira/sales', 'Sales'],
+    ['/@mira/sale-queue', '/@mira/sales', 'Sales'],
+    ['/@mira/galleries', '/@mira/folders', null],
+    ['/@mira/galleries/mira-f2', '/@mira/folders/mira-f2', null],
+    ['/@mira/generation', '/@mira/generate', null],
+    ['/@mira/requests', '/@mira/requests', 'Requests'],
+    ['/@mira/settings', '/@mira/settings/accounts', 'Settings'],
+    ['/@mira/settings?tab=team', '/@mira/settings/people', 'Settings'],
+    ['/@mira/settings?tab=instance', '/@mira/settings/server', 'Settings'],
+    ['/@mira/api-keys', '/@mira/settings/connections', 'Settings'],
+    ['/@mira/templates', '/@mira/settings/saved', 'Settings'],
+    ['/@mira/templates/tags', '/@mira/settings/saved', 'Settings'],
+    ['/@mira/templates/descriptions', '/@mira/settings/saved', 'Settings'],
+    ['/@mira/templates/prices', '/@mira/sales?prices=1', null],
+    ['/@mira/templates?tab=prices', '/@mira/sales?prices=1', null],
+    ['/@mira/price-presets', '/@mira/sales?prices=1', null],
+    ['/@mira/nowhere', '/@mira/nowhere', 'Page not found'],
+  ])('%s opens %s', async (old, now, title) => {
+    await open(old);
+    await waitFor(() => expect(address()).toBe(now), { timeout: 10_000 });
+    if (title) {
+      expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument();
+      await waitFor(() => expect(document.title).toBe(`${title} · mira · Isekai`));
+    } else {
+      expect(screen.queryByText('Page not found')).not.toBeInTheDocument();
+    }
+  });
+
+  it('an old link of a post opens the tab that it is in now, with its panel', async () => {
+    const post = fake.world.accounts[0].posts.find(({ state }) => state === 'failed')!;
+    await open(`/@mira/deviations/${post.id}`);
+    await waitFor(() => expect(address()).toBe(`/@mira/posts/failed?post=${post.id}`));
+    expect(await screen.findByRole('dialog', { name: post.title })).toBeInTheDocument();
+  });
+
+  it('shows the pages for admins to nobody else', async () => {
+    await open('/@kenji/settings/people');
+    expect(await screen.findByText('There is nothing at this address.')).toBeInTheDocument();
+    expect(requests('/admin/')).toBe(0);
+  });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+describe('the account of a tab', () => {
+  it('is the one in the address, for every request', async () => {
+    await open('/@kenji/posts/ready');
+    await postsPage();
+    await waitFor(() => expect(requests('/posts?tab=ready')).toBe(1));
+    for (const [url, init] of fetchMock.mock.calls) {
+      if (/\/api\/(auth|config)\//.test(url)) continue;
+      expect(init!.headers).toMatchObject({ 'X-Isekai-Account': 'account-kenji' });
+    }
+    expect(localStorage.getItem('isekai:last-account')).toBe('account-kenji');
+  });
+
+  it('without one in the address is the one used last, on the same page', async () => {
+    localStorage.setItem('isekai:last-account', 'account-kenji');
+    await open('/draft?q=ember');
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/@kenji/draft?q=ember'));
+    expect(requests('/posts')).toBe(0);
+  });
+
+  it('without one in the address is the first one on a new computer', async () => {
+    await open('/');
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/@mira/'));
+  });
+
+  it('that is not signed in is never replaced by another one', async () => {
+    fake.world.signedOut.add('account-kenji');
+    await open('/@kenji/posts/ready');
+    expect(await screen.findByRole('button', { name: 'Sign in to kenji' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open mira' })).toHaveAttribute('href', '/@mira/');
+    expect(requests('/posts')).toBe(0);
+    expect(leaveTo).not.toHaveBeenCalled();
+  });
+});
 
 describe('the session (H10)', () => {
   it('stays on the page and offers Retry when the server is down at the start', async () => {
-    answers['/auth/me'] = outage;
-    const user = await open('/draft');
-
+    answers['/auth/session'] = outage;
+    const user = await open('/@mira/posts/ready');
     expect(await screen.findByText('Isekai is restarting')).toBeInTheDocument();
-    expect(screen.queryByText('Continue with DeviantArt')).not.toBeInTheDocument();
+    expect(leaveTo).not.toHaveBeenCalled();
 
-    answers['/auth/me'] = signedIn;
+    answers = {};
     await user.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('My draft')).toBeInTheDocument();
+    expect(await postsPage()).toBeInTheDocument();
   });
 
-  it('goes to the login and keeps the page when nobody is logged in', async () => {
-    answers['/auth/me'] = unauthorized;
-    await open('/templates?tab=prices');
-
-    expect(await screen.findByText('Continue with DeviantArt')).toBeInTheDocument();
-    expect(sessionStorage.getItem('isekai:return-to')).toBe('/templates?tab=prices');
+  it('goes to the login and keeps the page when nobody is signed in', async () => {
+    answers['/auth/session'] = unauthorized;
+    await open('/@mira/sales?prices=1');
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/login'));
+    expect(sessionStorage.getItem('isekai:return-to')).toBe('/@mira/sales?prices=1');
   });
 
   it('goes to the login when it ends while the app is open', async () => {
-    await open('/draft');
-    await screen.findByText('My draft');
+    await open('/@mira/posts/ready');
+    await postsPage();
 
-    answers['/auth/me'] = unauthorized;
-    answers['/templates'] = unauthorized;
-    const { templates } = await import('./lib/api');
-    await act(() => templates.list('tag').catch(() => {}));
+    answers['/'] = unauthorized;
+    const { templates } = await import('./lib/api/saved');
+    await act(() => templates.list('tag').then(undefined, () => {}));
 
-    expect(await screen.findByText('Session Ended')).toBeInTheDocument();
-    expect(sessionStorage.getItem('isekai:return-to')).toBe('/draft');
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/login?error=session_expired'));
+    expect(sessionStorage.getItem('isekai:return-to')).toBe('/@mira/posts/ready');
   });
 
   it('does not end when DeviantArt refuses a request', async () => {
-    answers['/galleries/all'] = () => [401, { error: 'DeviantArt did not accept the token' }];
-    await open('/galleries');
-
+    answers['/galleries/all'] = () => ({
+      status: 401,
+      body: { error: 'DeviantArt did not accept the token' },
+    });
+    await open('/@mira/folders');
     expect(await screen.findByText('DeviantArt did not accept the token')).toBeInTheDocument();
-    await waitFor(() => expect(requests('/auth/me')).toBeGreaterThan(1));
-    expect(screen.getByText('Galleries could not be loaded')).toBeInTheDocument();
+    await waitFor(() => expect(requests('/auth/session')).toBeGreaterThan(1));
+    expect(leaveTo).not.toHaveBeenCalled();
   });
 
-  it('says so when logging out fails, and stays logged in (FL12)', async () => {
-    answers['/auth/logout'] = outage;
-    const user = await open('/draft');
-    await screen.findByText('My draft');
+  it('says so when signing out fails, and stays signed in (FL12)', async () => {
+    const user = await open('/@mira/posts/ready');
+    await postsPage();
+    answers['/auth/sign-out'] = outage;
 
-    await user.click(screen.getByText('A', { selector: 'span' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Log out' }));
+    await user.click(screen.getAllByRole('button', { name: 'Account mira' })[0]);
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out of mira' }));
 
-    expect(await screen.findByText('You are still logged in')).toBeInTheDocument();
-    expect(screen.getByText('My draft')).toBeInTheDocument();
-    expect(screen.queryByText('Continue with DeviantArt')).not.toBeInTheDocument();
+    expect(await screen.findByText('You are still signed in')).toBeInTheDocument();
+    expect(leaveTo).not.toHaveBeenCalled();
+  });
+
+  it('signs out one account and opens the next', async () => {
+    const user = await open('/@mira/posts/ready');
+    await postsPage();
+    await user.click(screen.getAllByRole('button', { name: 'Account mira' })[0]);
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out of mira' }));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
+    expect([...fake.world.signedOut]).toEqual(['account-mira']);
   });
 
   it('opens the remembered page after the login', async () => {
-    sessionStorage.setItem('isekai:return-to', '/draft');
+    sessionStorage.setItem('isekai:return-to', '/@mira/posts/failed');
     await open('/callback');
-    expect(await screen.findByText('My draft')).toBeInTheDocument();
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/@mira/posts/failed'));
   });
 });
 
 describe('the DeviantArt connection (M21)', () => {
   const banner = 'DeviantArt needs to be reconnected';
-  const lost = (): Answer => [200, { ...USER, tokenStatus: { needsReauth: true } }];
+  const lose = () => {
+    fake.world.accounts[0].account.needsReconnect = true;
+  };
   const later = (ms: number) => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
-
   afterEach(() => vi.restoreAllMocks());
 
   it('is checked again when the tab gets the focus, and the page stays', async () => {
-    await open('/draft');
-    const row = await screen.findByText('My draft');
-    answers['/auth/me'] = lost;
-
+    await open('/@mira/posts/ready');
+    const title = await postsPage();
+    lose();
     later(60_000);
     fireEvent.focus(window);
-
     expect(await screen.findByText(banner)).toBeInTheDocument();
-    expect(row).toBeInTheDocument();
+    expect(title).toBeInTheDocument();
   });
 
   it('is checked every few minutes', async () => {
     const interval = vi.spyOn(globalThis, 'setInterval');
-    await open('/draft');
-    await screen.findByText('My draft');
-    answers['/auth/me'] = lost;
-
+    await open('/@mira/posts/ready');
+    await postsPage();
+    lose();
     const tick = interval.mock.calls.find(([, ms]) => ms === 5 * 60_000)![0] as () => void;
     act(() => tick());
-
     expect(await screen.findByText(banner)).toBeInTheDocument();
   });
 
   it('keeps the page when the check itself fails', async () => {
-    await open('/draft');
-    await screen.findByText('My draft');
-    answers['/auth/me'] = outage;
-    const before = requests('/auth/me');
-
+    await open('/@mira/posts/ready');
+    await postsPage();
+    answers['/auth/session'] = outage;
+    const before = requests('/auth/session');
     later(60_000);
     fireEvent.focus(window);
-
-    await waitFor(() => expect(requests('/auth/me')).toBe(before + 1));
-    expect(screen.getByText('My draft')).toBeInTheDocument();
+    await waitFor(() => expect(requests('/auth/session')).toBe(before + 1));
+    expect(await postsPage()).toBeInTheDocument();
   });
 });
 
-describe('page errors (C4)', () => {
-  it('opens Gallery after Draft', async () => {
-    const user = await open('/draft');
-    await screen.findByText('My draft');
-    await waitFor(() => expect(requests('/galleries/all')).toBe(1));
+describe('the frame', () => {
+  it('keeps the menu when a page breaks, and Retry works (C4)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answers['/posts?tab=ready'] = () => ({ status: 200, body: { items: [null], total: 1 } });
+    const user = await open('/@mira/posts/ready');
+    expect(await screen.findByText('This page stopped working')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /^Review/ }).length).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole('button', { name: /^Deviation/ }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Gallery' }));
-
-    expect(await screen.findByText('Landscapes')).toBeInTheDocument();
+    answers = {};
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await postsPage()).toBeInTheDocument();
   });
 
-  it('keeps the menu when a page breaks, and Retry or another page works', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    answers['/deviations'] = () => [200, { deviations: [null], total: 1 }];
-    const user = await open('/draft');
+  it('shows one banner: the pause', async () => {
+    fake.use('paused');
+    const user = await open('/@mira/review');
+    expect(await screen.findByText(/^Posting is paused until .* WIB\.$/)).toBeInTheDocument();
 
-    expect(await screen.findByText('This page stopped working')).toBeInTheDocument();
-    answers['/deviations'] = () => [200, { deviations: [draft], total: 1 }];
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('My draft')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Resume now' }));
+    await user.click(await screen.findByRole('button', { name: 'Resume posting' }));
+    await waitFor(() => expect(screen.queryByText(/^Posting is paused/)).not.toBeInTheDocument());
   });
 });

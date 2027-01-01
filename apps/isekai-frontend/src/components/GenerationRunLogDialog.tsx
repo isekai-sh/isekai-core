@@ -13,7 +13,7 @@ import {
   type GenerationRun,
   type GenerationRunEvent,
   type GenerationRunReport,
-} from '@/lib/api';
+} from '@/lib/api/generation';
 import { formatServerDateTime } from '@/lib/timezone';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

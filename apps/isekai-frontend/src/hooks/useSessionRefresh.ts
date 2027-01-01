@@ -16,7 +16,7 @@
  */
 
 import { useEffect } from 'react';
-import { useAuthStore } from '@/stores/auth';
+import { useSessionStore } from '@/stores/session';
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 /** While the session could not be loaded, for example during a restart of the server. */
@@ -24,11 +24,15 @@ const RETRY_INTERVAL_MS = 15_000;
 /** Switching between windows does not need a request every time. */
 const MIN_AGE_MS = 30_000;
 
-/** Keeps the account and its DeviantArt connection current in a tab that stays open. */
+/** Loads the accounts, and keeps them and their DeviantArt connection current in an open tab. */
 export function useSessionRefresh(): void {
-  const isSignedIn = useAuthStore((state) => state.isAuthenticated);
-  const hasFailed = useAuthStore((state) => !state.isAuthenticated && state.error !== null);
-  const fetchUser = useAuthStore((state) => state.fetchUser);
+  const isSignedIn = useSessionStore((state) => state.status === 'ready');
+  const hasFailed = useSessionStore((state) => state.status === 'failed');
+  const load = useSessionStore((state) => state.load);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   useEffect(() => {
     if (!isSignedIn && !hasFailed) return;
@@ -36,7 +40,7 @@ export function useSessionRefresh(): void {
     const refresh = () => {
       if (document.visibilityState !== 'visible') return;
       lastRefresh = Date.now();
-      void fetchUser();
+      void load();
     };
     const refreshIfOld = () => {
       if (Date.now() - lastRefresh >= (hasFailed ? 0 : MIN_AGE_MS)) refresh();
@@ -50,5 +54,5 @@ export function useSessionRefresh(): void {
       window.removeEventListener('focus', refreshIfOld);
       document.removeEventListener('visibilitychange', refreshIfOld);
     };
-  }, [isSignedIn, hasFailed, fetchUser]);
+  }, [isSignedIn, hasFailed, load]);
 }

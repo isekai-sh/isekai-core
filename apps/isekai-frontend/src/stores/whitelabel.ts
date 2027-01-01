@@ -16,7 +16,7 @@
  */
 
 import { create } from 'zustand';
-import { config, type WhitelabelConfig } from '@/lib/api';
+import { config, type WhitelabelConfig } from '@/lib/api/server';
 
 interface WhitelabelState {
   config: WhitelabelConfig | null;

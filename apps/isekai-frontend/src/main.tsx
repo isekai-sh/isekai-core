@@ -22,6 +22,7 @@ import { BrowserRouter } from 'react-router-dom';
 import './lib/env'; // Validate environment variables before anything else
 import App from './App';
 import { AppErrorBoundary } from './components/ErrorBoundary';
+import { accountInAddress, basenameOf } from './lib/account-address';
 import { createQueryClient } from './lib/query-client';
 import './index.css';
 
@@ -30,7 +31,7 @@ const queryClient = createQueryClient();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={basenameOf(accountInAddress())}>
         <AppErrorBoundary>
           <App />
         </AppErrorBoundary>

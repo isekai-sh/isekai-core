@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
 import { ErrorState } from '@/components/ErrorState';
-import { templates } from '@/lib/api';
+import { templates } from '@/lib/api/saved';
 import type { Template, TagContent, DescriptionContent } from '@isekai/shared';
 
 interface TagTemplateSelectorProps {

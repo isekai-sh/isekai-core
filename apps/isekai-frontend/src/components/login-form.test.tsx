@@ -15,14 +15,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { render, screen } from '@/test-helpers/test-utils';
-import { useAuthStore } from '@/stores/auth';
+import { anAccount } from '@/fixtures/rows';
+import { useSessionStore } from '@/stores/session';
 import { LoginForm } from './login-form';
-
-vi.mock('@/lib/api', () => ({
-  auth: { getMe: () => new Promise(() => {}), getDeviantArtAuthUrl: () => '/login' },
-}));
 
 const open = (error: string) => {
   window.history.replaceState(null, '', `/login?error=${error}`);
@@ -30,7 +27,7 @@ const open = (error: string) => {
 };
 
 describe('LoginForm (FL15)', () => {
-  afterEach(() => useAuthStore.setState({ isAuthenticated: false }));
+  afterEach(() => useSessionStore.setState({ accounts: [] }));
 
   it.each([
     ['wrong_account', /another account/],
@@ -45,7 +42,7 @@ describe('LoginForm (FL15)', () => {
   });
 
   it('offers a way back after a reconnect with another account', () => {
-    useAuthStore.setState({ isAuthenticated: true });
+    useSessionStore.setState({ accounts: [anAccount()] });
     open('wrong_account');
     expect(screen.getByRole('link', { name: 'Back to Isekai' })).toBeInTheDocument();
   });

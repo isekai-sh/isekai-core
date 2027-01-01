@@ -13,9 +13,122 @@
  */
 
 import { Router } from 'express';
-import type { DashboardOverviewResponse, DeviationStatus } from '@isekai/shared';
+import type { DeviationIngestSource, DeviationStatus, DraftCurationStatus } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
+
+// Not mounted any more. Home replaces it.
+interface DashboardCounts {
+  review: number;
+  uncurated: number;
+  curatedDrafts: number;
+  scheduled: number;
+  failed: number;
+  published24Hours: number;
+  published7Days: number;
+  salePending: number;
+  saleProcessing: number;
+  saleFailed: number;
+}
+
+interface DashboardFileVariantSummary {
+  width: number;
+  format: string;
+  storageUrl: string;
+}
+
+interface DashboardFileSummary {
+  storageUrl: string;
+  variants: DashboardFileVariantSummary[];
+}
+
+interface DashboardDeviationSummary {
+  id: string;
+  title: string;
+  status: DeviationStatus;
+  ingestSource: DeviationIngestSource | null;
+  curationStatus: DraftCurationStatus;
+  curatedAt: string | null;
+  scheduledAt: string | null;
+  actualPublishAt: string | null;
+  createdAt: string;
+  files: DashboardFileSummary[];
+}
+
+interface DashboardAutomationScheduleRule {
+  id: string;
+  type: string;
+  timeOfDay: string | null;
+  intervalMinutes: number | null;
+  deviationsPerInterval: number | null;
+  dailyQuota: number | null;
+  daysOfWeek: string[] | null;
+  priority: number;
+  enabled: boolean;
+}
+
+interface DashboardAutomationExecution {
+  executedAt: string;
+  scheduledCount: number;
+  errorMessage: string | null;
+}
+
+interface DashboardAutomationSummary {
+  id: string;
+  name: string;
+  color: string;
+  icon: string | null;
+  enabled: boolean;
+  isExecuting: boolean;
+  scheduleRules: DashboardAutomationScheduleRule[];
+  lastExecution: DashboardAutomationExecution | null;
+}
+
+interface DashboardComfyConnectionSummary {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  generatorCount: number;
+  enabledGeneratorCount: number;
+  activeRunCount: number;
+  runningRunCount: number;
+  runningOwnerUsername: string | null;
+  pausedGeneratorCount: number;
+  lastOkAt: string | null;
+  /** Null while the server answers. */
+  unreachableSince: string | null;
+  lastError: string | null;
+}
+
+interface DashboardGenerationRunSummary {
+  id: string;
+  status: 'queued' | 'submitted';
+  createdAt: string;
+  submittedAt: string | null;
+  generator: { id: string; name: string };
+  connection: { id: string; name: string };
+}
+
+interface DashboardOverviewResponse {
+  counts: DashboardCounts;
+  automations: {
+    total: number;
+    enabled: number;
+  };
+  generation: {
+    connections: DashboardComfyConnectionSummary[];
+    activeRuns: DashboardGenerationRunSummary[];
+    connectionCount: number;
+    enabledConnectionCount: number;
+    generatorCount: number;
+    enabledGeneratorCount: number;
+    activeRunCount: number;
+    pooledRunningCount: number;
+  };
+  oldestPendingSaleAt: string | null;
+  generatedAt: string;
+}
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60 * 1000;

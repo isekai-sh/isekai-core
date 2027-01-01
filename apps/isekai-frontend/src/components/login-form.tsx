@@ -21,8 +21,10 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { AlertCircle } from 'lucide-react';
-import { auth } from '@/lib/api';
-import { useAuthStore } from '@/stores/auth';
+import { session } from '@/lib/api/session';
+import { errorText } from '@/lib/request';
+import { toast } from '@/hooks/use-toast';
+import { useSessionStore } from '@/stores/session';
 
 const ERROR_MESSAGES: Record<string, { title: string; description: string }> = {
   account_limit_reached: {
@@ -72,10 +74,15 @@ export function LoginForm({ className, ...props }: React.ComponentPropsWithoutRe
   const error = searchParams.get('error');
   const errorInfo = error ? ERROR_MESSAGES[error] : null;
   // A failed reconnect ends here too, with the old session still open
-  const isSignedIn = useAuthStore((state) => state.isAuthenticated);
+  const isSignedIn = useSessionStore((state) => state.accounts.length > 0);
 
-  const handleLogin = () => {
-    window.location.href = auth.getDeviantArtAuthUrl();
+  const handleLogin = async () => {
+    try {
+      const { url } = await session.start({ intent: 'sign_in', returnTo: '/' });
+      window.location.assign(url);
+    } catch (error) {
+      toast({ title: 'Not signed in', description: errorText(error), variant: 'destructive' });
+    }
   };
 
   return (
@@ -108,7 +115,7 @@ export function LoginForm({ className, ...props }: React.ComponentPropsWithoutRe
             </Button>
             {isSignedIn && (
               <Button asChild variant="outline" className="w-full">
-                <Link to="/dashboard">Back to Isekai</Link>
+                <Link to="/">Back to Isekai</Link>
               </Button>
             )}
           </div>

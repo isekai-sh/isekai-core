@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { useToast } from '@/hooks/use-toast';
-import { galleries } from '@/lib/api';
+import { galleries } from '@/lib/api/folders';
 import { galleryFolderKeys } from '@/lib/query-keys';
 import { EditGalleryDialog } from './EditGalleryDialog';
 
@@ -76,7 +76,7 @@ export function GalleryListItem({ gallery }: GalleryListItemProps) {
         <div className="flex gap-4 p-4">
           {/* Thumbnail */}
           <Link
-            to={`/galleries/${gallery.folderid}`}
+            to={`/folders/${gallery.folderid}`}
             className="flex-shrink-0 w-32 h-24 rounded-md overflow-hidden bg-muted flex items-center justify-center"
           >
             {gallery.thumb?.preview?.src ? (
@@ -97,10 +97,7 @@ export function GalleryListItem({ gallery }: GalleryListItemProps) {
           {/* Content */}
           <div className="flex-1 min-w-0">
             <div className="flex items-start justify-between gap-2 mb-2">
-              <Link
-                to={`/galleries/${gallery.folderid}`}
-                className="flex-1 min-w-0 hover:underline"
-              >
+              <Link to={`/folders/${gallery.folderid}`} className="flex-1 min-w-0 hover:underline">
                 <h3 className="font-semibold text-lg">{gallery.name}</h3>
               </Link>
 

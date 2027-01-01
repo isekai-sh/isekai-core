@@ -872,6 +872,7 @@ describe.skipIf(!isConfigured)('MCP endpoint', () => {
         kind: 'subscription',
         subscriptionTierName: 'Gold',
         subscriptionTargetTierNames: ['Gold', 'Silver'],
+        subscriptionDryRun: true,
         draftSelectionMethod: 'random',
         scheduleRules: {
           create: [

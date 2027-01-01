@@ -100,6 +100,29 @@ enum AutomationKind {
   subscription
 }
 
+/// How one planned time of an automation went. Same names as RunOutcome in src/api.
+enum AutomationRunOutcome {
+  working
+  done
+  partly
+  nothing
+  skipped
+  missed
+}
+
+/// Why a run posted less than it should. Same names as RunReason in src/api.
+enum AutomationRunReason {
+  no_images
+  waiting_for_check
+  helper_silent
+  upload_failed
+  paused
+  reconnect
+  server_off
+  interrupted
+  other
+}
+
 enum SubscriptionQueueStatus {
   pending
   processing
@@ -180,6 +203,13 @@ model User {
   // Unused: the whole server has one timezone, from TZ. Kept so that older versions still run.
   timezone String @default("UTC")
 
+  // While `postingPausedAt` is set nothing of the account goes out. `postingPausedUntil` is
+  // empty until somebody resumes.
+  postingPausedAt    DateTime? @map("posting_paused_at")
+  postingPausedUntil DateTime? @map("posting_paused_until")
+  // The last request of the browser helper, saved at most once a minute
+  helperLastSeenAt   DateTime? @map("helper_last_seen_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
@@ -238,6 +268,8 @@ model Deviation {
   categoryPath        String?  @map("category_path")
   galleryIds          String[] @map("gallery_ids")
   automationId        String?  @map("automation_id") // Track which automation scheduled this deviation
+  automationRunId     String?  @map("automation_run_id") // The run that took it
+  uploadBatchId       String?  @map("upload_batch_id") // The same for everything added together
   generationRunId     String?  @unique @map("generation_run_id")
   generationOutputKey String?  @unique @map("generation_output_key")
   generationQa        Json?    @map("generation_qa")
@@ -267,6 +299,8 @@ model Deviation {
   stashItemId  String?   @map("stash_item_id")
   deviationId  String?   @map("deviation_id")
   deviationUrl String?   @map("deviation_url")
+  // A small picture that stays when the files are removed after publishing
+  thumbnailKey String?   @map("thumbnail_key")
   errorMessage String?   @map("error_message")
   // When it last failed. `updatedAt` also moves when a failed post is edited.
   failedAt     DateTime? @map("failed_at")
@@ -287,12 +321,13 @@ model Deviation {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user               User                @relation(fields: [userId], references: [id])
-  automation         Automation?         @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  user               User                    @relation(fields: [userId], references: [id])
+  automation         Automation?             @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  automationRun      AutomationExecutionLog? @relation(fields: [automationRunId], references: [id], onDelete: SetNull)
   files              DeviationFile[]
   saleQueue          SaleQueue?
   subscriptionQueues SubscriptionQueue[]
-  generationRun      GenerationRun?      @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
+  generationRun      GenerationRun?          @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
 
   // The MCP agent key that scheduled the post, if one did
   scheduledByAgentKeyId String?   @map("scheduled_by_agent_key_id")
@@ -308,6 +343,10 @@ model Deviation {
   @@index([status, actualPublishAt]) // For past due recovery queries
   @@index([executionLockId, status]) // For lock cleanup and recovery
   @@index([automationId]) // For automation-related queries
+  @@index([automationRunId])
+  @@index([userId, status, actualPublishAt])
+  @@index([userId, status, publishedAt])
+  @@index([userId, uploadBatchId])
   @@map("deviations")
 }
 
@@ -609,7 +648,8 @@ model SaleQueue {
   id            String          @id @default(uuid())
   userId        String          @map("user_id")
   deviationId   String          @unique @map("deviation_id")
-  pricePresetId String          @map("price_preset_id")
+  pricePresetId String?         @map("price_preset_id") // Empty: the price was typed
+  currency      String          @default("USD")
   price         Int // Calculated price in cents (INT) - either fixed or random from preset range
   status        SaleQueueStatus @default(pending)
 
@@ -629,9 +669,10 @@ model SaleQueue {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  deviation   Deviation   @relation(fields: [deviationId], references: [id], onDelete: Cascade)
-  pricePreset PricePreset @relation(fields: [pricePresetId], references: [id])
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviation   Deviation    @relation(fields: [deviationId], references: [id], onDelete: Cascade)
+  // Restrict: a saved price of a past sale is archived, not deleted
+  pricePreset PricePreset? @relation(fields: [pricePresetId], references: [id], onDelete: Restrict)
 
   @@index([userId, status])
   @@index([status, createdAt])
@@ -788,12 +829,12 @@ model Automation {
   draftSelectionMethod String  @map("draft_selection_method") // "random", "fifo", "lifo"
   stashOnlyByDefault   Boolean @default(false) @map("stash_only_by_default")
 
-  // Subscription workflow configuration. Dry-run is intentionally the default
-  // so a newly created workflow cannot mutate DeviantArt through the browser.
+  // Subscription workflow configuration
   subscriptionTierId          String?  @map("subscription_tier_id")
   subscriptionTierName        String?  @map("subscription_tier_name")
   subscriptionTargetTierNames String[] @default([]) @map("subscription_target_tier_names")
-  subscriptionDryRun          Boolean  @default(true) @map("subscription_dry_run")
+  // Always false. Kept so that older versions still run.
+  subscriptionDryRun          Boolean  @default(false) @map("subscription_dry_run")
 
   // Jitter configuration
   jitterMinSeconds Int @default(0) @map("jitter_min_seconds")
@@ -806,6 +847,13 @@ model Automation {
   // Sale queue integration
   autoAddToSaleQueue Boolean @default(false) @map("auto_add_to_sale_queue")
   saleQueuePresetId  String? @map("sale_queue_preset_id")
+
+  // What an update changed, shown until it is dismissed or the automation is saved
+  notice String?
+
+  // A run asked for with "Run now": how many posts, and its log entry. The publisher clears them.
+  runNowPosts Int?    @map("run_now_posts")
+  runNowLogId String? @map("run_now_log_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -866,7 +914,7 @@ model AutomationScheduleRule {
   automationId String @map("automation_id")
 
   // Rule type
-  type String // "fixed_time", "fixed_interval", "daily_quota"
+  type String // "fixed_time" or "fixed_interval"
 
   // Fixed time fields (e.g., "14:00", "09:30")
   timeOfDay String? @map("time_of_day")
@@ -875,8 +923,9 @@ model AutomationScheduleRule {
   intervalMinutes       Int? @map("interval_minutes")
   deviationsPerInterval Int? @map("deviations_per_interval") // How many to schedule per interval
 
-  // Daily quota fields
-  dailyQuota Int? @map("daily_quota") // Total per day
+  // Only on times that the 2027-01 release made from a daily number: that number. Nothing reads
+  // it but the script that moves typed times to the server's timezone, which must skip these.
+  dailyQuota Int? @map("daily_quota")
 
   // Day of week filter (optional, JSON array like ["monday", "friday"])
   daysOfWeek Json? @map("days_of_week")
@@ -942,6 +991,17 @@ model AutomationExecutionLog {
   id           String @id @default(uuid())
   automationId String @map("automation_id")
 
+  // The planned time. A row of missed ones ends at `plannedUntil`.
+  plannedFor   DateTime  @default(now()) @map("planned_for")
+  plannedUntil DateTime? @map("planned_until")
+  missedCount  Int       @default(0) @map("missed_count")
+
+  // Empty on runs of older versions, which did not keep it
+  requestedCount Int?                  @map("requested_count")
+  outcome        AutomationRunOutcome?
+  reasonCode     AutomationRunReason?  @map("reason_code")
+  isManual       Boolean               @default(false) @map("is_manual")
+
   // Execution details
   executedAt     DateTime @default(now()) @map("executed_at")
   scheduledCount Int      @default(0) @map("scheduled_count") // How many scheduled
@@ -953,7 +1013,9 @@ model AutomationExecutionLog {
 
   automation Automation              @relation(fields: [automationId], references: [id], onDelete: Cascade)
   rule       AutomationScheduleRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  posts      Deviation[]
 
+  @@index([automationId, plannedFor, id])
   @@index([automationId, executedAt])
   @@index([ruleId, executedAt])
   @@map("automation_execution_logs")

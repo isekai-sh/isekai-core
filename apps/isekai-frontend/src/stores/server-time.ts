@@ -16,7 +16,7 @@
  */
 
 import { create } from 'zustand';
-import { config } from '@/lib/api';
+import { config } from '@/lib/api/server';
 import { setServerTimeZone } from '@/lib/timezone';
 
 interface ServerTimeState {
