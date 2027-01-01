@@ -39,10 +39,10 @@ import { PauseBanner } from '@/components/shared/PauseBanner';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { useIsWide } from '@/hooks/use-mobile';
 import { useCounts } from '@/hooks/useCounts';
-import { accountColour } from '@/lib/account-colour';
+import { accountColor } from '@/lib/account-color';
 import { serverZoneName } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
-import { useAccount } from '@/stores/session';
+import { useAccount, useSessionStore } from '@/stores/session';
 import { AccountSwitcher } from './AccountSwitcher';
 import { useScrollMemory } from './useScrollMemory';
 
@@ -90,6 +90,7 @@ function useBadges(): Record<string, Badge | undefined> {
 /** Around every page: menu, account, banner, and the windows that any page can open. */
 export function Frame() {
   const { id, needsReconnect } = useAccount();
+  const accounts = useSessionStore((state) => state.accounts);
   const isWide = useIsWide();
   const badges = useBadges();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -112,7 +113,7 @@ export function Frame() {
       <div
         aria-hidden="true"
         className="fixed inset-x-0 top-0 z-40 h-[3px]"
-        style={{ backgroundColor: accountColour(id) }}
+        style={{ backgroundColor: accountColor(id, accounts) }}
       />
       {isWide && <Sidebar badges={badges} />}
 
