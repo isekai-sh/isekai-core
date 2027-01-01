@@ -52,6 +52,7 @@ Edit `.env` before starting:
 - Replace `SESSION_SECRET` and `ENCRYPTION_KEY` with independently generated values. Use `openssl rand -base64 32` for the session secret and `openssl rand -hex 32` for the encryption key.
 - ComfyUI uploads are limited to 1,000 per API key every 15 minutes. Change it with `COMFYUI_UPLOAD_RATE_LIMIT`.
 - On/off settings accept `true`, `false`, `1` or `0`. An empty value means the default, and any other value stops startup with the setting's name.
+- Set `TZ` to the time zone of the instance, such as `Asia/Jakarta`. All times in the app are in it, for every user. The default is UTC.
 - For local HTTP, set `COOKIE_SECURE=false`. Use `true` with HTTPS.
 - Keep the bundled MinIO settings for local use. `S3_ENDPOINT` is the server-facing address; `S3_PRESIGNED_ENDPOINT` and `S3_PUBLIC_URL` must be reachable by the browser.
 
@@ -59,10 +60,10 @@ Choose the configuration that matches what you want to run:
 
 | Configuration         | Command                                           | Contents                                                                                           |
 | --------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Pinned release images | `docker compose -f docker-compose.prod.yml up -d` | API, frontend, publisher, separate media worker, and data services.                                |
+| Images of one release | `docker compose -f docker-compose.prod.yml up -d` | API, frontend, publisher, separate media worker, and data services. Needs `ISEKAI_VERSION`.        |
 | Build this checkout   | `docker compose up --build -d`                    | API, frontend, publisher, and data services. This file does not include the separate media worker. |
 
-The release configuration uses pinned image digests and does not build your checkout. Its backend applies the migrations bundled in that image at startup. The source-build backend also applies migrations at startup. For source development with thumbnail processing, use the separate media-worker command below.
+The release configuration runs the version in `ISEKAI_VERSION` for all services and does not build your checkout. In both configurations a one-off `migrate` service updates the database before the application services start. See [Deployment](docs/deployment.md) for upgrades, building the images and publishing a release. For source development with thumbnail processing, use the separate media-worker command below.
 
 Default local endpoints:
 
@@ -73,7 +74,7 @@ Default local endpoints:
 | Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)         |
 | MinIO console       | [localhost:9001](http://localhost:9001)                     |
 
-The first successful sign-in becomes the instance administrator. Team onboarding is controlled in Settings. For a remote deployment, configure externally reachable frontend, API, OAuth callback, and storage URLs; replace the bundled development database/storage credentials before exposing the services.
+The first successful sign-in becomes the instance administrator. Team onboarding is controlled in Settings. For a remote deployment, configure externally reachable frontend, API, OAuth callback, and storage URLs; replace the bundled development database/storage credentials before exposing the services. PostgreSQL, Redis, the publisher and the MinIO console answer only on the machine itself unless you [open their ports](docs/deployment.md#ports).
 
 Use the same Compose file for lifecycle commands:
 
@@ -147,7 +148,8 @@ apps/
   isekai-backend/     Express API, authentication, domain routes, job producers
   isekai-publisher/   Publisher/schedulers and separate media-worker entry point
 packages/shared/     Prisma schema/client, types, storage, publishing and token logic
-docs/                Architecture and Mermaid diagrams
+docs/                Architecture with Mermaid diagrams, deployment
+scripts/             Build of the release images
 .context/            Implementation notes and contributor workflows
 ```
 

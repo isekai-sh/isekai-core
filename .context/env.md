@@ -163,6 +163,30 @@ NODE_ENV=development
 
 ---
 
+## Time Zone
+
+```bash
+TZ=UTC                              # Name such as Asia/Jakarta, one zone for the whole instance
+```
+
+The compose files pass it to `migrate`, the API, the publisher and the media worker. There is no setting per user. The database stores UTC.
+
+---
+
+## Compose Files
+
+```bash
+ISEKAI_VERSION=                     # Required by docker-compose.prod.yml, the release for all services
+ISEKAI_IMAGE_PREFIX=ghcr.io/isekai-sh
+POSTGRES_BIND=127.0.0.1             # Also REDIS_BIND, PUBLISHER_HEALTH_BIND, MINIO_CONSOLE_BIND
+REDIS_MAX_MEMORY=256mb              # docker-compose.yml only. When full, Redis refuses writes
+MEMORY_LIMIT_REDIS=512M             # Twice REDIS_MAX_MEMORY
+```
+
+The images set `BUILD_VERSION` and `BUILD_COMMIT`, which `/health` reports. Do not set them yourself. See `docs/deployment.md`.
+
+---
+
 ## Session Configuration
 
 ```bash
@@ -320,6 +344,7 @@ SESSION_MAX_AGE_DAYS=30
 - **postgres** - PostgreSQL database
 - **redis** - Redis cache/sessions
 - **minio** - S3-compatible storage
+- **migrate** - Runs the migrations and ends; the services below wait for it
 - **backend** - Express API server
 - **frontend** - React SPA
 - **publisher** - BullMQ worker
