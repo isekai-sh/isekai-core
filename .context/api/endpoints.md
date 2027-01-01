@@ -54,6 +54,7 @@
 | API Keys       | `/api/api-keys`                  | Session         | API key management           |
 | Agent Keys     | `/api/agent-keys`                | Session         | Keys for MCP agents          |
 | MCP            | `/mcp`                           | Agent Key       | Tools for agents             |
+| Agent Requests | `/api/agent-requests`            | Session         | What agents ask people for   |
 | Review         | `/api/review`                    | Session         | Review management            |
 | Price Presets  | `/api/price-presets`             | Session         | Price preset management      |
 | Sale Queue     | `/api/sale-queue`                | Hybrid          | Sale queue management        |
@@ -875,9 +876,52 @@ that does not work, `403` for an unknown host or Origin (see `MCP_ALLOWED_HOSTS`
 | `list_queue`       | Sale or subscription queue                                                           |
 | `list_presets`     | Tag, description and price presets                                                   |
 
+These change something. Each needs its permission on the key:
+
+| Tool                  | Permission    | What it does                                                                            |
+| --------------------- | ------------- | --------------------------------------------------------------------------------------- |
+| `start_upload`        | `edit`        | Gives a link for each file of a new draft, valid for 30 minutes                         |
+| `finish_upload`       | `edit`        | Checks the files and makes the draft                                                    |
+| `update_posts`        | `edit`        | Changes text, tags, folders and flags of posts that are not published                   |
+| `review_posts`        | `edit`        | Approves images in review, or moves them to the trash                                   |
+| `organize_drafts`     | `edit`        | Keeps drafts, moves them to the trash or restores them                                  |
+| `schedule_posts`      | `schedule`    | Schedules or moves posts, one by one or spread over a range, at least 1 hour ahead      |
+| `unschedule_posts`    | `schedule`    | Makes scheduled posts drafts again                                                      |
+| `queue_sales`         | `schedule`    | Puts published posts up for sale with a price preset                                    |
+| `request_publish_now` | `publish`     | Asks a person to publish posts now. See [Agent Requests](#agent-requests)               |
+| `get_request`         |               | What became of such a request                                                           |
+| `update_automation`   | `automations` | Turns an automation on or off, or replaces its schedule. First run 1 hour later or more |
+
+Tools for several posts take up to 50 and answer `{ done, refused, results }`, with a result or the reason
+of the refusal for each post. The tools with a `request_id` act once for each id. No tool deletes anything
+for good, sends a post again that may be live, or changes members, keys, settings or DeviantArt tokens.
+
 A result is one line of JSON, with `server_timezone`. Times have a UTC offset in server time. Lists take
 `limit` (1 to 50, default 25) and `cursor`, and give `next_cursor` if there is more. A refusal is a result
 with `isError` and a text that says what to do.
+
+---
+
+## Agent Requests
+
+Posts that agents want to publish now (`request_publish_now`). Only the account that the posts belong to
+can see and answer a request, and only with a session: no API key or agent key works here.
+
+| Endpoint                               | What it does                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| `GET /api/agent-requests`              | `{ items, next }`: waiting first, then the newest. Query: `state`, `cursor`, `limit` |
+| `GET /api/agent-requests/count`        | `{ waiting }`, for the navigation                                                    |
+| `POST /api/agent-requests/:id/approve` | Publish all its posts now. Gives the request                                         |
+| `POST /api/agent-requests/:id/refuse`  | Refuse it. Gives the request                                                         |
+
+A request is `{ id, agentName, posts, state, createdAt, expiresAt, decidedBy, text }`. `state` is
+`waiting`, `done` (approved and handed to the publisher; each post has its own state), `refused`,
+`expired` (after 24 hours) or `cancelled`. `text` says why a request ended or cannot be approved.
+
+Approving publishes exactly what the agent asked for. If the text, settings, files or schedule of one
+of its posts changed since, nothing is published, the request is cancelled and the agent has to ask
+again. `409`: changed, answered, cancelled or expired. `429`: the key has used up its posts of the day,
+and the request keeps waiting.
 
 ---
 

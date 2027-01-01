@@ -604,7 +604,12 @@ model ApiKey {
 | `AgentActivity`        | Tool call, kept for 90 days                                                                       |
 | `AgentActivityAccount` | Account that a call touched, with the posts                                                       |
 
-`Deviation.scheduledByAgentKeyId` names the key that scheduled a post. Removing a member deletes their
+`AgentRequest.details` holds what was asked for. For a publish request that is a fingerprint of each post,
+and a request whose posts changed can no longer be approved. `Deviation.trashedFrom` is `review` or `draft`,
+where a restore puts the post back.
+
+`Deviation.scheduledByAgentKeyId` names the key that scheduled a post. It is cleared when a person moves or
+unschedules the post. Removing a member deletes their
 keys and every row about their account in other keys.
 
 ### AdminRole (deprecated - use InstanceUser for SaaS)

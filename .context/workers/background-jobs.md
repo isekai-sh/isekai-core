@@ -22,6 +22,7 @@
 3. Past-Due Recovery (every 10 minutes)
 4. Lock Cleanup (every 30 minutes)
 5. Storage Deletions (every 30 seconds)
+6. Agent Request Expiry (every 5 minutes): marks publish requests that nobody answered within 24 hours
 
 ---
 
