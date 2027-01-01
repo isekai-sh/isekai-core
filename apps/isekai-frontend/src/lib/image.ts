@@ -48,13 +48,18 @@ export interface MediaSize {
 }
 
 /**
- * Width and height of a picture or a video. Empty if the browser cannot read the file or takes
- * too long: it can still be uploaded.
+ * Width and height of a picture or a video. Null for a picture that cannot be opened: every browser
+ * reads these types, so the file is damaged and DeviantArt would refuse it. Empty for a video that
+ * this browser cannot play, or if it takes too long: those can still be uploaded.
  */
-export function sizeOf(source: string, type: string, timeoutMs = 10_000): Promise<MediaSize> {
+export function sizeOf(
+  source: string,
+  type: string,
+  timeoutMs = 10_000
+): Promise<MediaSize | null> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve({}), timeoutMs);
-    const done = (size: MediaSize) => {
+    const done = (size: MediaSize | null) => {
       clearTimeout(timer);
       resolve(size);
     };
@@ -70,7 +75,7 @@ export function sizeOf(source: string, type: string, timeoutMs = 10_000): Promis
     } else {
       const image = new Image();
       image.onload = () => done({ width: image.naturalWidth, height: image.naturalHeight });
-      image.onerror = () => done({});
+      image.onerror = () => done(null);
       image.src = source;
     }
   });

@@ -218,7 +218,7 @@ describe('adding', () => {
     const uploadId = creates()[0].body.uploadId;
     expect(creates()[1].body.uploadId).toBe(uploadId);
     expect(notify).toHaveBeenCalledWith('2 added to Ready', {
-      link: { to: `/posts/ready?upload=${uploadId}`, label: 'Show them' },
+      link: { to: `/posts/ready?upload=${uploadId}&sort=oldest`, label: 'Show them' },
     });
     const complete = sent.find(({ url }) => url === '/uploads/complete')!;
     expect(complete.body).toMatchObject({ width: 800, height: 600 });
@@ -237,6 +237,41 @@ describe('adding', () => {
     const titles = data.posts.map(({ title }) => title);
     expect(titles).toContain(`${'a'.repeat(48)} 1`);
     expect(titles).toContain(`${'a'.repeat(47)} 12`);
+  });
+
+  it('leaves out a damaged picture before it becomes a post', async () => {
+    vi.stubGlobal(
+      'Image',
+      class {
+        naturalWidth = 800;
+        naturalHeight = 600;
+        onload?: () => void;
+        onerror?: () => void;
+        set src(url: string) {
+          queueMicrotask(() => (url === 'blob:picture 2.png' ? this.onerror : this.onload)?.());
+        }
+      }
+    );
+    URL.createObjectURL = vi.fn((file) => `blob:${(file as File).name}`);
+    const { choose, user, data } = setUp();
+    await choose(images(3));
+    expect(await screen.findByText(/1 cannot be used: damaged/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add 2 images' }));
+    await waitFor(() => expect(data.posts).toHaveLength(2));
+    expect(data.posts.map(({ title }) => title)).toEqual(['picture 1', 'picture 3']);
+  });
+
+  it('adds posts in the order of the files, also if a later file is sent faster', async () => {
+    const { choose, user, data } = setUp();
+    storage = (transfer) =>
+      void setTimeout(() => transfer.answer(200), transfer.file.name === 'picture 1.png' ? 80 : 0);
+    await choose(images(6));
+    await user.click(screen.getByRole('button', { name: 'Add 6 images' }));
+    await waitFor(() => expect(data.posts).toHaveLength(6));
+    const byAge = [...data.posts].sort((a, b) => a.addedAt.localeCompare(b.addedAt));
+    expect(byAge.map(({ title }) => title)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((number) => `picture ${number}`)
+    );
   });
 
   it('puts all files in one post, in their order, also after a retry', async () => {

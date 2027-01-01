@@ -33,6 +33,8 @@ const MAX_TITLE = 50;
 
 export type Destination = 'ready' | 'review' | 'schedule' | 'publish';
 
+const DAMAGED = 'It is damaged and cannot be opened.';
+
 /** What the person wants to become of the chosen files. */
 export interface Plan {
   /** `name`: each has the name of its file. Otherwise this text, with a number if there are more. */
@@ -84,7 +86,7 @@ export const useUploads = create<Uploads>(() => ({ chosen: null, running: [] }))
 interface Hidden {
   file: File;
   type: string;
-  size: Promise<MediaSize> | null;
+  size: Promise<MediaSize | null> | null;
   target: UploadTarget | null;
   postId: string | null;
   /** The server did not answer, so there may be a post already */
@@ -305,10 +307,10 @@ function nextJob(): Job | null {
       if (active.has(file.id)) continue;
       if (canTransfer && file.state === 'waiting') return { upload, file, kind: 'transfer' };
       if (canAttach && file.state === 'sent' && upload.plan) {
-        // The files of one post are added in their order
+        // In the order of the files, or a series would go out as 3, 1, 2
         const earlier = upload.files.slice(0, upload.files.indexOf(file));
         const isItsTurn = earlier.every(({ state }) => state === 'added' || state === 'failed');
-        if (!upload.plan.isOnePost || isItsTurn) return { upload, file, kind: 'attach' };
+        if (isItsTurn) return { upload, file, kind: 'attach' };
       }
     }
   }
@@ -335,12 +337,26 @@ function start({ upload, file, kind }: Job): void {
     });
 }
 
+/** Before Add it leaves the list, like a file of a wrong type. Afterwards `attach` reports it. */
+function refuseDamaged(uploadId: string, fileId: string): void {
+  const upload = findUpload(uploadId);
+  const file = upload?.files.find(({ id }) => id === fileId);
+  if (!upload || !file || upload.plan) return;
+  forget([file]);
+  update(uploadId, (before) => ({
+    ...before,
+    files: before.files.filter(({ id }) => id !== fileId),
+    refused: [...before.refused, { name: file.name, short: 'damaged', text: DAMAGED }],
+  }));
+}
+
 async function transfer(uploadId: string, fileId: string): Promise<void> {
   const own = hidden.get(fileId)!;
   const { preview } = findUpload(uploadId)!.files.find(({ id }) => id === fileId)!;
   own.transfer = new AbortController();
   updateFile(uploadId, fileId, { state: 'sending', progress: 0 });
   own.size ??= sizeOf(preview, own.type);
+  void own.size.then((size) => size === null && refuseDamaged(uploadId, fileId));
   const target = await uploads.start({
     filename: own.file.name,
     contentType: own.type,
@@ -410,6 +426,11 @@ async function attach(uploadId: string, fileId: string): Promise<void> {
   const own = hidden.get(fileId)!;
   const upload = findUpload(uploadId)!;
   updateFile(uploadId, fileId, { state: 'adding' });
+  const size = await own.size;
+  if (size === null) {
+    updateFile(uploadId, fileId, { state: 'failed', error: DAMAGED });
+    return;
+  }
   const sharing = upload.plan!.isOnePost ? upload.files.map(({ id }) => hidden.get(id)!) : [own];
   const postId =
     sharing.find((one) => one.postId)?.postId ?? (await createPost(upload, fileId, sharing));
@@ -426,7 +447,7 @@ async function attach(uploadId: string, fileId: string): Promise<void> {
       originalFilename: own.file.name,
       mimeType: own.type,
       fileSize: own.file.size,
-      ...(await own.size),
+      ...size,
     });
   } catch (error) {
     // It is safe to repeat, unless the server refused this transfer: then the file is sent again
