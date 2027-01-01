@@ -26,6 +26,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
+import { inspect } from 'node:util';
 import type { Express } from 'express';
 import type { Store } from 'express-session';
 import { Redis } from 'ioredis';
@@ -239,13 +240,14 @@ describe.skipIf(!isConfigured)('accounts', () => {
   let closeAll: () => Promise<unknown>;
   let createApp: (options: { sessionStore: Store }) => Express;
   let deviantArt: ReturnType<typeof fakeDeviantArt>;
+  const logged: string[] = [];
   /** The tokens that DeviantArt was called with */
   const tokens: string[] = [];
   const open: { server: Server; store: Store }[] = [];
 
   beforeAll(async () => {
-    for (const method of ['error', 'warn', 'log'] as const) {
-      vi.spyOn(console, method).mockImplementation(() => {});
+    for (const method of ['error', 'warn', 'log', 'info'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => void logged.push(inspect(args)));
     }
     s3 = await startFakeS3();
     Object.assign(process.env, s3.env);
@@ -596,6 +598,7 @@ describe.skipIf(!isConfigured)('accounts', () => {
       await addAccount('yuki');
       await fillKenji();
       tokens.length = 0;
+      logged.length = 0;
     }
 
     const isForAdmins = ({ path }: AppRoute) => /^\/api\/(admin|cache)(\/|$)/.test(path);
@@ -657,6 +660,10 @@ describe.skipIf(!isConfigured)('accounts', () => {
             statuses: [403],
           });
         }
+        expect({ name, logs: logged.filter((line) => line.includes(SECRET)) }).toEqual({
+          name,
+          logs: [],
+        });
         const after = await traces();
         expect({
           name,
@@ -671,6 +678,13 @@ describe.skipIf(!isConfigured)('accounts', () => {
         // The same calls do work for who may make them, or the test above would say nothing
         const usedTokens = tokens.splice(0).length > 0;
         const own = await callAs(isForAdmins(route) ? 'mira' : 'kenji', route, body);
+        // Nobody gets to see a token, not even its own account or the log
+        const isToken = (text: string) => /(token|refresh)-(mira|kenji|yuki)/.test(text);
+        const said = [...answers, ...own].map(({ text }) => text);
+        expect({ name, tokens: [...said, ...logged].filter(isToken) }).toEqual({
+          name,
+          tokens: [],
+        });
         const isOther = ({ status, text }: (typeof own)[number], index: number) =>
           status < 300 && text !== answers[index].text;
         const hasWorked = own.some(({ status, told }) => status < 300 && told.length > 0);
@@ -690,6 +704,17 @@ describe.skipIf(!isConfigured)('accounts', () => {
       // Such a route needs an entry in BODIES, QUERIES or SETUPS
       expect(unreached).toEqual([]);
     }, 600_000);
+
+    it('answers each of many requests at once for the account it names', async () => {
+      await reset();
+      const names = Array.from({ length: 60 }, (_, index) => ['mira', 'kenji', 'yuki'][index % 3]);
+      const answers = await Promise.all(
+        names.map((name) => browser.get('/api/posts?tab=review', uuid(name)))
+      );
+      expect(answers.map(({ status, body }) => [status, body.total])).toEqual(
+        names.map((name) => [200, name === 'kenji' ? 1 : 0])
+      );
+    });
   });
 
   describe.each(['redis', 'postgres'] as const)('sessions in %s', (choice) => {
