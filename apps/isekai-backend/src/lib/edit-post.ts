@@ -34,6 +34,8 @@ export type PostChanges = Partial<
     | 'allowFreeDownload'
     | 'isAiGenerated'
     | 'noAi'
+    | 'addWatermark'
+    | 'displayResolution'
     | 'uploadMode'
   >
 >;

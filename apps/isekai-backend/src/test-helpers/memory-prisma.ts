@@ -25,15 +25,20 @@ import { randomUUID } from 'crypto';
 
 export type Row = Record<string, any>;
 
-/** Relations by table and field: the other table, its key for `many`, or the own key. */
-const RELATIONS: Record<string, Record<string, { table: string; many?: string; one?: string }>> = {
+/** Relations by table and field: the other table, its key for `many` or `single`, or the own key. */
+const RELATIONS: Record<
+  string,
+  Record<string, { table: string; many?: string; single?: string; one?: string }>
+> = {
   deviation: {
     files: { table: 'deviationFile', many: 'deviationId' },
     subscriptionQueues: { table: 'subscriptionQueue', many: 'deviationId' },
     user: { table: 'user', one: 'userId' },
     automation: { table: 'automation', one: 'automationId' },
     scheduledByAgentKey: { table: 'agentKey', one: 'scheduledByAgentKeyId' },
+    saleQueue: { table: 'saleQueue', single: 'deviationId' },
   },
+  user: { automations: { table: 'automation', many: 'userId' } },
   deviationFile: { variants: { table: 'deviationFileVariant', many: 'deviationFileId' } },
   agentKey: {
     creator: { table: 'user', one: 'userId' },
@@ -56,6 +61,7 @@ const DEFAULTS: Record<string, () => Row> = {
     retryCount: 0,
   }),
   deviationFile: () => ({ publishState: 'pending', sortOrder: 0 }),
+  subscriptionQueue: () => ({ status: 'pending', dryRun: true, targetTierNames: [], attempts: 0 }),
   agentRequest: () => ({ state: 'waiting', postIds: [] }),
   automationScheduleRule: () => ({ enabled: true, priority: 0 }),
   storageDeletion: () => ({ attempts: 0, nextAttemptAt: new Date() }),
@@ -65,6 +71,7 @@ const comparable = (value: unknown) => (value instanceof Date ? value.getTime() 
 
 const OPERATORS: Record<string, (value: any, operand: any) => boolean> = {
   in: (value, operand) => operand.includes(value),
+  equals: (value, operand) => JSON.stringify(value) === JSON.stringify(operand),
   gt: (value, operand) => value !== null && value > operand,
   gte: (value, operand) => value !== null && value >= operand,
   lt: (value, operand) => value !== null && value < operand,
@@ -82,6 +89,7 @@ export function createMemoryPrisma() {
     const relation = RELATIONS[table]?.[field];
     if (!relation) return undefined;
     const rows = rowsOf(relation.table);
+    if (relation.single) return rows.find((other) => other[relation.single!] === row.id) ?? null;
     return relation.many
       ? rows.filter((other) => other[relation.many!] === row.id)
       : (rows.find((other) => other.id === row[relation.one!]) ?? null);
@@ -91,7 +99,9 @@ export function createMemoryPrisma() {
     return Object.entries(where).every(([field, condition]) => {
       if (condition === undefined) return true;
       if (field === 'OR') return condition.some((option: Row) => matches(table, row, option));
-      if (field === 'NOT') return !matches(table, row, condition);
+      if (field === 'NOT') {
+        return ![condition].flat().some((option: Row) => matches(table, row, option));
+      }
       if (field === 'AND') {
         return [condition].flat().every((option: Row) => matches(table, row, option));
       }
@@ -101,7 +111,11 @@ export function createMemoryPrisma() {
       if (others !== undefined) {
         const other = RELATIONS[table][field].table;
         if (!Array.isArray(others)) return matches(other, others, condition);
-        return !others.some((item: Row) => matches(other, item, condition.none));
+        const { some, none } = condition;
+        return (
+          (!some || others.some((item: Row) => matches(other, item, some))) &&
+          (!none || !others.some((item: Row) => matches(other, item, none)))
+        );
       }
       const value = row[field] ?? null;
       if (condition === null || typeof condition !== 'object' || condition instanceof Date) {

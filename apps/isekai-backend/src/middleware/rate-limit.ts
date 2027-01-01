@@ -17,23 +17,8 @@
 
 import { envFlag } from '@isekai/shared/env';
 import rateLimit from 'express-rate-limit';
-import RedisStore from 'rate-limit-redis';
 import { RedisClientManager } from '../lib/redis-client.js';
-
-/** Counts in Redis. Without it these requests get a 503, like the queue they add jobs to. */
-function createRedisStore(prefix: string): RedisStore {
-  const store = new RedisStore({
-    sendCommand: (...args: [string, ...(string | Buffer | number)[]]) =>
-      RedisClientManager.getConnection().call(...args) as any,
-    prefix,
-  });
-  // The store loads its scripts right away. If Redis is not there yet, it loads them again with
-  // the first request, but the failed first try would end the process.
-  for (const script of [store.incrementScriptSha, store.getScriptSha]) {
-    Promise.resolve(script).catch(() => {});
-  }
-  return store;
-}
+import { AppError } from './error.js';
 
 /** The same shape as every other error of the API. */
 const tooMany = (message: string) => ({ error: 'Too Many Requests', message });
@@ -80,32 +65,39 @@ export const apiKeyCreationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Schedule/publish rate limit - 50 operations per minute
-export const scheduleRateLimit = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 50,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
-    return req.user?.id;
-  },
-  store: createRedisStore('rl:schedule:'),
-  message: tooMany('Too many scheduling requests. Try again in a minute.'),
-  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
-});
+const POSTS_PER_MINUTE = 600;
+const MINUTE_MS = 60 * 1000;
 
-// Batch operations rate limit - 30 operations per 5 minutes
-export const batchRateLimit = rateLimit({
-  windowMs: 5 * 60 * 1000, // 5 minutes
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
-    return req.user?.id;
-  },
-  store: createRedisStore('rl:batch:'),
-  message: tooMany('Too many batch requests. Try again in a few minutes.'),
-  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
-});
+/** Adds the posts if they fit. Otherwise returns how long the minute still lasts. */
+const ADD_POSTS = `
+  local used = redis.call('INCRBY', KEYS[1], ARGV[1])
+  if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+  if used <= tonumber(ARGV[2]) then return 0 end
+  redis.call('DECRBY', KEYS[1], ARGV[1])
+  return math.max(1, redis.call('PTTL', KEYS[1]))`;
+
+/**
+ * The limit for people who send posts to DeviantArt or give them a time: by account and by the
+ * number of posts, so a selection of 500 fits. A request that does not fit changes nothing.
+ * Agents have the limits of their key. Without Redis this is a 503, like the queue behind it.
+ */
+export async function limitPosts(userId: string, posts = 1): Promise<void> {
+  if (posts === 0 || envFlag('DISABLE_RATE_LIMIT', false)) return;
+  const waitMs = Number(
+    await RedisClientManager.getConnection().eval(
+      ADD_POSTS,
+      1,
+      `limit:posts:${userId}`,
+      posts,
+      POSTS_PER_MINUTE,
+      MINUTE_MS
+    )
+  );
+  if (waitMs === 0) return;
+  const seconds = Math.ceil(waitMs / 1000);
+  throw new AppError(
+    429,
+    `That is more than ${POSTS_PER_MINUTE} posts in a minute. Try again in ${seconds} seconds.`,
+    { code: 'limit', retryAfterSeconds: seconds }
+  );
+}

@@ -34,7 +34,7 @@ beforeAll(async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const { createSessionStore } = await import('./lib/session-store.js');
   const { healthRouter } = await import('./routes/health.js');
-  const { scheduleRateLimit } = await import('./middleware/rate-limit.js');
+  const { limitPosts } = await import('./middleware/rate-limit.js');
   const { scheduleDeviation } = await import('./queues/deviation-publisher.js');
   const { errorHandler } = await import('./middleware/error.js');
 
@@ -44,7 +44,10 @@ beforeAll(async () => {
     await scheduleDeviation('post', 'user', new Date());
     res.json({});
   });
-  app.post('/limited', scheduleRateLimit, (_req, res) => void res.json({}));
+  app.post('/limited', async (_req, res) => {
+    await limitPosts('user');
+    res.json({});
+  });
   app.use(
     session({
       store: await createSessionStore(),

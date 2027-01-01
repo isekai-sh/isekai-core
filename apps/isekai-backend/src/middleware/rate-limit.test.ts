@@ -28,7 +28,7 @@ vi.mock('../lib/redis-client.js', () => ({
   },
 }));
 
-// Mock express-rate-limit and rate-limit-redis
+// Mock express-rate-limit
 const mockRateLimit = vi.fn((config: any) => {
   // Return middleware that executes config functions for testing
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -59,18 +59,6 @@ vi.mock('express-rate-limit', () => ({
   default: mockRateLimit,
 }));
 
-vi.mock('rate-limit-redis', () => ({
-  default: class MockRedisStore {
-    constructor(config: any) {
-      // Expose config for testing
-      this.sendCommand = config.sendCommand;
-      this.prefix = config.prefix;
-    }
-    sendCommand: any;
-    prefix: string;
-  },
-}));
-
 describe('rate-limit middleware', () => {
   const originalEnv = process.env;
 
@@ -92,7 +80,7 @@ describe('rate-limit middleware', () => {
     await import('./rate-limit.js');
 
     const messages = mockRateLimit.mock.calls.map(([config]) => config.message);
-    expect(messages).toHaveLength(6);
+    expect(messages).toHaveLength(4);
     for (const message of messages) {
       expect(message).toEqual({ error: 'Too Many Requests', message: expect.any(String) });
     }
@@ -133,157 +121,35 @@ describe('rate-limit middleware', () => {
     });
   });
 
-  describe('scheduleRateLimit', () => {
-    it('should use user ID as key when authenticated', async () => {
-      const { scheduleRateLimit } = await import('./rate-limit.js');
+  describe('limitPosts', () => {
+    it('counts posts by account, and says how long to wait', async () => {
+      const { limitPosts } = await import('./rate-limit.js');
+      const run = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(12_300);
+      mockGetConnection.mockReturnValue({ eval: run });
 
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-123' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect((mockReq as any).__rateLimitKey).toBe('user-123');
+      await limitPosts('artist', 100);
+      expect(run).toHaveBeenCalledWith(
+        expect.any(String),
+        1,
+        'limit:posts:artist',
+        100,
+        600,
+        60_000
+      );
+      await expect(limitPosts('artist', 100)).rejects.toMatchObject({
+        statusCode: 429,
+        code: 'limit',
+        details: { retryAfterSeconds: 13 },
+      });
+      await limitPosts('artist', 0);
+      expect(run).toHaveBeenCalledTimes(2);
     });
 
-    it('should not set custom key when user is not authenticated', async () => {
-      const { scheduleRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: undefined,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect((mockReq as any).__rateLimitKey).toBeUndefined();
-    });
-
-    it('should call Redis through store sendCommand', async () => {
-      const { scheduleRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-123' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockGetConnection).toHaveBeenCalled();
-      expect(mockRedisCall).toHaveBeenCalledWith('GET', 'test-key');
-    });
-
-    it('should skip rate limiting when DISABLE_RATE_LIMIT is true', async () => {
+    it('can be turned off', async () => {
       process.env.DISABLE_RATE_LIMIT = 'true';
-
-      const { scheduleRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-123' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockNext).toHaveBeenCalled();
-    });
-
-    it('should not skip rate limiting when DISABLE_RATE_LIMIT is false', async () => {
-      process.env.DISABLE_RATE_LIMIT = 'false';
-
-      const { scheduleRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-123' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockRedisCall).toHaveBeenCalled();
-    });
-  });
-
-  describe('batchRateLimit', () => {
-    it('should use user ID as key when authenticated', async () => {
-      const { batchRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-456' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect((mockReq as any).__rateLimitKey).toBe('user-456');
-    });
-
-    it('should not set custom key when user is not authenticated', async () => {
-      const { batchRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: undefined,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect((mockReq as any).__rateLimitKey).toBeUndefined();
-    });
-
-    it('should call Redis through store sendCommand', async () => {
-      const { batchRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-456' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockGetConnection).toHaveBeenCalled();
-      expect(mockRedisCall).toHaveBeenCalledWith('GET', 'test-key');
-    });
-
-    it('should skip rate limiting when DISABLE_RATE_LIMIT is true', async () => {
-      process.env.DISABLE_RATE_LIMIT = 'true';
-
-      const { batchRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-456' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockNext).toHaveBeenCalled();
-    });
-
-    it('should not skip rate limiting when DISABLE_RATE_LIMIT is false', async () => {
-      process.env.DISABLE_RATE_LIMIT = 'false';
-
-      const { batchRateLimit } = await import('./rate-limit.js');
-
-      const mockReq: Partial<Request> = {
-        user: { id: 'user-456' } as any,
-      };
-      const mockRes: Partial<Response> = {};
-      const mockNext = vi.fn();
-
-      await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
-
-      expect(mockRedisCall).toHaveBeenCalled();
+      const { limitPosts } = await import('./rate-limit.js');
+      await limitPosts('artist', 1000);
+      expect(mockGetConnection).not.toHaveBeenCalled();
     });
   });
 });
