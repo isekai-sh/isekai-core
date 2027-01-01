@@ -167,6 +167,14 @@ and their next runs are calculated again within a minute, none in the past. Leav
 - `development` - Dev mode, verbose logging
 - `production` - Prod mode, HTTPS enforcement, secure cookies
 
+```bash
+MCP_ALLOWED_HOSTS=                  # isekai.example.com,192.0.2.10
+```
+
+More host names for the MCP endpoint, without `http://` and port. `localhost` and the hosts of
+`FRONTEND_URL` and `DEVIANTART_REDIRECT_URI` always work. A request to another host, or from a website on
+another host, gets a 403.
+
 ---
 
 ## Time Zone

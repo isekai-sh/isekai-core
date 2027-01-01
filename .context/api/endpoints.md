@@ -53,6 +53,7 @@
 | Cache          | `/api/cache`                     | Session         | Cache management             |
 | API Keys       | `/api/api-keys`                  | Session         | API key management           |
 | Agent Keys     | `/api/agent-keys`                | Session         | Keys for MCP agents          |
+| MCP            | `/mcp`                           | Agent Key       | Tools for agents             |
 | Review         | `/api/review`                    | Session         | Review management            |
 | Price Presets  | `/api/price-presets`             | Session         | Price preset management      |
 | Sale Queue     | `/api/sale-queue`                | Hybrid          | Sale queue management        |
@@ -852,6 +853,31 @@ An activity row is `{ id, tool, result, message, createdAt, finishedAt, accounts
 avatarUrl, postIds, refusedPostIds }] }`. `result` is `running`, `done`, `partial`, `refused` or
 `failed`. A covered artist sees only calls that touched their account and only their part of them;
 `result` and `message` are `null` if the call also touched others.
+
+---
+
+## MCP
+
+`POST /mcp` with `Authorization: Bearer <agent key>`. Streamable HTTP in the 2026-07-28 protocol, without
+sessions; clients that start with the 2025 handshake work too. Answers that are not MCP: `401` for a key
+that does not work, `403` for an unknown host or Origin (see `MCP_ALLOWED_HOSTS`), `429` after 30 wrong keys,
+`405` for `GET` and `DELETE`, `413` above 1 MB.
+
+| Tool               | What it gives                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `list_accounts`    | Covered accounts with connection and posts by status, and what the key may do        |
+| `get_overview`     | Failures, posts that may be live, accounts to reconnect, queues, next posts and runs |
+| `search_posts`     | Short rows by account, status, curation, text, tag, folder and date                  |
+| `get_post`         | One post in full with its error, files and queues                                    |
+| `view_image`       | One file as a JPEG of at most 1024 pixels and 600 KB                                 |
+| `list_folders`     | Gallery folders of one account, from DeviantArt                                      |
+| `list_automations` | Automations with rules, next and last run                                            |
+| `list_queue`       | Sale or subscription queue                                                           |
+| `list_presets`     | Tag, description and price presets                                                   |
+
+A result is one line of JSON, with `server_timezone`. Times have a UTC offset in server time. Lists take
+`limit` (1 to 50, default 25) and `cursor`, and give `next_cursor` if there is more. A refusal is a result
+with `isError` and a text that says what to do.
 
 ---
 

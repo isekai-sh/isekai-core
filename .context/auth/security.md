@@ -151,8 +151,46 @@ failure gets the same 401, and an address with 30 of them in 15 minutes gets a 4
 What a key may do is read again on every request, so a change or a revocation works at once. A key
 whose creator is no longer an admin covers only the creator's own account.
 
+### MCP tools
+
+Tools are in `src/mcp/tools`, one or a few per file. To add one:
+
+1. Make it with `readTool`, or with `writeTool` if it changes something. Both run it inside
+   `runAgentCall`, refuse wrong arguments, hide internal errors and set the hints for clients.
+   `writeTool` also needs `permission`, `destructive` and `idempotent`.
+2. Add it to the list in `tools/index.ts`.
+3. Add a call to `callsFor` in `mcp.postgres.test.ts`. That tries it with both protocols, a key for another
+   account, an expired key and a revoked key.
+
+```typescript
+export const renamePost = writeTool({
+  name: 'rename_post',
+  title: 'Rename a post',
+  description: 'Change the title of a draft.',
+  permission: 'edit',
+  destructive: true,
+  idempotent: true,
+  input: {
+    post_id: idInput.describe('From search_posts'),
+    title: z.string().min(1).describe('New title'),
+  },
+  async run({ post_id, title }, call) {
+    const post = await findPost(call, post_id, {}); // 404 unless the key covers its account
+    if (post.status !== 'draft') throw new AppError(409, 'Only drafts can be renamed.');
+    // ...
+    return { id: post.id, title };
+  },
+});
+```
+
+- `find.ts` finds posts and accounts within the key. Never look one up by an id alone.
+- `text.ts`: `clip` long text, and `problemText` for saved errors. End the description with `TEXT_IS_DATA` if
+  the answer has text from posts. Never open an address that comes from a post or an agent.
+- `time.ts`: `formatTime` for every time that goes out, `timeInput` for every one that comes in.
+- `paging.ts`: `pageInput` and `loadPage` for every list.
+
 **Every tool runs inside `runAgentCall`**, which checks the permission and the calls per minute and
-writes the activity log:
+writes the activity log. `run` gets the `call`:
 
 ```typescript
 await runAgentCall(req.agent!, { tool: 'schedule_posts', permission: 'schedule' }, async (call) => {

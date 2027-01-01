@@ -498,6 +498,32 @@ describe('validateEnv', () => {
     });
   });
 
+  describe('MCP_ALLOWED_HOSTS', () => {
+    it.each([
+      [undefined, []],
+      ['', []],
+      [
+        'isekai.example.com, 192.0.2.10,,[FD00::1]',
+        ['isekai.example.com', '192.0.2.10', '[fd00::1]'],
+      ],
+    ])('reads %j', async (value, hosts) => {
+      process.env = { ...validEnv, ...(value === undefined ? {} : { MCP_ALLOWED_HOSTS: value }) };
+      const { validateEnv } = await import('./env.js');
+      expect(validateEnv().MCP_ALLOWED_HOSTS).toEqual(hosts);
+      expect(processExitSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['http://isekai.example.com', 'isekai.example.com:4000', '*'])(
+      'refuses %j',
+      async (value) => {
+        process.env = { ...validEnv, MCP_ALLOWED_HOSTS: value };
+        const { validateEnv } = await import('./env.js');
+        validateEnv();
+        expect(processExitSpy).toHaveBeenCalledWith(1);
+      }
+    );
+  });
+
   describe('complex scenarios', () => {
     it('should handle all configuration options at once', async () => {
       process.env = {

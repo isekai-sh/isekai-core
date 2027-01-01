@@ -59,6 +59,7 @@ import { trackRequests } from './lib/request-drain.js';
 import { closeProducerQueues } from './queues/queue.js';
 import { startHealthReporter } from './lib/health-reporter.js';
 import { env } from './lib/env.js';
+import { createMcpEndpoint, mcpHosts } from './mcp/endpoint.js';
 
 const PORT = env.PORT;
 /** How long the first requests may wait for Redis. Without it the API starts anyway. */
@@ -78,6 +79,10 @@ async function startServer() {
   // Trust proxy - required when running behind a reverse proxy/load balancer
   // This allows Express to correctly read client IP from X-Forwarded-* headers
   app.set('trust proxy', 1);
+
+  // MCP for agents. Before CORS and the body parsers: it has its own Origin check and reads the
+  // body only after the sign-in
+  app.use('/mcp', createMcpEndpoint({ hosts: mcpHosts(env) }));
 
   // CORS configuration
   const allowedOrigins = [
