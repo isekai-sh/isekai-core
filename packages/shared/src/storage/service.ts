@@ -180,7 +180,10 @@ export class S3StorageService implements StorageService {
       ContentLength: contentLength,
     });
     // Use presignedClient which may have a browser-accessible endpoint
-    return getSignedUrl(this.presignedClient, command, { expiresIn });
+    // The type has to be named to be part of the signature. Without it a link for a picture would
+    // also store a web page, under the address of the bucket.
+    const signableHeaders = new Set(['content-type']);
+    return getSignedUrl(this.presignedClient, command, { expiresIn, signableHeaders });
   }
 
   getPublicUrl(key: string): string {

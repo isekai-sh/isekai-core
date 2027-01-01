@@ -441,7 +441,16 @@ describe.skipIf(!isConfigured)('posts', () => {
     expect((await api('GET', `/${id}`)).code).toBe(404);
     expect((await api('PATCH', `/${id}`, { version: day(1).toISOString() })).code).toBe(404);
 
-    session = { accounts: [{ userId: 'artist' }, { userId: 'other' }] };
+    const signedIn = (userId: string, addedAt: Date) => ({
+      userId,
+      addedAt: addedAt.toISOString(),
+    });
+    const now = new Date();
+    // The login of the other one is too long ago
+    session = { accounts: [signedIn('artist', now), signedIn('other', day(-400))] };
+    expect((await api('GET', `/${id}`)).code).toBe(404);
+
+    session = { accounts: [signedIn('artist', now), signedIn('other', now)] };
     const { code, body } = await api('GET', `/${id}`);
     expect(code).toBe(409);
     expect(body).toMatchObject({ code: 'other_account', accountId: 'other' });

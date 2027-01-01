@@ -36,6 +36,8 @@ import { normalizeComfyBaseUrl, validateGenerationWorkflow } from '../lib/genera
 import { queueGenerationRunNonFatal } from '../queues/generation.js';
 
 const router = Router();
+/** Each image is a run with its own row, so a number without an end would stop the server */
+const MAX_IMAGES = 10_000;
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
 const DAYS = [
   'sunday',
@@ -64,9 +66,9 @@ const recipeSchema = z
       .enum(['manual', 'inventory', 'scheduled_inventory', 'scheduled_batch'])
       .default('manual'),
     outputPolicy: z.enum(['manual_review', 'direct_to_draft']).default('manual_review'),
-    lowWatermark: z.number().int().min(0).default(5),
-    targetStock: z.number().int().min(0).default(10),
-    scheduledQuantity: z.number().int().min(1).default(1),
+    lowWatermark: z.number().int().min(0).max(MAX_IMAGES).default(5),
+    targetStock: z.number().int().min(0).max(MAX_IMAGES).default(10),
+    scheduledQuantity: z.number().int().min(1).max(MAX_IMAGES).default(1),
     scheduleTime: z
       .string()
       .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
@@ -184,6 +186,7 @@ async function requireComfyAnswer(connection: { baseUrl: string; unreachableSinc
 async function readComfyLogs(baseUrl: string) {
   try {
     const response = await fetch(`${baseUrl}/internal/logs/raw`, {
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {
@@ -216,6 +219,7 @@ function queueLength(value: unknown, key: 'queue_running' | 'queue_pending'): nu
 async function readComfyQueue(baseUrl: string) {
   try {
     const response = await fetch(`${baseUrl}/queue`, {
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {
@@ -592,7 +596,9 @@ router.post('/recipes/:id/run', async (req, res) => {
   const recipe = await requireOwnedRecipe(req.params.id, req.user!.id);
   if (!recipe.connection.enabled) throw new AppError(409, 'The ComfyUI connection is disabled');
 
-  const { quantity } = z.object({ quantity: z.number().int().min(1).default(1) }).parse(req.body);
+  const { quantity } = z
+    .object({ quantity: z.number().int().min(1).max(MAX_IMAGES).default(1) })
+    .parse(req.body);
   await requireComfyAnswer(recipe.connection);
 
   const runs = await createRuns(recipe, quantity, 'manual');
@@ -694,9 +700,11 @@ router.get('/runs/:id/report', async (req, res) => {
     const promptId = encodeURIComponent(run.comfyPromptId);
     const [historyResponse, queueResponse, logs] = await Promise.all([
       fetch(`${run.recipe.connection.baseUrl}/history/${promptId}`, {
+        redirect: 'manual',
         signal: AbortSignal.timeout(5000),
       }),
       fetch(`${run.recipe.connection.baseUrl}/queue`, {
+        redirect: 'manual',
         signal: AbortSignal.timeout(5000),
       }),
       readComfyLogs(run.recipe.connection.baseUrl),

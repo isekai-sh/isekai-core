@@ -300,8 +300,6 @@ services:
       VITE_API_URL: ${VITE_API_URL:-http://localhost:4000/api}
       VITE_DEVIANTART_CLIENT_ID: ${DEVIANTART_CLIENT_ID}
       VITE_S3_PUBLIC_URL: ${S3_PUBLIC_URL:-http://localhost:9000/isekai-uploads}
-    env_file:
-      - .env
     depends_on:
       migrate:
         condition: service_completed_successfully

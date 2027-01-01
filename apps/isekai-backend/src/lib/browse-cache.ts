@@ -23,7 +23,8 @@ const CACHE_TTL_MINUTES = 10; // Fresh cache duration for API data (10 minutes)
 const STALE_TTL_MINUTES = 120; // Max stale cache for fallback on rate limit (2 hours)
 
 // Browse modes that require per-user caching
-const PER_USER_MODES = ['home', 'following'];
+// What a gallery shows of its tiers depends on who asks
+const PER_USER_MODES = ['home', 'following', 'user-gallery'];
 
 export interface BrowseCacheParams {
   mode: string;
@@ -59,8 +60,9 @@ export function generateCacheKey(params: BrowseCacheParams, userId?: string): st
   const { mode, source, tag, topic, username, keywords, mature, offset } = params;
 
   if (isPerUserMode(mode) && userId) {
-    // Per-user cache: browse:{userId}:{mode}:{source}:{mature}:{offset}
-    return `browse:${userId}:${mode}:${source}:${mature}:${offset}`;
+    // Per-user cache: browse:{userId}:{mode}[:{username}]:{source}:{mature}:{offset}
+    const whose = username ? `:${username}` : '';
+    return `browse:${userId}:${mode}${whose}:${source}:${mature}:${offset}`;
   }
 
   // Global cache: browse:global:{mode}:{source}:{tag}:{topic}:{username}:{keywords}:{mature}:{offset}

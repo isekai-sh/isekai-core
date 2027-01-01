@@ -226,6 +226,7 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
         try {
           response = await fetch(`${baseUrl}/prompt`, {
             method: 'POST',
+            redirect: 'manual',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt: workflow,

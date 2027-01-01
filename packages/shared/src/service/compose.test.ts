@@ -91,6 +91,16 @@ describe.each(['docker-compose.yml', 'docker-compose.prod.yml'])('%s', (path) =>
     expect(open.sort()).toEqual(['4000', '80', '9000']);
   });
 
+  it('tells the web server of the pages nothing that is secret', () => {
+    const frontend = services.get('frontend')!;
+    expect(frontend).not.toContain('env_file');
+    expect(frontend.match(/^ {6}[A-Z0-9_]+(?=:)/gm)!.map((name) => name.trim())).toEqual([
+      'VITE_API_URL',
+      'VITE_DEVIANTART_CLIENT_ID',
+      'VITE_S3_PUBLIC_URL',
+    ]);
+  });
+
   it('gives one TZ to everything that runs our code', () => {
     for (const name of ['migrate', ...apps.filter((app) => app !== 'frontend')]) {
       expect(services.get(name), name).toContain('TZ: ${TZ:-UTC}');

@@ -97,6 +97,10 @@ router.post('/invalidate', async (req, res) => {
     if (!pattern || typeof pattern !== 'string') {
       return res.status(400).json({ error: 'Pattern is required' });
     }
+    // Redis also holds the logins and the jobs that publish
+    if (!/^(isekai|browse):/.test(pattern)) {
+      return res.status(400).json({ error: 'Only keys of the cache: isekai:... or browse:...' });
+    }
 
     const deletedCount = await RedisCache.invalidate(pattern);
 

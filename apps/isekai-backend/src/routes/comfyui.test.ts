@@ -298,28 +298,31 @@ describe('comfyui routes', () => {
       await expect(callUploadRoute(req, res)).rejects.toThrow('File size exceeds 50MB limit');
     });
 
-    it('should reject invalid tags format', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        file: {
-          originalname: 'test.jpg',
-          mimetype: 'image/jpeg',
-          size: 1024,
-          buffer: Buffer.from('image'),
-        },
-        body: {
-          tags: 'not-json-array',
-        },
-      });
-      const res = createMockResponse();
+    it.each(['not-json-array', '{"a":1}', '[1]', 'null'])(
+      'should reject tags like %s',
+      async (tags) => {
+        const req = createMockRequest({
+          user: mockUser,
+          file: {
+            originalname: 'test.jpg',
+            mimetype: 'image/jpeg',
+            size: 1024,
+            buffer: Buffer.from('image'),
+          },
+          body: {
+            tags,
+          },
+        });
+        const res = createMockResponse();
 
-      (validateFileType as any).mockReturnValue(true);
-      (validateFileSize as any).mockReturnValue(true);
+        (validateFileType as any).mockReturnValue(true);
+        (validateFileSize as any).mockReturnValue(true);
 
-      await expect(callUploadRoute(req, res)).rejects.toThrow(
-        'Invalid tags format (must be JSON array)'
-      );
-    });
+        await expect(callUploadRoute(req, res)).rejects.toThrow(
+          'Invalid tags format (must be JSON array)'
+        );
+      }
+    );
 
     it('should use filename as default title when not provided', async () => {
       const req = createMockRequest({

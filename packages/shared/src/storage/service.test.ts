@@ -223,7 +223,7 @@ describe('S3StorageService', () => {
           ContentType: 'image/jpeg',
           ContentLength: 1024,
         }),
-        { expiresIn: 900 }
+        expect.objectContaining({ expiresIn: 900 })
       );
       expect(url).toBe('https://presigned-url.example.com');
     });
@@ -231,9 +231,11 @@ describe('S3StorageService', () => {
     it('should support custom expiry time', async () => {
       await service.getPresignedUploadUrl('file.jpg', 'image/jpeg', 1024, 3600);
 
-      expect(getSignedUrl).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
-        expiresIn: 3600,
-      });
+      expect(getSignedUrl).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ expiresIn: 3600 })
+      );
     });
   });
 
