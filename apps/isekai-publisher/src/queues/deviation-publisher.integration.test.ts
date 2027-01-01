@@ -22,6 +22,7 @@ const world = vi.hoisted(() => {
     PUBLISHER_MAX_STALLED_COUNT: '2',
     PUBLISHER_STALE_CHECK_INTERVAL_MS: '200',
     PUBLISHER_LIMITER_MAX: '50',
+    PUBLISHER_JOB_TIMEOUT_MS: '3000',
     RATE_LIMITER_ENABLED: 'true',
     RATE_LIMITER_BASE_DELAY_MS: '100',
     RATE_LIMITER_MAX_DELAY_MS: '500',
@@ -31,12 +32,13 @@ const world = vi.hoisted(() => {
 });
 
 vi.mock('../db/index.js', async () => {
-  const { memoryDeviations } = await import('../test-helpers/memory-db.js');
+  const { memoryDeviations, memoryFiles } = await import('../test-helpers/memory-db.js');
   const prisma: Row = {
     deviation: memoryDeviations(world),
+    deviationFile: memoryFiles(world),
     user: { findUnique: async ({ where }: Row) => world.users[where.id] ?? null },
     subscriptionQueue: { updateMany: async () => ({ count: 0 }) },
-    $transaction: async (callback: (tx: Row) => Promise<unknown>) => callback(prisma),
+    $transaction: async (work: any) => (Array.isArray(work) ? Promise.all(work) : work(prisma)),
   };
   return { prisma };
 });
@@ -47,7 +49,8 @@ vi.mock('@isekai/shared/storage', () => ({
 vi.mock('./storage-cleanup.js', () => ({ queueStorageCleanup: async () => {} }));
 vi.mock('../lib/email-service.js', () => ({ sendRefreshTokenExpiredJobNotification: vi.fn() }));
 
-type Answer = { status: number; retryAfter?: string };
+/** A publish answer without a status never comes, although the post goes live. */
+type Answer = { status?: number; retryAfter?: string };
 
 describe.skipIf(!redisUrl)('publishing through Redis', () => {
   const realFetch = globalThis.fetch;
@@ -58,6 +61,11 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
   const answers: Record<string, Answer[]> = {};
   /** When each account's publish requests arrived. */
   const requests: Record<string, number[]> = {};
+  /** What Sta.sh answers each account's next uploads with, and when they arrived. */
+  const uploadAnswers: Record<string, Answer[]> = {};
+  const uploads: Record<string, number[]> = {};
+  /** When each account's post went live. */
+  const live: Record<string, number[]> = {};
 
   beforeAll(async () => {
     redis = new Redis(redisUrl!);
@@ -74,12 +82,27 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
           response.end(JSON.stringify(body));
         };
         const account = request.headers.authorization!.replace('Bearer token-', '');
-        if (request.url!.endsWith('/stash/submit')) return reply(200, { itemid: 1 });
+        if (request.url!.endsWith('/stash/submit')) {
+          (uploads[account] ??= []).push(Date.now());
+          const answer = uploadAnswers[account]?.shift();
+          return answer ? reply(answer.status!, { error: 'scripted' }) : reply(200, { itemid: 1 });
+        }
+        if (request.url!.includes('/gallery/all')) {
+          const results = (live[account] ?? []).map((at) => ({
+            deviationid: `da-${account}`,
+            url: 'https://example.com',
+            title: account,
+            published_time: String(Math.floor(at / 1000)),
+          }));
+          return reply(200, { results, has_more: false });
+        }
 
         (requests[account] ??= []).push(Date.now());
         const answer = answers[account]?.shift();
+        if (!answer || !answer.status) (live[account] ??= []).push(Date.now());
         if (!answer)
           return reply(200, { deviationid: `da-${account}`, url: 'https://example.com' });
+        if (!answer.status) return; // Live, but the reply never comes
         const headers = answer.retryAfter ? { 'Retry-After': answer.retryAfter } : {};
         reply(answer.status, { error: 'scripted' }, headers);
       });
@@ -129,7 +152,7 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
     world.posts.push({
       id: account,
       userId: account,
-      title: 'Test',
+      title: account,
       status: 'scheduled',
       scheduledAt: now,
       actualPublishAt: now,
@@ -143,7 +166,17 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
       tags: [],
       galleryIds: [],
       files: [
-        { storageKey: 'file', mimeType: 'image/png', originalFilename: 'a.png', sortOrder: 0 },
+        {
+          id: `${account}-file`,
+          storageKey: 'file',
+          mimeType: 'image/png',
+          originalFilename: 'a.png',
+          sortOrder: 0,
+          publishState: 'pending',
+          publishStartedAt: null,
+          stashItemId: null,
+          stashOutdated: false,
+        },
       ],
     });
     await queues.publishDeviationNow(account, account, 'single');
@@ -198,11 +231,9 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
     expect(findPost('limited')).toMatchObject({ status: 'scheduled', executionLockId: null });
   }, 15_000);
 
-  it('waits longer after each 503 and publishes when they stop', async () => {
-    await publishPost(
-      'outage',
-      Array.from({ length: 5 }, () => ({ status: 503 }))
-    );
+  it('waits longer after each 503 to an upload and publishes when they stop', async () => {
+    uploadAnswers.outage = Array.from({ length: 5 }, () => ({ status: 503 }));
+    await publishPost('outage', []);
 
     const delays: number[] = [];
     for (let failure = 1; failure <= 5; failure++) {
@@ -213,7 +244,7 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
       });
       // The delay is in force: nothing happens until the test skips it
       await new Promise((resolve) => setTimeout(resolve, 600));
-      expect(requests.outage).toHaveLength(failure);
+      expect(uploads.outage).toHaveLength(failure);
       expect(findPost('outage').status).toBe('scheduled');
 
       const job = await findJob('outage');
@@ -222,8 +253,56 @@ describe.skipIf(!redisUrl)('publishing through Redis', () => {
     }
 
     await until(() => expect(findPost('outage').status).toBe('published'));
-    expect(requests.outage).toHaveLength(6);
+    expect(uploads.outage).toHaveLength(6);
+    expect(requests.outage).toHaveLength(1);
     expect(delays).toEqual([...delays].sort((a, b) => a - b));
     expect(delays.reduce((total, delay) => total + delay, 0)).toBeGreaterThanOrEqual(30 * 60_000);
   }, 30_000);
+
+  it('looks in the gallery instead of publishing again after a 503 to the publish call', async () => {
+    await publishPost('hidden', [{ status: 503 }]);
+    await until(async () => expect(await (await findJob('hidden')).getState()).toBe('delayed'));
+    expect(findPost('hidden').files[0].publishState).toBe('unknown');
+    live.hidden = [Date.now()]; // It did go live
+
+    await (await findJob('hidden')).promote();
+
+    await until(() => expect(findPost('hidden').status).toBe('published'));
+    expect(findPost('hidden').deviationId).toBe('da-hidden');
+    expect(requests.hidden).toHaveLength(1);
+  }, 15_000);
+
+  // Replaces the worker, so it has to stay the last one
+  it('does not publish again after the worker is killed during the publish call', async () => {
+    await publishPost('killed', [{}]);
+    await until(() => expect(requests.killed).toHaveLength(1));
+    expect(findPost('killed').files[0].publishState).toBe('started');
+
+    // Gone without finishing its job or giving up its locks, as after a kill
+    await queues.deviationPublisherWorker.close(true);
+    await queues.deviationPublisherQueue.close();
+    vi.resetModules();
+    queues = await import('./deviation-publisher.js');
+    await queues.deviationPublisherWorker.waitUntilReady();
+
+    // BullMQ hands the job out again, but the post is still locked
+    await until(
+      async () => expect(await (await findJob('killed')).getState()).toBe('completed'),
+      20_000
+    );
+    expect(findPost('killed').status).toBe('scheduled');
+    expect(requests.killed).toHaveLength(1);
+
+    // Later, recovery finds the post with its stale lock
+    const post = findPost('killed');
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    Object.assign(post, { executionLockedAt: hourAgo, actualPublishAt: hourAgo });
+    const { runPastDueRecovery } = await import('../jobs/past-due-recovery.js');
+    await runPastDueRecovery();
+    await (await findJob('killed')).promote();
+
+    await until(() => expect(findPost('killed').status).toBe('published'));
+    expect(findPost('killed').deviationId).toBe('da-killed');
+    expect(requests.killed).toHaveLength(1);
+  }, 40_000);
 });
