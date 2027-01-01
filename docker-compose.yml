@@ -121,6 +121,7 @@ services:
       FRONTEND_URL: http://localhost:3000
       PORT: 4000
       NODE_ENV: production
+      TZ: ${TZ:-UTC}
 
       # Node.js Memory (optional, for 1GB VPS use: --max-old-space-size=256)
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=256}
@@ -179,6 +180,7 @@ services:
       DATABASE_URL: postgresql://isekai:isekai@postgres:5432/isekai
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
+      TZ: ${TZ:-UTC}
 
       # Node.js Memory (optional, for 1GB VPS use: --max-old-space-size=192)
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=192}

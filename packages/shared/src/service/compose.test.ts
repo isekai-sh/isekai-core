@@ -35,14 +35,19 @@ const limits = {
 it.each([
   ['docker-compose.yml', ['backend', 'publisher']],
   ['docker-compose.prod.yml', ['backend', 'publisher', 'media-worker']],
-] as const)('gives the services in %s time to stop and asks if they are ready', (path, names) => {
-  for (const name of names) {
-    const service = read(path)
-      .split(/^ {2}(?=[a-z-]+:$)/m)
-      .find((section) => section.startsWith(`${name}:`))!;
-    const grace = Number(/stop_grace_period: (\d+)s/.exec(service)?.[1]);
-    // 5 more seconds for a forced stop, and some for the exit
-    expect(grace, name).toBeGreaterThanOrEqual(limits[name] + 10);
-    expect(service, name).toMatch(/localhost:\d+(\/api)?\/ready/);
+] as const)(
+  'gives the services in %s time to stop and one timezone, and asks if they are ready',
+  (path, names) => {
+    for (const name of names) {
+      const service = read(path)
+        .split(/^ {2}(?=[a-z-]+:$)/m)
+        .find((section) => section.startsWith(`${name}:`))!;
+      const grace = Number(/stop_grace_period: (\d+)s/.exec(service)?.[1]);
+      // 5 more seconds for a forced stop, and some for the exit
+      expect(grace, name).toBeGreaterThanOrEqual(limits[name] + 10);
+      expect(service, name).toMatch(/localhost:\d+(\/api)?\/ready/);
+      // With different timezones, the services would not agree on when automations run
+      expect(service, name).toContain('      TZ: ${TZ:-UTC}\n');
+    }
   }
-});
+);
