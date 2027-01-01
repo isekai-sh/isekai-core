@@ -13,8 +13,9 @@ const ToastViewport = React.forwardRef<
   <ToastPrimitives.Viewport
     ref={ref}
     className={cn(
-      // The newest is at the bottom, above the bar of a narrow screen
-      'pointer-events-none fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-[100] flex flex-col gap-2 p-4 sm:left-auto sm:w-[420px] lg:bottom-0',
+      // The newest is at the bottom, above the bar of a narrow screen. On a wide one on the left and
+      // above the last line: the main buttons of a page and of an open post are on the right
+      'pointer-events-none fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-[100] flex flex-col gap-2 p-4 sm:left-auto sm:w-[420px] lg:left-[216px] lg:right-auto',
       className
     )}
     {...props}
