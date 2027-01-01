@@ -71,7 +71,7 @@ describe('lock-cleanup', () => {
         where: {
           executionLockId: { not: null },
           executionLockedAt: { lt: new Date('2025-01-01T11:30:00Z') }, // 30 mins ago
-          status: { in: ['scheduled', 'draft'] },
+          status: { in: ['scheduled', 'draft', 'failed'] },
         },
         data: {
           executionLockId: null,
@@ -104,13 +104,13 @@ describe('lock-cleanup', () => {
       );
     });
 
-    it('should only target scheduled and draft deviations', async () => {
+    it('should only target scheduled, draft and failed deviations', async () => {
       mockUpdateMany.mockResolvedValueOnce({ count: 1 });
 
       await runLockCleanup();
 
       const call = mockUpdateMany.mock.calls[0][0];
-      expect(call.where.status).toEqual({ in: ['scheduled', 'draft'] });
+      expect(call.where.status).toEqual({ in: ['scheduled', 'draft', 'failed'] });
     });
 
     it('should only clear locks that are not null', async () => {

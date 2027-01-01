@@ -23,6 +23,7 @@ import type {
   PublishJobResult,
   DeviationWithRelations,
 } from './types.js';
+import { returnToDraft } from './post-state.js';
 
 /**
  * Acquire execution lock using optimistic locking
@@ -322,12 +323,9 @@ export async function publishDeviationJob(
         await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
-            status: 'draft',
+            ...returnToDraft(null),
             stashOnly: false,
             stashedAt: deviation.stashedAt ?? new Date(),
-            scheduledAt: null,
-            actualPublishAt: null,
-            errorMessage: null,
             updatedAt: new Date(),
           },
         });
@@ -371,23 +369,23 @@ export async function publishDeviationJob(
         await tx.deviation.update({
           where: { id: deviationId },
           data: {
-            status: deviation.stashOnly ? 'draft' : 'published',
-            stashOnly: deviation.stashOnly ? false : deviation.stashOnly,
-            stashedAt: deviation.stashOnly ? new Date() : deviation.stashedAt,
-            publishedAt: deviation.stashOnly ? null : new Date(),
-            scheduledAt: deviation.stashOnly ? null : deviation.scheduledAt,
-            actualPublishAt: deviation.stashOnly ? null : deviation.actualPublishAt,
             ...(deviation.stashOnly
               ? {
                   // Sta.sh-only mode: store stash item ID
+                  ...returnToDraft(null),
+                  stashOnly: false,
+                  stashedAt: new Date(),
+                  publishedAt: null,
                   stashItemId: primaryResult.deviationId, // The result contains stashItemId in deviationId field
                 }
               : {
                   // Normal mode: store deviation ID and URL
+                  status: 'published',
+                  publishedAt: new Date(),
+                  errorMessage: null,
                   deviationId: primaryResult.deviationId,
                   deviationUrl: primaryResult.url,
                 }),
-            errorMessage: null,
             postCountIncremented: deviation.stashOnly ? deviation.postCountIncremented : true,
             updatedAt: new Date(),
           },
@@ -490,15 +488,16 @@ export async function publishDeviationJob(
         await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
-            status: isAuthBlocked ? 'scheduled' : 'draft',
-            ...(deviation.stashOnly && !isAuthBlocked
-              ? { stashOnly: false, scheduledAt: null, actualPublishAt: null }
-              : {}),
-            errorMessage: isAuthBlocked
-              ? 'Publishing is paused until this DeviantArt account is reconnected.'
-              : error instanceof Error
-                ? error.message
-                : 'Unknown error',
+            ...(isAuthBlocked
+              ? {
+                  status: 'scheduled',
+                  errorMessage:
+                    'Publishing is paused until this DeviantArt account is reconnected.',
+                }
+              : {
+                  ...returnToDraft(error instanceof Error ? error.message : 'Unknown error'),
+                  stashOnly: false,
+                }),
             updatedAt: new Date(),
           },
         });
@@ -508,8 +507,7 @@ export async function publishDeviationJob(
             where: { deviationId, status: 'pending' },
             data: {
               status: 'failed',
-              errorMessage:
-                error instanceof Error ? error.message : 'Sta.sh upload failed',
+              errorMessage: error instanceof Error ? error.message : 'Sta.sh upload failed',
               completedAt: new Date(),
             },
           });

@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { returnToDraft } from '@isekai/shared';
 import { prisma, Deviation, User } from '../db/index.js';
 import { scheduleDeviation } from '../queues/deviation-publisher.js';
 
@@ -51,8 +52,10 @@ async function recoverStuckJobs(): Promise<void> {
     const stuckDeviations = await prisma.deviation.findMany({
       where: {
         OR: [
-          // NEW: Jobs with active lock but stuck > 1 hour
+          // Jobs with active lock but stuck > 1 hour. A failed post waits for the
+          // artist: recovering one would queue it again or return it to draft.
           {
+            status: { not: 'failed' },
             executionLockId: { not: null },
             executionLockedAt: { lt: cutoffTime },
           },
@@ -226,8 +229,7 @@ async function resetToDraft(deviation: DeviationWithUser): Promise<void> {
   await prisma.deviation.update({
     where: { id: deviation.id },
     data: {
-      status: 'draft',
-      errorMessage: 'Job failed after timeout. Please try scheduling again.',
+      ...returnToDraft('Job failed after timeout. Please try scheduling again.'),
       updatedAt: new Date(),
     },
   });
