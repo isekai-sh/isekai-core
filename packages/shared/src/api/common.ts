@@ -28,6 +28,7 @@ export type ApiErrorCode =
   | 'being_published' // 409
   | 'may_be_live' // 409
   | 'posting_paused' // 409
+  | 'reconnect_needed' // 409, DeviantArt does not accept the account any more
   | 'automation_busy' // 409
   | 'limit' // 429, with Retry-After
   | 'unavailable'; // 503, with Retry-After
