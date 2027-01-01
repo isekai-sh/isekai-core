@@ -2498,6 +2498,7 @@ describe('auto-scheduler', () => {
         stashItemId: null,
         executionLockId: null,
         executionVersion: 1,
+        files: { none: { publishState: { in: ['started', 'unknown'] } } },
       });
     });
 

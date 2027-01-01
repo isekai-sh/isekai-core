@@ -1,6 +1,11 @@
 import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
-import { canonicalizeSubscriptionTierNames, makeSubscriptionIdempotencyKey } from '@isekai/shared';
+import {
+  canonicalizeSubscriptionTierNames,
+  makeSubscriptionIdempotencyKey,
+  NO_FILE_MAY_BE_LIVE,
+  NO_FILE_WAS_PUBLISHED,
+} from '@isekai/shared';
 import {
   prisma,
   Automation,
@@ -245,6 +250,7 @@ async function prepareDraftsForSubscribers(
       userId: automation.userId,
       status: 'draft',
       stashItemId: { not: null },
+      ...NO_FILE_WAS_PUBLISHED,
       AND: [
         {
           subscriptionQueues: {
@@ -324,6 +330,7 @@ async function prepareDraftsForSubscribers(
         userId: automation.userId,
         status: 'draft',
         stashItemId: { not: null },
+        ...NO_FILE_WAS_PUBLISHED,
         AND: [
           {
             subscriptionQueues: {
@@ -728,6 +735,7 @@ async function claimDraft(
       stashItemId: null,
       executionLockId: null,
       executionVersion: draft.executionVersion,
+      ...(data.stashOnly ? NO_FILE_WAS_PUBLISHED : NO_FILE_MAY_BE_LIVE),
     },
     data: { ...data, status: 'scheduled', retryCount: 0, executionVersion: { increment: 1 } },
   });
@@ -788,12 +796,13 @@ async function findDraftCandidates(
   count: number,
   curationTier: 'curated' | 'uncurated'
 ) {
+  const sendable = automation.kind === 'subscription' ? NO_FILE_WAS_PUBLISHED : NO_FILE_MAY_BE_LIVE;
   const where: Prisma.DeviationWhereInput = {
     userId: automation.userId,
     status: 'draft',
     scheduledAt: null,
     stashItemId: null,
-    files: { some: {} },
+    files: { some: {}, ...sendable.files },
     ...(automation.kind === 'subscription'
       ? {
           subscriptionQueues: {

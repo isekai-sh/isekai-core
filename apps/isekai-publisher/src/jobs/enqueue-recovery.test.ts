@@ -32,6 +32,10 @@ vi.mock('../db/index.js', async () => {
     automationExecutionLog: { findFirst: async () => null, create: async () => ({}) },
     subscriptionQueue: {
       create: async ({ data }: Row) => void world.subscriptionJobs.push(data),
+      createMany: async ({ data }: Row) => {
+        world.subscriptionJobs.push(...data);
+        return { count: data.length };
+      },
       updateMany: async () => ({ count: 0 }),
     },
     $transaction: async (callback: (tx: Row) => Promise<unknown>) => {
@@ -254,6 +258,40 @@ describe('posts that were scheduled but not queued', () => {
 
     expect(findPost('post')).toMatchObject({ status: 'draft', stashItemId: 'stash-1' });
     expect(publish).toHaveBeenCalledOnce();
+  });
+
+  describe.each(['started', 'unknown'])('a draft with a %s file', (publishState) => {
+    it('is not picked by a publishing automation', async () => {
+      addPost('post', { files: [{ id: 'file-post', publishState }] });
+
+      await runScheduler();
+
+      expect(findPost('post').status).toBe('draft');
+      expect(world.jobs.size).toBe(0);
+    });
+
+    it.each([
+      ['staged', '900', true],
+      ['staged', '900', false],
+      ['not yet staged', null, true],
+    ])('is not picked by a subscription automation when %s', async (_name, stashItemId, dryRun) => {
+      Object.assign(world.automations[0], {
+        kind: 'subscription',
+        subscriptionDryRun: dryRun,
+        subscriptionTierName: 'Supporters',
+      });
+      const dryRunDone = { targetTierName: 'Supporters', dryRun: true, status: 'completed' };
+      addPost('post', {
+        stashItemId,
+        files: [{ id: 'file-post', publishState }],
+        subscriptionQueues: dryRun ? [] : [{ ...dryRunDone, targetTierNames: ['Supporters'] }],
+      });
+
+      await runScheduler();
+
+      expect(world.subscriptionJobs).toHaveLength(0);
+      expect(findPost('post').status).toBe('draft');
+    });
   });
 
   it('publishes a "Publish now" whose job was never queued', async () => {
