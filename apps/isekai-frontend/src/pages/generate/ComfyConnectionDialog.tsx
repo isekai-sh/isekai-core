@@ -63,9 +63,7 @@ export function ComfyConnectionDialog({ open, connection, saving, onOpenChange, 
       <DialogContent>
         <form onSubmit={submit} className="space-y-5">
           <DialogHeader>
-            <DialogTitle>
-              {connection ? 'Edit ComfyUI connection' : 'Add ComfyUI connection'}
-            </DialogTitle>
+            <DialogTitle>{connection ? 'Edit ComfyUI server' : 'Add ComfyUI server'}</DialogTitle>
             <DialogDescription>
               Use a private VPN or authenticated reverse-proxy URL. Do not expose bare ComfyUI to
               the public internet.
@@ -83,20 +81,20 @@ export function ComfyConnectionDialog({ open, connection, saving, onOpenChange, 
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="connection-url">Server URL</Label>
+            <Label htmlFor="connection-url">Server address</Label>
             <Input
               id="connection-url"
               value={baseUrl}
               onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder="http://100.64.0.10:8188"
+              placeholder="http://comfy.example:8188"
               type="url"
               required
             />
           </div>
           <div className="flex items-center justify-between rounded-lg border p-3">
             <div>
-              <Label htmlFor="connection-enabled">Enabled</Label>
-              <p className="text-xs text-muted-foreground">Disabled servers cannot receive work.</p>
+              <Label htmlFor="connection-enabled">Switched on</Label>
+              <p className="text-xs text-muted-foreground">A server that is off gets no work.</p>
             </div>
             <Switch id="connection-enabled" checked={enabled} onCheckedChange={setEnabled} />
           </div>
@@ -106,7 +104,7 @@ export function ComfyConnectionDialog({ open, connection, saving, onOpenChange, 
               Cancel
             </Button>
             <Button type="submit" disabled={saving || !name.trim() || !baseUrl.trim()}>
-              {saving ? 'Saving…' : 'Save connection'}
+              {saving ? 'Saving…' : 'Save server'}
             </Button>
           </DialogFooter>
         </form>

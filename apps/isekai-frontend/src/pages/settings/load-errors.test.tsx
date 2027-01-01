@@ -17,71 +17,92 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { DescriptionTemplateSelector, TagTemplateSelector } from '@/components/TemplateSelector';
+import type { ReactElement } from 'react';
+import { SavedMenu } from '@/components/fields/SavedMenu';
+import { signInToFakeApi } from '@/test-helpers/fake-api';
 import { expectReasonAndRetry, renderAt, startOutage } from '@/test-helpers/outage';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import GeneratePage from '../generate/GeneratePage';
-import ConnectionsPage from './ConnectionsPage';
+import RequestsPage from '../requests/RequestsPage';
+import { UploadKeys } from './connections/UploadKeys';
+import PeoplePage from './PeoplePage';
 import SavedPage from './SavedPage';
-import { ServerSettings } from './ServerSettings';
+import ServerPage from './ServerPage';
 
 const EMPTY = {
   ...{ templates: [], apiKeys: [], connections: [], recipes: [], runs: [], users: [] },
-  ...{ accounts: [], hasMore: false },
+  ...{ accounts: [], items: [], next: null, hasMore: false },
 };
+
+/** Signed in, and then the server goes away */
+function outage() {
+  signInToFakeApi();
+  return startOutage(EMPTY);
+}
+const at = (page: ReactElement) => renderAt('/', '/', page);
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe('settings that cannot be loaded (H11, FL11)', () => {
-  it('upload keys', async () => {
-    const outage = startOutage(EMPTY);
-    renderAt('/', '/', <ConnectionsPage />);
-    await expectReasonAndRetry(outage, 'API keys could not be loaded', /No API keys yet/);
-  });
-
-  it('Generate', async () => {
-    const outage = startOutage(EMPTY);
-    renderAt('/', '/', <GeneratePage />);
-    await expectReasonAndRetry(outage, 'Generation could not be loaded', /Connect ComfyUI first/);
-  });
-
-  it('people', async () => {
-    const outage = startOutage(EMPTY);
-    renderAt('/', '/', <ServerSettings tab="team" />);
-    await expectReasonAndRetry(outage, 'Team members could not be loaded', /No team members found/);
+  it.each([
+    ['upload keys', <UploadKeys />, 'Upload keys could not be loaded', /No upload keys yet/],
+    ['Generate', <GeneratePage />, 'Generate could not be loaded', /Let this server run ComfyUI/],
+    ['requests', <RequestsPage />, 'Requests could not be loaded', /No agent has asked/],
+  ])('%s', async (_, page, title, empty) => {
+    const server = outage();
+    at(page);
+    await expectReasonAndRetry(server, title, empty);
   });
 
   it('saved tags and descriptions, each on its own', async () => {
-    const outage = startOutage(EMPTY);
-    renderAt('/', '/', <SavedPage />);
-    await waitFor(() =>
-      expect(screen.getAllByText('Templates could not be loaded')).toHaveLength(2)
-    );
-    expect(screen.queryByText(/No (tag|description) templates/)).not.toBeInTheDocument();
+    const server = outage();
+    at(<SavedPage />);
+    await waitFor(() => expect(screen.getAllByText(/could not be loaded/)).toHaveLength(2));
+    expect(screen.queryByText(/No saved (tags|descriptions) yet/)).not.toBeInTheDocument();
 
-    outage.recover();
+    server.recover();
     for (const retry of screen.getAllByRole('button', { name: 'Retry' })) {
       await userEvent.click(retry);
     }
-    expect(await screen.findByText(/No tag templates/)).toBeInTheDocument();
-    expect(await screen.findByText(/No description templates/)).toBeInTheDocument();
+    expect(await screen.findByText('No saved tags yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No saved descriptions yet.')).toBeInTheDocument();
   });
 
-  it('the server does not show invites as off when it does not know', async () => {
-    startOutage(EMPTY);
-    renderAt('/', '/', <ServerSettings tab="instance" />);
+  it('people', async () => {
+    const server = outage();
+    at(<PeoplePage />);
+    expect(await screen.findByText('People could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Nobody has signed in yet.')).not.toBeInTheDocument();
+
+    server.recover();
+    for (const retry of screen.getAllByRole('button', { name: 'Retry' })) {
+      await userEvent.click(retry);
+    }
+    expect(await screen.findByText('Nobody has signed in yet.')).toBeInTheDocument();
+  });
+
+  it('invites are not shown as off when the server did not say', async () => {
+    outage();
+    at(<PeoplePage />);
     expect(await screen.findByText('This setting could not be loaded')).toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-    expect(screen.getByText('Account health could not be loaded')).toBeInTheDocument();
-    expect(screen.getByText('Instance information could not be loaded')).toBeInTheDocument();
+  });
+
+  it('the server page keeps what it knows', async () => {
+    outage();
+    at(<ServerPage />);
+    expect(await screen.findByText('The numbers could not be loaded')).toBeInTheDocument();
+    expect(screen.getByText('The accounts could not be loaded')).toBeInTheDocument();
+    expect(screen.getByText(/Asia\/Jakarta/)).toBeInTheDocument();
   });
 
   it.each([
-    ['tags', <TagTemplateSelector onSelect={() => {}} />],
-    ['descriptions', <DescriptionTemplateSelector onSelect={() => {}} />],
-  ])('the picker for saved %s', async (_, picker) => {
-    const outage = startOutage(EMPTY);
-    render(picker);
-    await userEvent.click(screen.getByRole('button', { name: /Templates/ }));
-    await expectReasonAndRetry(outage, 'Templates could not be loaded', /No templates yet/);
+    ['tag', 'Saved tags', /No saved tags yet/],
+    ['description', 'Saved descriptions', /No saved descriptions yet/],
+  ] as const)('the menu of saved %s', async (kind, label, empty) => {
+    const server = outage();
+    render(<SavedMenu kind={kind} onPick={() => {}} />);
+    await userEvent.click(screen.getByRole('button', { name: label }));
+    await expectReasonAndRetry(server, `${label} could not be loaded`, empty);
   });
 });

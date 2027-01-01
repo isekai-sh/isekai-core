@@ -14,8 +14,9 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import type { ComfyConnection, GenerationRecipe } from '@/lib/api/generation';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
+import type { ComfyConnection, GenerationRecipe, GenerationRun } from '@/lib/api/generation';
+import { render, screen, waitFor, within } from '@/test-helpers/test-utils';
+import { signInToFakeApi } from '@/test-helpers/fake-api';
 import GeneratePage from './GeneratePage';
 
 const api = vi.hoisted(() => ({
@@ -25,6 +26,10 @@ const api = vi.hoisted(() => ({
   getRecipe: vi.fn(),
   updateRecipe: vi.fn(),
   resumeRecipe: vi.fn(),
+  createRecipe: vi.fn(),
+  deleteRecipe: vi.fn(),
+  getRunReport: vi.fn(),
+  getConnectionReport: vi.fn(),
 }));
 
 vi.mock('@/lib/api/generation', () => ({ generation: api }));
@@ -80,14 +85,39 @@ function show(changes: Partial<GenerationRecipe>, server: Partial<ComfyConnectio
     availableStock: 0,
     recipes: [{ ...recipe, connection: shown, ...changes }],
   });
-  render(<GeneratePage />);
+  return render(<GeneratePage />);
 }
 
-describe('Generation', () => {
+const run = (id: string, status: GenerationRun['status']): GenerationRun => ({
+  id,
+  recipeId: recipe.id,
+  outputKey: 'output',
+  status,
+  trigger: 'manual',
+  workflowVersion: 1,
+  attempt: 1,
+  comfyPromptId: id,
+  errorMessage: null,
+  submittedAt: date,
+  completedAt: status === 'completed' ? date : null,
+  createdAt: date,
+  recipe: { name: `Run ${id}`, connection },
+});
+
+/** What the server lists as running, and as finished */
+function runs(active: GenerationRun[], history: GenerationRun[]) {
+  api.listRuns.mockImplementation(async ({ scope }: { scope: string }) => ({
+    runs: scope === 'active' ? active : history,
+    hasMore: false,
+    nextCursor: null,
+  }));
+}
+
+describe('Generate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    window.history.replaceState(null, '', '/');
-    api.listRuns.mockResolvedValue({ runs: [], hasMore: false, nextCursor: null });
+    signInToFakeApi();
+    runs([], []);
   });
 
   it('shows why a generator is paused and resumes it', async () => {
@@ -95,7 +125,7 @@ describe('Generation', () => {
     show({ pausedAt: date, pauseReason: 'The last 3 runs failed. Last error: disk full' });
 
     expect(await screen.findByText(/Last error: disk full/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Resume Draft refill' }));
 
     expect(api.resumeRecipe).toHaveBeenCalledWith('recipe-1');
     await waitFor(() => expect(api.listRecipes).toHaveBeenCalledTimes(2));
@@ -105,10 +135,7 @@ describe('Generation', () => {
     show({}, { unreachableSince: date, lastError: 'Connection refused (ECONNREFUSED)' });
 
     expect(await screen.findByText('Workstation is offline')).toBeInTheDocument();
-    expect(screen.getByText(/No answer for/)).toBeInTheDocument();
-    expect(screen.getByText('1 offline')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('tab', { name: 'Connections' }));
-    expect(screen.getByText(/Connection refused/)).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Problems' })).toHaveTextContent('Connection refused');
   });
 
   it('opens the editor with the saved workflow, which the list leaves out', async () => {
@@ -117,7 +144,8 @@ describe('Generation', () => {
     });
     show({});
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'More for Draft refill' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     const field = await screen.findByLabelText('Workflow JSON');
     expect((field as HTMLTextAreaElement).value).toContain('IsekaiUpload');
   });
@@ -131,5 +159,73 @@ describe('Generation', () => {
     expect(id).toBe('recipe-1');
     expect(input).toMatchObject({ enabled: false, name: 'Draft refill' });
     expect(input.workflow).toBeUndefined();
+  });
+
+  it('moves a run that ended into the history by itself (M24)', async () => {
+    runs([run('a', 'submitted')], []);
+    const { queryClient } = show({});
+    expect(await screen.findByRole('list', { name: 'Running now' })).toHaveTextContent('Run a');
+
+    runs([], [run('a', 'completed')]);
+    // The poll of the running ones only
+    await queryClient.refetchQueries({ queryKey: ['generation', 'runs', 'active'] });
+
+    expect(await screen.findByRole('list', { name: 'History' })).toHaveTextContent('Run a');
+    expect(screen.queryByRole('list', { name: 'Running now' })).not.toBeInTheDocument();
+  });
+
+  it('creates a new one after a delete, instead of changing the deleted one (FL8)', async () => {
+    api.getRecipe.mockResolvedValue({ recipe: { ...recipe, workflow: {} } });
+    api.deleteRecipe.mockResolvedValue(undefined);
+    api.createRecipe.mockResolvedValue({});
+    show({});
+    const menu = async (item: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'More for Draft refill' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: item }));
+    };
+
+    await menu('Edit');
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await menu('Delete');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(api.deleteRecipe).toHaveBeenCalledWith('recipe-1'));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'New generator' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('Name')).toHaveValue('');
+    await userEvent.type(dialog.getByLabelText('Name'), 'Fresh');
+    await userEvent.type(dialog.getByLabelText('Workflow JSON'), '{{}');
+    await userEvent.click(dialog.getByRole('button', { name: 'Save generator' }));
+
+    await waitFor(() => expect(api.createRecipe).toHaveBeenCalled());
+    expect(api.updateRecipe).not.toHaveBeenCalled();
+  });
+
+  it('never shows the report of the previous run (FL9)', async () => {
+    runs([], [run('a', 'completed'), run('b', 'completed')]);
+    api.getRunReport.mockImplementation(async (id: string) => {
+      if (id === 'b') return new Promise(() => {});
+      return {
+        report: {
+          runId: id,
+          promptId: 'prompt-of-a',
+          state: 'completed',
+          queuePosition: null,
+          connectionName: 'Workstation',
+          events: [],
+          logs: { available: true, entries: [] },
+        },
+      };
+    });
+    show({});
+    const details = await screen.findAllByRole('button', { name: 'Details' });
+
+    await userEvent.click(details[0]);
+    expect(await screen.findByText(/prompt-of-a/)).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(details[1]);
+
+    expect(screen.queryByText(/prompt-of-a/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Reading ComfyUI/)).toBeInTheDocument();
   });
 });
