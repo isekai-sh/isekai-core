@@ -19,30 +19,28 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { Draft } from './Draft';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { deviations } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 import type { Deviation } from '@isekai/shared';
 
-vi.mock('@tanstack/react-query', async () => {
-  const actual = await vi.importActual('@tanstack/react-query');
-  return {
-    ...actual,
-    useQuery: vi.fn(),
-    useMutation: vi.fn(),
-    useQueryClient: vi.fn(),
-  };
-});
+vi.mock('@/lib/api', () => ({
+  deviations: {
+    list: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    batchDelete: vi.fn(),
+    batchSchedule: vi.fn(),
+  },
+  curation: { markSelected: vi.fn(), markAllMatching: vi.fn() },
+}));
 
 vi.mock('@/components/UploadModeDialog', () => ({
-  UploadModeDialog: ({ onModeSelected }: any) => (
-    <div data-testid="upload-mode-dialog">
-      <button onClick={() => onModeSelected('single')}>Single</button>
-      <button onClick={() => onModeSelected('multiple')}>Multiple</button>
-    </div>
-  ),
+  UploadModeDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="upload-mode-dialog" /> : null,
 }));
 
 vi.mock('@/components/UploadDialog', () => ({
-  UploadDialog: () => <div data-testid="upload-dialog">Upload Dialog</div>,
+  UploadDialog: () => null,
 }));
 
 vi.mock('@/components/DraftTableRow', () => ({
@@ -61,9 +59,15 @@ vi.mock('@/components/DraftTableRow', () => ({
   ),
 }));
 
+vi.mock('@/components/ui/date-time-picker', () => ({
+  DateTimePicker: ({ setDate }: { setDate: (date: Date) => void }) => (
+    <button onClick={() => setDate(new Date('2030-01-01T10:00:00Z'))}>Pick date</button>
+  ),
+}));
+
 vi.mock('@/components/GallerySelector', () => ({
   GallerySelector: ({ onSelect, triggerButton }: any) => (
-    <div data-testid="gallery-selector">
+    <div>
       {triggerButton}
       <button onClick={() => onSelect(['gallery1'])}>Select Gallery</button>
     </div>
@@ -71,12 +75,8 @@ vi.mock('@/components/GallerySelector', () => ({
 }));
 
 vi.mock('@/components/TemplateSelector', () => ({
-  TagTemplateSelector: ({ onSelect }: any) => (
-    <button onClick={() => onSelect(['tag1', 'tag2'])}>Select Tag Template</button>
-  ),
-  DescriptionTemplateSelector: ({ onSelect }: any) => (
-    <button onClick={() => onSelect('Template description')}>Select Description Template</button>
-  ),
+  TagTemplateSelector: () => null,
+  DescriptionTemplateSelector: () => null,
 }));
 
 vi.mock('@/hooks/use-toast', () => ({
@@ -84,429 +84,206 @@ vi.mock('@/hooks/use-toast', () => ({
 }));
 
 describe('Draft', () => {
-  const mockQueryClient = {
-    invalidateQueries: vi.fn(),
-    setQueryData: vi.fn(),
-    getQueryData: vi.fn(),
-    cancelQueries: vi.fn(),
+  const createMockDraft = (id: string): Deviation =>
+    ({
+      id,
+      title: `Draft ${id}`,
+      status: 'draft',
+      tags: [],
+      description: '',
+      galleryIds: [],
+      files: [],
+      scheduledAt: null,
+    }) as unknown as Deviation;
+
+  const listReturns = (...ids: string[]) =>
+    vi.mocked(deviations.list).mockResolvedValue({
+      deviations: ids.map(createMockDraft),
+      total: ids.length,
+    } as any);
+
+  // Renders the page and waits for the first page of drafts to load.
+  const renderDrafts = async (...ids: string[]) => {
+    listReturns(...ids);
+    const user = userEvent.setup();
+    render(<Draft />);
+    await screen.findByTestId(`draft-row-${ids[0]}`);
+    return user;
   };
 
-  const createMockDraft = (id: string, overrides?: Partial<Deviation>): Deviation => ({
-    id,
-    title: `Draft ${id}`,
-    status: 'draft',
-    tags: [],
-    description: '',
-    galleryIds: [],
-    files: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    userId: 'user1',
-    scheduledAt: null,
-    publishedAt: null,
-    deviationUrl: null,
-    isMature: false,
-    allowComments: true,
-    licenseOptions: null,
-    displayResolution: null,
-    sharingOptions: null,
-    stashOnly: false,
-    ...overrides,
-  });
+  const renderWithSelection = async () => {
+    const user = await renderDrafts('1');
+    await user.click(screen.getByTestId('checkbox-1'));
+    return user;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useQueryClient).mockReturnValue(mockQueryClient as any);
   });
 
-  it('should render empty state when no drafts', () => {
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: [], total: 0 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+  it('should render empty state when no drafts', async () => {
+    listReturns();
     render(<Draft />);
 
-    expect(screen.getByText('No drafts yet')).toBeInTheDocument();
+    expect(await screen.findByText('No drafts yet')).toBeInTheDocument();
     expect(screen.getByText('Upload your first deviation to get started')).toBeInTheDocument();
   });
 
   it('should render loading state', () => {
-    vi.mocked(useQuery).mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+    vi.mocked(deviations.list).mockReturnValue(new Promise(() => {}));
     render(<Draft />);
 
-    const loadingSpinner = document.querySelector('.animate-spin');
-    expect(loadingSpinner).toBeInTheDocument();
+    expect(document.querySelector('.animate-spin')).toBeInTheDocument();
   });
 
-  it('should render draft list with count', () => {
-    const drafts = [createMockDraft('1'), createMockDraft('2'), createMockDraft('3')];
+  it('should render draft list with count', async () => {
+    await renderDrafts('1', '2', '3');
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 3 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    expect(screen.getByText('Manage your deviation drafts (3)')).toBeInTheDocument();
-    expect(screen.getByTestId('draft-row-1')).toBeInTheDocument();
+    expect(screen.getByText('Showing 3 of 3 drafts')).toBeInTheDocument();
     expect(screen.getByTestId('draft-row-2')).toBeInTheDocument();
     expect(screen.getByTestId('draft-row-3')).toBeInTheDocument();
   });
 
   it('should handle select all checkbox', async () => {
-    const user = userEvent.setup();
-    const drafts = [createMockDraft('1'), createMockDraft('2')];
+    const user = await renderDrafts('1', '2');
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 2 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getAllByRole('checkbox')[0]);
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const selectAllCheckbox = screen.getAllByRole('checkbox')[0];
-    await user.click(selectAllCheckbox);
-
-    // After selecting all, the checkboxes should be checked
-    await waitFor(() => {
-      expect(selectAllCheckbox).toBeChecked();
-    });
+    expect(screen.getByTestId('checkbox-1')).toBeChecked();
+    expect(screen.getByTestId('checkbox-2')).toBeChecked();
   });
 
   it('should handle individual draft selection', async () => {
-    const user = userEvent.setup();
-    const drafts = [createMockDraft('1'), createMockDraft('2')];
+    const user = await renderDrafts('1', '2');
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 2 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByTestId('checkbox-1'));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox1 = screen.getByTestId('checkbox-1');
-    await user.click(checkbox1);
-
-    await waitFor(() => {
-      expect(checkbox1).toBeChecked();
-    });
+    expect(screen.getByTestId('checkbox-1')).toBeChecked();
+    expect(screen.getByTestId('checkbox-2')).not.toBeChecked();
   });
 
   it('should enable bulk operations when items selected', async () => {
-    const user = userEvent.setup();
-    const drafts = [createMockDraft('1')];
+    await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Delete \(1\)/)).toBeInTheDocument();
-      expect(screen.getByText(/Schedule \(1\)/)).toBeInTheDocument();
-    });
+    expect(screen.getByRole('button', { name: 'Delete Selected' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Schedule Selected' })).toBeInTheDocument();
   });
 
   it('should handle bulk delete with confirmation', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const drafts = [createMockDraft('1')];
+    vi.mocked(deviations.batchDelete).mockResolvedValue({} as any);
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Delete Selected' }));
+    expect(await screen.findByText('Delete 1 draft?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    const deleteButton = screen.getByText(/Delete \(1\)/);
-    await user.click(deleteButton);
-
-    // Should show confirmation dialog
-    await waitFor(() => {
-      expect(screen.getByText(/Delete 1 draft\?/)).toBeInTheDocument();
-    });
+    await waitFor(() => expect(deviations.batchDelete).toHaveBeenCalledWith(['1']));
   });
 
-  it('should handle bulk schedule operation', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const drafts = [createMockDraft('1')];
+  it('should keep Schedule Selected disabled until a date is picked', async () => {
+    await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    // Schedule button should be visible but disabled without date
-    const scheduleButton = screen.getByText(/Schedule \(1\)/);
-    expect(scheduleButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Schedule Selected' })).toBeDisabled();
   });
 
-  it('should handle bulk tag assignment', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const drafts = [createMockDraft('1')];
+  it('should offer tag assignment', async () => {
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Tags' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    const tagsButton = screen.getByText('Add Tags');
-    await user.click(tagsButton);
-
-    // Popover should be open
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText('Add tag and press Enter...')).toBeInTheDocument();
-    });
+    expect(await screen.findByPlaceholderText('Add tag and press Enter...')).toBeInTheDocument();
   });
 
-  it('should handle bulk gallery assignment', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const drafts = [createMockDraft('1')];
+  it('should offer folder assignment', async () => {
+    await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    expect(screen.getByText('Assign to Folder')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Folder' })).toBeInTheDocument();
   });
 
-  it('should handle bulk description assignment', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const drafts = [createMockDraft('1')];
+  it('should offer description assignment', async () => {
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Description' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Draft />);
-
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
-
-    const descButton = screen.getByText('Add Description');
-    await user.click(descButton);
-
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText('Enter description...')).toBeInTheDocument();
-    });
+    expect(await screen.findByPlaceholderText('Enter description...')).toBeInTheDocument();
   });
 
-  it('should clear selection when Clear Selection clicked', async () => {
-    const user = userEvent.setup();
-    const drafts = [createMockDraft('1')];
+  it('should clear selection', async () => {
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
+    expect(screen.getByTestId('checkbox-1')).not.toBeChecked();
+  });
 
-    render(<Draft />);
+  it('should open the upload mode dialog', async () => {
+    const user = await renderDrafts('1');
 
-    const checkbox = screen.getByTestId('checkbox-1');
-    await user.click(checkbox);
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
 
-    await waitFor(() => {
-      expect(checkbox).toBeChecked();
+    expect(screen.getByTestId('upload-mode-dialog')).toBeInTheDocument();
+  });
+
+  // Known fault C1: the optimistic updates read the paged cache as a flat list,
+  // throw in onMutate, and the request is never sent.
+  describe('bulk edits (C1)', () => {
+    const expectUpdate = (data: object) =>
+      waitFor(() => expect(deviations.update).toHaveBeenCalledWith('1', data));
+
+    beforeEach(() => {
+      vi.mocked(deviations.update).mockResolvedValue({ id: '1' } as any);
     });
 
-    const clearButton = screen.getByText('Clear Selection');
-    await user.click(clearButton);
+    it.fails('C1: should save a picked date', async () => {
+      const user = await renderWithSelection();
 
-    await waitFor(() => {
-      expect(checkbox).not.toBeChecked();
+      await user.click(screen.getByRole('button', { name: 'Pick date' }));
+
+      await expectUpdate({ scheduledAt: '2030-01-01T10:00:00.000Z' });
     });
-  });
 
-  it('should handle upload mode selection', async () => {
-    const user = userEvent.setup();
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: [], total: 0 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    it.fails('C1: should assign folders', async () => {
+      const user = await renderWithSelection();
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
+      await user.click(screen.getByRole('button', { name: 'Select Gallery' }));
 
-    render(<Draft />);
-
-    const uploadButton = screen.getAllByText('Upload Media')[0];
-    await user.click(uploadButton);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('upload-mode-dialog')).toBeInTheDocument();
+      await expectUpdate({ galleryIds: ['gallery1'] });
     });
-  });
 
-  it('should use optimistic updates for schedule date changes', () => {
-    const drafts = [createMockDraft('1')];
-    const mockSetQueryData = vi.fn();
+    it.fails('C1: should assign tags', async () => {
+      const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+      await user.click(screen.getByRole('button', { name: 'Tags' }));
+      await user.type(
+        await screen.findByPlaceholderText('Add tag and press Enter...'),
+        'tag1{Enter}'
+      );
+      await user.click(screen.getByRole('button', { name: 'Apply' }));
 
-    const onMutateFn = vi.fn();
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      mutateAsync: vi.fn(),
-      isPending: false,
-      onMutate: onMutateFn,
-    } as any);
+      await expectUpdate({ tags: ['tag1'] });
+    });
 
-    mockQueryClient.setQueryData = mockSetQueryData;
+    it.fails('C1: should assign a description', async () => {
+      const user = await renderWithSelection();
 
-    render(<Draft />);
+      await user.click(screen.getByRole('button', { name: 'Description' }));
+      await user.type(await screen.findByPlaceholderText('Enter description...'), 'Hello');
+      await user.click(screen.getByRole('button', { name: 'Apply' }));
 
-    // Component should set up mutations with optimistic updates
-    expect(useMutation).toHaveBeenCalled();
-  });
+      await expectUpdate({ description: 'Hello' });
+    });
 
-  it('should rollback on mutation error', () => {
-    const drafts = [createMockDraft('1')];
+    it.fails('C1: should show the server reason when a bulk edit fails', async () => {
+      vi.mocked(deviations.update).mockRejectedValue(new Error('Server said no'));
+      const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: drafts, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+      await user.click(screen.getByRole('button', { name: 'Select Gallery' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-      onError: vi.fn(),
-    } as any);
-
-    render(<Draft />);
-
-    // Component should set up error handlers
-    expect(useMutation).toHaveBeenCalled();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({ description: 'Server said no' })
+        )
+      );
+    });
   });
 });

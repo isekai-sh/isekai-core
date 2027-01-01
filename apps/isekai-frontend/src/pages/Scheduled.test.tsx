@@ -19,19 +19,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { Scheduled } from './Scheduled';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
+import { deviations } from '@/lib/api';
 import type { Deviation } from '@isekai/shared';
 
-vi.mock('@tanstack/react-query', async () => {
-  const actual = await vi.importActual('@tanstack/react-query');
-  return {
-    ...actual,
-    useQuery: vi.fn(),
-    useMutation: vi.fn(),
-    useQueryClient: vi.fn(),
-  };
-});
+vi.mock('@/lib/api', () => ({
+  deviations: {
+    list: vi.fn(),
+    update: vi.fn(),
+    batchReschedule: vi.fn(),
+    batchCancel: vi.fn(),
+    batchPublishNow: vi.fn(),
+  },
+}));
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -45,555 +45,270 @@ vi.mock('@/hooks/use-toast', () => ({
   toast: vi.fn(),
 }));
 
-vi.mock('@/lib/timezone', () => ({
-  formatScheduleDateTimeShort: (date: Date) => date.toLocaleDateString(),
-  getTimezoneAbbreviation: () => 'PST',
-}));
-
-vi.mock('@fullcalendar/react', () => ({
-  default: () => <div data-testid="fullcalendar">Calendar</div>,
+vi.mock('@/components/ui/date-time-picker', () => ({
+  DateTimePicker: ({ setDate }: { setDate: (date: Date) => void }) => (
+    <button onClick={() => setDate(new Date('2030-01-01T10:00:00Z'))}>Pick date</button>
+  ),
 }));
 
 vi.mock('@/components/GallerySelector', () => ({
-  GallerySelector: ({ triggerButton }: any) => (
-    <div data-testid="gallery-selector">{triggerButton}</div>
+  GallerySelector: ({ onSelect, triggerButton }: any) => (
+    <div>
+      {triggerButton}
+      <button onClick={() => onSelect(['gallery1'])}>Select Gallery</button>
+    </div>
   ),
 }));
 
 vi.mock('@/components/TemplateSelector', () => ({
-  TagTemplateSelector: () => <div>Tag Template Selector</div>,
-  DescriptionTemplateSelector: () => <div>Description Template Selector</div>,
+  TagTemplateSelector: () => null,
+  DescriptionTemplateSelector: () => null,
 }));
 
 describe('Scheduled', () => {
   const mockNavigate = vi.fn();
-  const mockQueryClient = {
-    invalidateQueries: vi.fn(),
-    setQueryData: vi.fn(),
-    getQueryData: vi.fn(),
-    cancelQueries: vi.fn(),
+  const HOUR = 3600000;
+
+  const createMockScheduledDeviation = (id: string, overrides?: Partial<Deviation>): Deviation =>
+    ({
+      id,
+      title: `Scheduled ${id}`,
+      status: 'scheduled',
+      tags: ['tag1', 'tag2'],
+      description: 'Test description',
+      galleryIds: [],
+      files: [
+        {
+          id: `file-${id}`,
+          storageUrl: `https://example.com/file-${id}.jpg`,
+          mimeType: 'image/jpeg',
+        },
+      ],
+      scheduledAt: new Date(Date.now() + HOUR).toISOString(),
+      ...overrides,
+    }) as unknown as Deviation;
+
+  const listReturns = (items: Deviation[]) =>
+    vi.mocked(deviations.list).mockResolvedValue({
+      deviations: items,
+      total: items.length,
+    } as any);
+
+  // Renders the page and waits for the first page to load.
+  const renderScheduled = async (items = [createMockScheduledDeviation('1')]) => {
+    listReturns(items);
+    const user = userEvent.setup();
+    render(<Scheduled />);
+    await screen.findByText(items[0].title);
+    return user;
   };
 
-  const createMockScheduledDeviation = (id: string, overrides?: Partial<Deviation>): Deviation => ({
-    id,
-    title: `Scheduled ${id}`,
-    status: 'scheduled',
-    tags: ['tag1', 'tag2'],
-    description: 'Test description',
-    galleryIds: [],
-    files: [
-      {
-        id: `file-${id}`,
-        deviationId: id,
-        storageUrl: `https://example.com/file-${id}.jpg`,
-        filename: `file-${id}.jpg`,
-        mimeType: 'image/jpeg',
-        filesize: 1024,
-        uploadedAt: new Date().toISOString(),
-      },
-    ],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    userId: 'user1',
-    scheduledAt: new Date(Date.now() + 3600000).toISOString(),
-    publishedAt: null,
-    deviationUrl: null,
-    isMature: false,
-    allowComments: true,
-    licenseOptions: null,
-    displayResolution: null,
-    sharingOptions: null,
-    stashOnly: false,
-    ...overrides,
-  });
+  // Checkbox 0 is "select all", checkbox 1 the first row.
+  const renderWithSelection = async () => {
+    const user = await renderScheduled();
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    return user;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(useNavigate).mockReturnValue(mockNavigate);
-    vi.mocked(useQueryClient).mockReturnValue(mockQueryClient as any);
-  });
-
-  it('should render table view by default', () => {
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: [], total: 0 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    expect(screen.getByText('Table View')).toBeInTheDocument();
-    expect(screen.getByText('Calendar View')).toBeInTheDocument();
   });
 
   it('should render loading state', () => {
-    vi.mocked(useQuery).mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+    vi.mocked(deviations.list).mockReturnValue(new Promise(() => {}));
     render(<Scheduled />);
 
-    const loadingSpinner = document.querySelector('.animate-spin');
-    expect(loadingSpinner).toBeInTheDocument();
+    expect(document.querySelector('.animate-spin')).toBeInTheDocument();
   });
 
-  it('should render empty state when no scheduled deviations', () => {
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: [], total: 0 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+  it('should render empty state when no scheduled deviations', async () => {
+    listReturns([]);
     render(<Scheduled />);
 
-    expect(screen.getByText('No scheduled deviations')).toBeInTheDocument();
-    expect(screen.getByText('Go to Drafts')).toBeInTheDocument();
+    expect(await screen.findByText('No scheduled deviations')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Go to Drafts' })).toBeInTheDocument();
   });
 
-  it('should render scheduled deviations with count', () => {
-    const deviations = [
-      createMockScheduledDeviation('1'),
-      createMockScheduledDeviation('2'),
-      createMockScheduledDeviation('3'),
-    ];
+  it('should render scheduled deviations with count', async () => {
+    await renderScheduled(['1', '2', '3'].map((id) => createMockScheduledDeviation(id)));
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 3 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    expect(screen.getByText('Manage your scheduled deviations (3)')).toBeInTheDocument();
-    expect(screen.getByText('Scheduled 1')).toBeInTheDocument();
+    expect(screen.getByText('Showing 3 of 3 scheduled')).toBeInTheDocument();
     expect(screen.getByText('Scheduled 2')).toBeInTheDocument();
     expect(screen.getByText('Scheduled 3')).toBeInTheDocument();
   });
 
   it('should handle select all functionality', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1'), createMockScheduledDeviation('2')];
+    const user = await renderScheduled(['1', '2'].map((id) => createMockScheduledDeviation(id)));
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 2 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getAllByRole('checkbox')[0]);
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const selectAllCheckbox = screen.getAllByRole('checkbox')[0];
-    await user.click(selectAllCheckbox);
-
-    await waitFor(() => {
-      expect(selectAllCheckbox).toBeChecked();
-    });
+    for (const checkbox of screen.getAllByRole('checkbox')) {
+      expect(checkbox).toBeChecked();
+    }
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
 
   it('should show bulk operations when items selected', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
+    await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Cancel \(1\)/)).toBeInTheDocument();
-      expect(screen.getByText(/Publish Now \(1\)/)).toBeInTheDocument();
-    });
-  });
-
-  it('should handle reschedule mutation', async () => {
-    const mockMutate = vi.fn();
-    const deviations = [createMockScheduledDeviation('1')];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-      onMutate: vi.fn(),
-    } as any);
-
-    render(<Scheduled />);
-
-    // Reschedule button should exist
-    expect(screen.getByText(/Reschedule/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel Selected' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish Now' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pick date' })).toBeInTheDocument();
   });
 
   it('should show publish now confirmation dialog', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Publish Now' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
+    expect(await screen.findByText('Publish 1 deviation now?')).toBeInTheDocument();
+  });
 
-    render(<Scheduled />);
+  it('should display scheduled time for each deviation', async () => {
+    const scheduledAt = new Date(Date.now() + HOUR);
+    await renderScheduled([
+      createMockScheduledDeviation('1', { scheduledAt: scheduledAt.toISOString() }),
+    ]);
 
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const publishNowButton = screen.getByText(/Publish Now \(1\)/);
-    await user.click(publishNowButton);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Publish 1 deviation now\?/)).toBeInTheDocument();
+    const expected = scheduledAt.toLocaleString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
     });
+    expect(screen.getByText(expected)).toBeInTheDocument();
   });
 
-  it('should display scheduled time for each deviation', () => {
-    const scheduledDate = new Date(Date.now() + 3600000);
-    const deviations = [
-      createMockScheduledDeviation('1', { scheduledAt: scheduledDate.toISOString() }),
-    ];
+  it.each([
+    ['time remaining', 2.5 * HOUR, 'in 2h'],
+    ['queued within the last hour', -HOUR / 2, 'Queued'],
+    ['past due after an hour', -2 * HOUR, 'Past Due'],
+  ])('should show status badge: %s', async (_name, offset, badge) => {
+    await renderScheduled([
+      createMockScheduledDeviation('1', {
+        scheduledAt: new Date(Date.now() + offset).toISOString(),
+      }),
+    ]);
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    expect(screen.getByText(scheduledDate.toLocaleDateString())).toBeInTheDocument();
+    expect(screen.getByText(badge)).toBeInTheDocument();
   });
 
-  it('should show status badge based on time', () => {
-    const futureDate = new Date(Date.now() + 7200000);
-    const deviations = [
-      createMockScheduledDeviation('1', { scheduledAt: futureDate.toISOString() }),
-    ];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    // Should show time until scheduled
-    expect(screen.getByText(/in/)).toBeInTheDocument();
-  });
-
-  it('should show past due badge for overdue deviations', () => {
-    const pastDate = new Date(Date.now() - 7200000);
-    const deviations = [createMockScheduledDeviation('1', { scheduledAt: pastDate.toISOString() })];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    expect(screen.getByText('Past Due')).toBeInTheDocument();
-  });
-
-  it('should switch to calendar view', async () => {
+  it('should navigate to drafts', async () => {
+    listReturns([]);
     const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
     render(<Scheduled />);
 
-    const calendarTab = screen.getByText('Calendar View');
-    await user.click(calendarTab);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('fullcalendar')).toBeInTheDocument();
-    });
-  });
-
-  it('should handle cancel schedule mutation', async () => {
-    const mockMutate = vi.fn();
-    const deviations = [createMockScheduledDeviation('1')];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    // Component should set up cancel mutation
-    expect(useMutation).toHaveBeenCalled();
-  });
-
-  it('should use optimistic updates for reschedule', () => {
-    const deviations = [createMockScheduledDeviation('1')];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-      onMutate: vi.fn(),
-    } as any);
-
-    render(<Scheduled />);
-
-    // Should set up optimistic updates
-    expect(useMutation).toHaveBeenCalled();
-  });
-
-  it('should navigate to draft on cancel', async () => {
-    const user = userEvent.setup();
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations: [], total: 0 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const goToDraftsButton = screen.getByText('Go to Drafts');
-    await user.click(goToDraftsButton);
+    await user.click(screen.getByRole('button', { name: 'Go to Drafts' }));
 
     expect(mockNavigate).toHaveBeenCalledWith('/draft');
   });
 
-  it('should display tags for scheduled deviations', () => {
-    const deviations = [
+  it('should summarise tags for scheduled deviations', async () => {
+    await renderScheduled([
       createMockScheduledDeviation('1', { tags: ['fantasy', 'art', 'digital', 'extra'] }),
-    ];
+    ]);
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    expect(screen.getByText(/fantasy, art, digital/)).toBeInTheDocument();
-    expect(screen.getByText(/\+1/)).toBeInTheDocument();
+    expect(screen.getByText('4 tags')).toBeInTheDocument();
   });
 
-  it('should handle bulk tag assignment', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
+  it('should open bulk tag editor', async () => {
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Tags' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const tagsButton = screen.getByText('Add Tags');
-    await user.click(tagsButton);
-
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText('Add tag and press Enter...')).toBeInTheDocument();
-    });
+    expect(await screen.findByPlaceholderText('Add tag and press Enter...')).toBeInTheDocument();
   });
 
-  it('should handle bulk description assignment', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
+  it('should open bulk description editor', async () => {
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Description' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const descButton = screen.getByText('Add Description');
-    await user.click(descButton);
-
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText('Enter description...')).toBeInTheDocument();
-    });
+    expect(await screen.findByPlaceholderText('Enter description...')).toBeInTheDocument();
   });
 
   it('should clear selection', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockScheduledDeviation('1')];
+    const user = await renderWithSelection();
 
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    await waitFor(() => {
-      expect(checkboxes[1]).toBeChecked();
-    });
-
-    const clearButton = screen.getByText('Clear Selection');
-    await user.click(clearButton);
-
-    await waitFor(() => {
-      expect(checkboxes[1]).not.toBeChecked();
-    });
+    expect(screen.getAllByRole('checkbox')[1]).not.toBeChecked();
   });
 
-  it('should display file preview when available', () => {
-    const deviations = [createMockScheduledDeviation('1')];
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { deviations, total: 1 },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Scheduled />);
+  it('should display file preview when available', async () => {
+    await renderScheduled();
 
     const images = screen.getAllByRole('img');
     expect(images.some((img) => img.getAttribute('src')?.includes('file-1.jpg'))).toBe(true);
+  });
+
+  // Known fault C1: the optimistic updates read the paged cache as a flat list,
+  // throw in onMutate, and the request is never sent.
+  describe('bulk actions (C1)', () => {
+    it.fails('C1: should reschedule the selection', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Pick date' }));
+
+      await waitFor(() =>
+        expect(deviations.batchReschedule).toHaveBeenCalledWith(['1'], '2030-01-01T10:00:00.000Z')
+      );
+    });
+
+    it.fails('C1: should cancel the selection', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Cancel Selected' }));
+      await user.click(await screen.findByRole('button', { name: 'Move to Drafts' }));
+
+      await waitFor(() => expect(deviations.batchCancel).toHaveBeenCalledWith(['1']));
+    });
+
+    it.fails('C1: should publish the selection now', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Publish Now' }));
+      await screen.findByText('Publish 1 deviation now?');
+      await user.click(screen.getByRole('button', { name: 'Publish Now' }));
+
+      await waitFor(() => expect(deviations.batchPublishNow).toHaveBeenCalledWith(['1']));
+    });
+
+    it.fails('C1: should assign folders', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Select Gallery' }));
+
+      await waitFor(() =>
+        expect(deviations.update).toHaveBeenCalledWith('1', { galleryIds: ['gallery1'] })
+      );
+    });
+
+    it.fails('C1: should assign tags', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Tags' }));
+      await user.type(
+        await screen.findByPlaceholderText('Add tag and press Enter...'),
+        'tag3{Enter}'
+      );
+      await user.click(screen.getByRole('button', { name: 'Apply' }));
+
+      await waitFor(() => expect(deviations.update).toHaveBeenCalledWith('1', { tags: ['tag3'] }));
+    });
+
+    it.fails('C1: should assign a description', async () => {
+      const user = await renderWithSelection();
+
+      await user.click(screen.getByRole('button', { name: 'Description' }));
+      await user.type(await screen.findByPlaceholderText('Enter description...'), 'Hello');
+      await user.click(screen.getByRole('button', { name: 'Apply' }));
+
+      await waitFor(() =>
+        expect(deviations.update).toHaveBeenCalledWith('1', { description: 'Hello' })
+      );
+    });
   });
 });

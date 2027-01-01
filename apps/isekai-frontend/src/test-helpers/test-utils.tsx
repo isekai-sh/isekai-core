@@ -20,25 +20,28 @@ import { render, RenderOptions } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-// Create a custom render function that includes common providers
-const AllTheProviders = ({ children }: { children: React.ReactNode }) => {
-  const queryClient = new QueryClient({
+// The one render helper for component tests: a real QueryClient and a router.
+// The client is created once per render call, so it survives rerenders, and is
+// returned for tests that need to seed or inspect the cache. Mock the API
+// module (`@/lib/api`), not React Query, so cache shapes are exercised.
+export const createTestQueryClient = () =>
+  new QueryClient({
     defaultOptions: {
-      queries: {
-        retry: false, // Disable retries in tests
-      },
+      queries: { retry: false },
+      mutations: { retry: false },
     },
   });
 
-  return (
+const customRender = (ui: ReactElement, options?: Omit<RenderOptions, 'wrapper'>) => {
+  const queryClient = createTestQueryClient();
+  const Providers = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>{children}</BrowserRouter>
     </QueryClientProvider>
   );
-};
 
-const customRender = (ui: ReactElement, options?: Omit<RenderOptions, 'wrapper'>) =>
-  render(ui, { wrapper: AllTheProviders, ...options });
+  return { queryClient, ...render(ui, { wrapper: Providers, ...options }) };
+};
 
 // Re-export everything from React Testing Library
 export * from '@testing-library/react';
