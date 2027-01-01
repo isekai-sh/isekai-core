@@ -18,7 +18,7 @@ Isekai Core is an open-source, self-hosted workspace for managing artwork and ar
 | Templates and pricing       | Reuse tags and descriptions across artwork; save fixed prices or price ranges for exclusive listings.                                                                     |
 | Generation                  | Connect ComfyUI servers, save workflow recipes, trigger manual or inventory/scheduled runs, and inspect their results.                                                    |
 | Accounts and administration | Sign in through DeviantArt OAuth, manage integration API keys, inspect authorization health, and administer team access and instance settings.                            |
-| Dashboard                   | See review and draft inventory, publication activity, failures, commercial queue status, enabled automations, and active generation runs.                                 |
+| Home                        | See what needs you, such as failed posts, blocked automations and images to review, what goes out next, and what went out in the last 24 hours.                           |
 
 Commercial website actions use the separate [Isekai Chrome Extension](https://github.com/isekai-sh/isekai-chrome-extension). Generation uses a ComfyUI server with [Isekai Comfy Node](https://github.com/isekai-sh/isekai-comfy-node) installed. Neither integration is required to manage manually uploaded artwork or galleries.
 

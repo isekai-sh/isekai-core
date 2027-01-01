@@ -61,7 +61,8 @@ const problem = { text: 'DeviantArt wants fewer tags', fix: 'edit', group: 'tags
 describe('postSentence', () => {
   it.each<[string, PostRow]>([
     ['In Review since Tue 29 Dec 2026', post({ state: 'review' })],
-    ['Ready. It goes out only when you schedule it.', post({})],
+    // Not known is not the same as none
+    ['Ready', post({})],
     [
       'Ready. Already private on DeviantArt; only you or a subscriber automation can publish it.',
       post({ privateCopy: true }),
@@ -120,6 +121,19 @@ describe('postSentence', () => {
     expect(
       postSentence(post({}), { timeZone, now, takenBy: ['Daily gallery', 'Evening set'] })
     ).toBe('Ready. Daily gallery or Evening set can take it at any time.');
+  });
+
+  it('says that no automation takes it only if that is known', () => {
+    expect(postSentence(post({}), { timeZone, now, takenBy: [] })).toBe(
+      'Ready. It goes out only when you schedule it.'
+    );
+  });
+
+  it('keeps the sentence short with many automations', () => {
+    const takenBy = ['Daily gallery', 'Evening set', 'Night', 'Weekend'];
+    expect(postSentence(post({}), { timeZone, now, takenBy })).toBe(
+      'Ready. Daily gallery, Evening set or 2 others can take it at any time.'
+    );
   });
 
   it('counts days on the server, not in UTC', () => {

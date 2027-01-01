@@ -42,7 +42,7 @@ import {
 
 /**
  * `full`: something of everything. `empty`: signed in, but nothing there. `new`: the same, and
- * never anything added. `paused` and `reconnect`: full, in that state. `slow` answers after 2 s,
+ * never anything added. `busy`: as much as an account has after a year. `paused` and `reconnect`: full, in that state. `slow` answers after 2 s,
  * `failing` answers every request about the account with an error.
  */
 export const SCENARIOS = [
@@ -50,6 +50,7 @@ export const SCENARIOS = [
   'empty',
   'new',
   'paused',
+  'busy',
   'reconnect',
   'slow',
   'failing',
@@ -307,6 +308,55 @@ function fullAccount(account: SessionAccount, now: Date, scale: number): Account
   };
 }
 
+/** Every kind of problem, automations that post all day, and runs without enough images. */
+function makeBusy(data: AccountData, now: Date): void {
+  const everyHalfHour = Array.from(
+    { length: 24 },
+    (_, hour) => `${String(hour).padStart(2, '0')}:30`
+  );
+  data.automations.push(
+    anAutomation({
+      id: 'busy-a1',
+      name: 'Random all day',
+      schedule: [{ posts: 2, times: everyHalfHour, days: [] }],
+      takes: 'random',
+      sentence: '48 posts a day, at 24 times. In random order.',
+      nextAt: inMinutes(30, now),
+      last: null,
+    }),
+    anAutomation({
+      id: 'busy-a2',
+      name: 'Evening set with a rather long name that has to fit somewhere',
+      schedule: [{ posts: 8, times: ['21:00'], days: [] }],
+      lateByUpTo: 15,
+      audience: { type: 'subscribers', tiers: ['Tall', 'Grande'] },
+      sentence: '8 posts for subscribers of Tall and Grande every day at 21:00. Oldest first.',
+      nextAt: inMinutes(180, now),
+      last: null,
+    })
+  );
+  const ready = data.posts.filter(({ state }) => state === 'ready');
+  const causes = [
+    ['DeviantArt was down', 'retry', undefined],
+    ['DeviantArt does not take this file', 'edit', 'file'],
+    ['The title is too long', 'edit', 'title'],
+    ['DeviantArt asks for a mature level', 'edit', undefined],
+  ] as const;
+  causes.forEach(([text, fix, field], cause) => {
+    for (const post of ready.slice(cause * 12, cause * 12 + (cause === 0 ? 12 : cause))) {
+      const at = inMinutes(-60 * (cause + 1), now);
+      Object.assign(post, { state: 'failed', problem: { text, fix, field, group: text, at } });
+    }
+  });
+  ready[200].title =
+    'A very long title with Umlauts äöü and without any sensible place to break_it_up';
+  for (const agentName of ['Claude', 'Codex at home', 'Night shift', 'Another one']) {
+    const posts = ready.slice(300, 300 + agentName.length).map(toRow);
+    const id = `busy-${agentName}`;
+    data.requests.push(aRequest({ id, agentName, posts, expiresAt: inDays(1, now) }));
+  }
+}
+
 const savedText = (
   id: string,
   type: Template['type'],
@@ -328,8 +378,9 @@ export function createWorld(scenario: Scenario, now: Date): World {
   const kenji = anAccount({ id: 'account-kenji', username: 'kenji', isAdmin: false });
   const isFull = scenario !== 'empty' && scenario !== 'new';
   const accounts = isFull
-    ? [fullAccount(mira, now, 3), fullAccount(kenji, now, 1)]
+    ? [fullAccount(mira, now, scenario === 'busy' ? 20 : 3), fullAccount(kenji, now, 1)]
     : [emptyAccount(mira), emptyAccount(kenji)];
+  if (scenario === 'busy') makeBusy(accounts[0], now);
   if (scenario === 'paused') {
     accounts[0].pausedSince = inMinutes(-60, now);
     accounts[0].pausedUntil = inDays(7, now);

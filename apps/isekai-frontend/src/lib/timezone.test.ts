@@ -17,11 +17,11 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  formatJitterSeconds,
   formatServerDate,
   formatServerDateTime,
   formatServerTime,
   fromInputValues,
+  parseClock,
   serverZoneName,
   setServerTimeZone,
   toInputValues,
@@ -47,34 +47,18 @@ describe('server time, in a browser in another zone', () => {
   });
 });
 
-describe('formatJitterSeconds', () => {
-  describe('zero seconds', () => {
-    it('should return 0s for zero', () => {
-      expect(formatJitterSeconds(0)).toBe('0s');
-    });
-  });
+describe('a typed time', () => {
+  it.each([
+    ['1930', '19:30'],
+    ['19:30', '19:30'],
+    ['19.30', '19:30'],
+    ['905', '09:05'],
+    ['9', '09:00'],
+    ['0000', '00:00'],
+    [' 7:05 ', '07:05'],
+  ])('%s is %s', (typed, time) => expect(parseClock(typed)).toBe(time));
 
-  describe('seconds only', () => {
-    it('should format seconds without minutes', () => {
-      expect(formatJitterSeconds(30)).toBe('30s');
-      expect(formatJitterSeconds(59)).toBe('59s');
-      expect(formatJitterSeconds(1)).toBe('1s');
-    });
-  });
-
-  describe('minutes only', () => {
-    it('should format whole minutes', () => {
-      expect(formatJitterSeconds(60)).toBe('1m');
-      expect(formatJitterSeconds(120)).toBe('2m');
-      expect(formatJitterSeconds(300)).toBe('5m');
-    });
-  });
-
-  describe('minutes and seconds', () => {
-    it('should format mixed durations', () => {
-      expect(formatJitterSeconds(90)).toBe('1m 30s');
-      expect(formatJitterSeconds(125)).toBe('2m 5s');
-      expect(formatJitterSeconds(185)).toBe('3m 5s');
-    });
-  });
+  it.each(['', '24:00', '1960', '7:5', 'noon', '19:30:00', '-1'])('%s is none', (typed) =>
+    expect(parseClock(typed)).toBeNull()
+  );
 });

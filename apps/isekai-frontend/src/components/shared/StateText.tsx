@@ -18,10 +18,29 @@
 import { postSentence } from '@isekai/shared/post-text';
 import type { PostRow } from '@isekai/shared/api';
 import { useNow } from '@/hooks/useNow';
+import { useTakers } from '@/hooks/useTakers';
 import { serverTimeZone } from '@/lib/timezone';
+import { cn } from '@/lib/utils';
+
+/** The sentence as text, for names that a screen reader reads. */
+export function useSentence(post: PostRow): string {
+  const now = useNow();
+  const takenBy = useTakers(post.state === 'ready' && !post.privateCopy);
+  return postSentence(post, { timeZone: serverTimeZone(), now, takenBy });
+}
 
 /** What happens, or happened, with a post: one sentence. */
 export function StateText({ post }: { post: PostRow }) {
-  const now = useNow();
-  return <span>{postSentence(post, { timeZone: serverTimeZone(), now })}</span>;
+  const sentence = useSentence(post);
+  return (
+    <span
+      className={cn(
+        post.state === 'failed' && 'text-danger',
+        sentence.startsWith('Late') && 'text-warning',
+        sentence === 'Going out now' && 'text-info'
+      )}
+    >
+      {sentence}
+    </span>
+  );
 }

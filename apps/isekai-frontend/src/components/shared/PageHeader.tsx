@@ -15,11 +15,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useEffect, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Search } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
+import { useIsWide } from '@/hooks/use-mobile';
+import { isPlainKey } from '@/lib/keyboard';
 import { cn } from '@/lib/utils';
 import { useAccount } from '@/stores/session';
+import { HeaderSlot } from './HeaderSlot';
 import { MoreMenu, type MenuItem } from './MoreMenu';
 
 export interface PageTab {
@@ -39,39 +44,51 @@ interface PageHeaderProps {
   more?: MenuItem[];
 }
 
-/** The top of every page. Also names the browser tab: "Posts · mira · Isekai". */
+/**
+ * The title and tools of every page. They go into the bar of the frame, next to Add images; on a
+ * narrow screen the search and the button get a line of their own. Also names the browser tab:
+ * "Posts · mira · Isekai".
+ */
 export function PageHeader({ title, count, tabs, search, action, more }: PageHeaderProps) {
   const { username } = useAccount();
+  const slot = useContext(HeaderSlot);
+  const isWide = useIsWide();
   useEffect(() => {
     document.title = `${title} · ${username} · Isekai`;
   }, [title, username]);
 
-  return (
-    <div className="mb-4 space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="mr-auto text-[22px] font-semibold leading-7">
-          {title}
-          {count !== undefined && (
-            <span className="ml-2 font-normal text-muted-foreground">
-              {count.toLocaleString('en-US')}
-            </span>
-          )}
-        </h1>
-        {search && (
-          <Input
-            type="search"
-            aria-label={search.placeholder}
-            placeholder={search.placeholder}
-            value={search.value}
-            onChange={(event) => search.onChange(event.target.value)}
-            className="w-full sm:w-64"
-          />
+  const tools = (
+    <>
+      {search && <SearchField {...search} />}
+      {action}
+    </>
+  );
+  const bar = (
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      <h1 className="mr-auto min-w-0 truncate text-title">
+        {title}
+        {count !== undefined && (
+          <span className="ml-2 font-normal tabular-nums text-muted-foreground">
+            {count.toLocaleString('en-US')}
+          </span>
         )}
-        {action}
-        {more && <MoreMenu items={more} label={`More for ${title}`} />}
-      </div>
+      </h1>
+      {isWide && tools}
+      {more && <MoreMenu items={more} label={`More for ${title}`} />}
+    </div>
+  );
+
+  return (
+    <>
+      {slot ? createPortal(bar, slot) : slot === undefined && bar}
+      {!isWide && (search || action) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">{tools}</div>
+      )}
       {tabs && (
-        <nav aria-label={title} className="flex flex-wrap gap-4 border-b">
+        <nav
+          aria-label={title}
+          className="-mx-4 mb-4 flex gap-4 overflow-x-auto border-b px-4 lg:mx-0 lg:gap-6 lg:px-0"
+        >
           {tabs.map((tab) => (
             <NavLink
               key={tab.to}
@@ -79,14 +96,21 @@ export function PageHeader({ title, count, tabs, search, action, more }: PageHea
               end
               className={({ isActive }) =>
                 cn(
-                  'border-b-2 border-transparent py-2 text-sm text-muted-foreground',
-                  isActive && 'border-primary text-foreground'
+                  'flex h-11 shrink-0 items-center gap-1.5 border-b-2 text-sm transition-colors focus-visible:outline-offset-[-2px]',
+                  isActive
+                    ? 'border-foreground font-medium'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'
                 )
               }
             >
               {tab.label}
               {tab.count !== undefined && (
-                <span className={cn('ml-1', tab.tone === 'danger' && 'text-destructive')}>
+                <span
+                  className={cn(
+                    'tabular-nums',
+                    tab.tone === 'danger' ? 'text-danger' : 'text-muted-foreground'
+                  )}
+                >
                   {tab.count.toLocaleString('en-US')}
                 </span>
               )}
@@ -94,6 +118,38 @@ export function PageHeader({ title, count, tabs, search, action, more }: PageHea
           ))}
         </nav>
       )}
+    </>
+  );
+}
+
+function SearchField({ value, onChange, placeholder }: NonNullable<PageHeaderProps['search']>) {
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const focus = (event: KeyboardEvent) => {
+      if (!isPlainKey(event, '/') || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      field.current?.focus();
+    };
+    window.addEventListener('keydown', focus);
+    return () => window.removeEventListener('keydown', focus);
+  }, []);
+
+  return (
+    <div className="relative min-w-0 flex-1 basis-40 lg:w-64 lg:flex-none">
+      <Search
+        aria-hidden="true"
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+      />
+      <Input
+        ref={field}
+        type="search"
+        aria-label={placeholder}
+        aria-keyshortcuts="/"
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="pl-9"
+      />
     </div>
   );
 }

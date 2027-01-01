@@ -21,7 +21,7 @@ import { errorText } from '@/lib/request';
 import { cn } from '@/lib/utils';
 
 interface ErrorStateProps {
-  /** What is missing, for example "Drafts could not be loaded". */
+  /** What is missing, for example "Posts could not be loaded". */
   title: string;
   error?: unknown;
   onRetry: () => unknown;
@@ -48,16 +48,16 @@ export function ErrorState({
       role="alert"
       className={cn(
         'flex flex-1 flex-col items-center justify-center text-center text-muted-foreground',
-        compact ? 'gap-2 p-3' : 'gap-4 px-4 py-12',
+        compact ? 'gap-2 p-3' : 'gap-3 px-4 py-16',
         className
       )}
     >
-      {!compact && <AlertCircle className="h-12 w-12 opacity-50" aria-hidden="true" />}
+      {!compact && <AlertCircle className="h-6 w-6 text-danger" aria-hidden="true" />}
       <div className="max-w-md [overflow-wrap:anywhere]">
-        <p className={cn('font-medium text-foreground', compact ? 'text-sm' : 'mb-2 text-lg')}>
+        <p className={cn('font-medium text-foreground', compact ? 'text-sm' : 'mb-1 text-base')}>
           {title}
         </p>
-        <p className={compact ? 'text-xs' : 'text-sm'}>{errorText(error)}</p>
+        <p className={compact ? 'text-second' : 'text-sm'}>{errorText(error)}</p>
       </div>
       <Button
         type="button"

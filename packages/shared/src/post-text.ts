@@ -23,41 +23,51 @@ const MINUTE = 60_000;
 
 const clock = (date: Date, timeZone: string) => formatTime(date, timeZone).slice(0, 5);
 
-/** "Today", "Tomorrow", "Yesterday", or "Tue 5 Jan" */
-export function dayText(date: Date, timeZone: string, now = new Date()): string {
+/** "Today", "Tomorrow", "Yesterday", or "Tue 5 Jan". `isInText`: "today" */
+export function dayText(date: Date, timeZone: string, now = new Date(), isInText = false): string {
   const names = { [-1]: 'Yesterday', 0: 'Today', 1: 'Tomorrow' } as Record<number, string>;
   const day = (value: Date) => {
     const { year, month, day } = toZoned(value, timeZone);
     return Date.UTC(year, month - 1, day);
   };
   const days = Math.round((day(date) - day(now)) / (24 * 60 * MINUTE));
-  return names[days] ?? formatDate(date, timeZone, now);
+  const name = names[days];
+  if (!name) return formatDate(date, timeZone, now);
+  return isInText ? name.toLowerCase() : name;
 }
 
-/** "Today 19:30", "Tue 5 Jan 19:30" */
-export function dayAndTime(date: Date, timeZone: string, now = new Date()): string {
-  return `${dayText(date, timeZone, now)} ${clock(date, timeZone)}`;
+/** "Today 19:30", "Tue 5 Jan 19:30". `isInText`: "today 19:30" */
+export function dayAndTime(
+  date: Date,
+  timeZone: string,
+  now = new Date(),
+  isInText = false
+): string {
+  return `${dayText(date, timeZone, now, isInText)} ${clock(date, timeZone)}`;
+}
+
+/** "Daily gallery", "Daily gallery or Evening set", "Daily gallery, Evening set or 3 others" */
+function oneOf(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(' or ');
+  const rest = names.length - 2;
+  return `${names[0]}, ${names[1]} or ${rest === 1 ? 'another one' : `${rest} others`}`;
 }
 
 export interface PostSentenceOptions {
   timeZone: string;
   now?: Date;
-  /** Names of the automations that are on and can take a Ready post */
+  /** Names of the automations that are on and can take a Ready post. Left out: not known. */
   takenBy?: readonly string[];
 }
 
 /** "Goes out Tue 5 Jan 19:30, planned by Daily gallery" */
 export function postSentence(
   post: PostRow,
-  { timeZone, now = new Date(), takenBy = [] }: PostSentenceOptions
+  { timeZone, now = new Date(), takenBy }: PostSentenceOptions
 ): string {
-  // In the middle of a sentence
-  const day = (date: Date) =>
-    dayText(date, timeZone, now).replace(/^(Today|Tomorrow|Yesterday)$/, (word) =>
-      word.toLowerCase()
-    );
+  const day = (date: Date) => dayText(date, timeZone, now, true);
   const at = (time: string | null) =>
-    time ? `${day(new Date(time))} ${clock(new Date(time), timeZone)}` : 'soon';
+    time ? dayAndTime(new Date(time), timeZone, now, true) : 'soon';
   const readers = post.audience ? `subscribers of ${post.audience.tiers.join(', ')}` : null;
 
   switch (post.state) {
@@ -67,8 +77,9 @@ export function postSentence(
       if (post.privateCopy) {
         return 'Ready. Already private on DeviantArt; only you or a subscriber automation can publish it.';
       }
+      if (!takenBy) return 'Ready';
       return takenBy.length > 0
-        ? `Ready. ${takenBy.join(' or ')} can take it at any time.`
+        ? `Ready. ${oneOf(takenBy)} can take it at any time.`
         : 'Ready. It goes out only when you schedule it.';
     case 'scheduled': {
       if (post.expectedAt) return `Waits until posting resumes, then about ${at(post.expectedAt)}`;

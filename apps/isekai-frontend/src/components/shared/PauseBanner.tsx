@@ -16,56 +16,86 @@
  */
 
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Pause } from 'lucide-react';
 import { useCounts } from '@/hooks/useCounts';
 import { Button } from '@/components/ui/button';
 import { pause } from '@/lib/api/home';
-import { refreshPosts } from '@/lib/query-keys';
+import { pauseKeys, refreshPosts } from '@/lib/query-keys';
 import { formatServerDateTime } from '@/lib/timezone';
 import { useAccount } from '@/stores/session';
 import { ConfirmPublic } from './ConfirmPublic';
+import { notify } from './notify';
 
 /** On every page while posting is paused. */
 export function PauseBanner() {
-  const account = useAccount();
-  const queryClient = useQueryClient();
   const { data: counts } = useCounts();
   const [isAsking, setAsking] = useState(false);
   const paused = counts?.paused;
   if (!paused) return null;
 
+  return (
+    <div role="status" className="border-b border-warning/40 bg-warning/10">
+      <div className="mx-auto flex max-w-[1200px] items-center gap-3 px-4 py-2 lg:px-6">
+        <Pause aria-hidden="true" className="h-4 w-4 shrink-0 text-warning" />
+        <p className="mr-auto">
+          {paused.until
+            ? `Posting is paused until ${formatServerDateTime(paused.until)}.`
+            : 'Posting is paused until you resume it.'}
+        </p>
+        <Button size="sm" variant="outline" onClick={() => setAsking(true)}>
+          Resume now
+        </Button>
+      </div>
+      {isAsking && <ResumeQuestion onClose={() => setAsking(false)} />}
+    </div>
+  );
+}
+
+const posts = (count: number) => (count === 1 ? '1 post goes out' : `${count} posts go out`);
+
+function ResumeQuestion({ onClose }: { onClose(): void }) {
+  const account = useAccount();
+  const queryClient = useQueryClient();
+  // The times of the pause itself are those after its end. These are the times after a resume now.
+  const { data, error } = useQuery({
+    queryKey: pauseKeys.preview(null),
+    queryFn: () => pause.preview(null),
+    staleTime: 0,
+  });
+
   const resume = async () => {
-    await pause.resume();
+    const { moved } = await pause.resume();
     await refreshPosts(queryClient);
+    const first = moved.map(({ at }) => at).sort()[0];
+    notify(
+      first
+        ? `Posting goes on. ${posts(moved.length)}, the first ${formatServerDateTime(first)}.`
+        : 'Posting goes on.',
+      { link: { to: '/posts/coming', label: 'Show' } }
+    );
   };
-  const waiting = paused.waiting === 1 ? '1 post goes out' : `${paused.waiting} posts go out`;
-  const first = paused.firstAt ? ` from ${formatServerDateTime(paused.firstAt)}` : '';
-  const last = paused.lastAt ? `, the last on ${formatServerDateTime(paused.lastAt)}` : '';
+
+  const text = data
+    ? data.waiting > 0 && data.firstAt
+      ? `${posts(data.waiting)} from ${formatServerDateTime(data.firstAt)}${
+          data.waiting > 1 && data.lastAt ? `, the last ${formatServerDateTime(data.lastAt)}` : ''
+        }. Automations go on with their next time.`
+      : 'No post is waiting. Automations go on with their next time.'
+    : error
+      ? 'Waiting posts go out one after another. Automations go on with their next time.'
+      : 'Checking what is waiting...';
 
   return (
-    <div role="status" className="flex flex-wrap items-center gap-3 border-b bg-card px-4 py-2">
-      <p className="text-sm">
-        {paused.until
-          ? `Posting is paused until ${formatServerDateTime(paused.until)}.`
-          : 'Posting is paused until you resume it.'}
-      </p>
-      <Button size="sm" variant="outline" onClick={() => setAsking(true)}>
-        Resume now
-      </Button>
-      <ConfirmPublic
-        open={isAsking}
-        title="Resume posting?"
-        account={account}
-        posts={[]}
-        text={
-          paused.waiting > 0
-            ? `${waiting}${first}${last}.`
-            : 'No post is waiting. Automations go on with their next time.'
-        }
-        confirmLabel="Resume posting"
-        onConfirm={resume}
-        onClose={() => setAsking(false)}
-      />
-    </div>
+    <ConfirmPublic
+      open
+      title="Resume posting?"
+      account={account}
+      posts={[]}
+      text={text}
+      confirmLabel="Resume posting"
+      onConfirm={resume}
+      onClose={onClose}
+    />
   );
 }

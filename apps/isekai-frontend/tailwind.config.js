@@ -13,7 +13,6 @@ export default {
     extend: {
       fontFamily: {
         sans: ['Geist Variable', 'Geist', 'system-ui', 'sans-serif'],
-        heading: ['Geist Mono Variable', 'Geist Mono', 'monospace'],
         mono: ['Geist Mono Variable', 'Geist Mono', 'monospace'],
       },
       colors: {
@@ -50,23 +49,31 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
-        deviantart: {
-          green: '#00e59b',
-          dark: '#06070d',
+        danger: 'hsl(var(--danger))',
+        warning: 'hsl(var(--warning))',
+        info: 'hsl(var(--info))',
+      },
+      textColor: {
+        // Red that can be read on a dark page. The red of buttons cannot.
+        destructive: {
+          DEFAULT: 'hsl(var(--danger))',
+          foreground: 'hsl(var(--destructive-foreground))',
         },
-        emerald: {
-          400: '#34d399',
-        },
-        sidebar: {
-          DEFAULT: 'hsl(var(--sidebar-background))',
-          foreground: 'hsl(var(--sidebar-foreground))',
-          primary: 'hsl(var(--sidebar-primary))',
-          'primary-foreground': 'hsl(var(--sidebar-primary-foreground))',
-          accent: 'hsl(var(--sidebar-accent))',
-          'accent-foreground': 'hsl(var(--sidebar-accent-foreground))',
-          border: 'hsl(var(--sidebar-border))',
-          ring: 'hsl(var(--sidebar-ring))',
-        },
+      },
+      fontSize: {
+        // Also known to cn(), see lib/utils.ts
+        title: ['1.375rem', '1.75rem'],
+        second: ['0.8125rem', '1.125rem'],
+      },
+      transitionDuration: {
+        DEFAULT: '120ms',
+        180: '180ms',
+      },
+      transitionTimingFunction: {
+        DEFAULT: 'ease-out',
+      },
+      animationDuration: {
+        DEFAULT: '180ms',
       },
       borderRadius: {
         lg: 'var(--radius)',
@@ -97,5 +104,9 @@ export default {
       },
     },
   },
-  plugins: [require('tailwindcss-animate')],
+  plugins: [
+    require('tailwindcss-animate'),
+    // Fingers need 44 px: "h-9 touch:h-11"
+    ({ addVariant }) => addVariant('touch', '@media (pointer: coarse)'),
+  ],
 };

@@ -17,25 +17,37 @@
 
 import { Link } from 'react-router-dom';
 import { ToastAction } from '@/components/ui/toaster';
-import { toast } from '@/hooks/use-toast';
+import { openToasts, toast } from '@/hooks/use-toast';
 import { errorText } from '@/lib/request';
+import { isPlainKey } from '@/lib/keyboard';
 
 export interface NotifyOptions {
+  /** Offered for 10 seconds, also with Z */
   undo?: () => Promise<void>;
   link?: { to: string; label: string };
   tone?: 'error';
 }
 
-/** Says what happened, with a way back or a link to the result. */
+/** By the id of the message */
+const undos = new Map<string, () => void>();
+
+/** Says what happened, with a way back or a link to the result. An error stays until closed. */
 export function notify(message: string, { undo, link, tone }: NotifyOptions = {}): void {
-  const runUndo = () => undo?.().catch((error) => notify(errorText(error), { tone: 'error' }));
-  toast({
+  const isError = tone === 'error';
+  const { id, dismiss } = toast({
     description: message,
-    variant: tone === 'error' ? 'destructive' : 'default',
-    duration: tone === 'error' ? Infinity : undo ? 10_000 : 5_000,
+    variant: isError ? 'destructive' : 'default',
+    type: isError ? 'foreground' : 'background',
+    duration: isError ? Infinity : undo ? 10_000 : 5_000,
     action: undo ? (
-      <ToastAction altText="Undo" onClick={() => void runUndo()}>
+      <ToastAction altText="Undo with Z" onClick={() => undos.get(id)?.()}>
         Undo
+        <kbd
+          aria-hidden="true"
+          className="ml-2 font-mono text-xs text-muted-foreground touch:hidden"
+        >
+          Z
+        </kbd>
       </ToastAction>
     ) : link ? (
       <ToastAction altText={link.label} asChild>
@@ -43,4 +55,21 @@ export function notify(message: string, { undo, link, tone }: NotifyOptions = {}
       </ToastAction>
     ) : undefined,
   });
+  if (!undo) return;
+  undos.set(id, () => {
+    // Only once, by the button or the key
+    undos.delete(id);
+    dismiss();
+    undo().catch((error) => notify(errorText(error), { tone: 'error' }));
+  });
 }
+
+window.addEventListener('keydown', (event) => {
+  const open = openToasts();
+  for (const id of undos.keys()) if (!open.includes(id)) undos.delete(id);
+  if (!isPlainKey(event, 'z')) return;
+  const newest = [...undos.values()].at(-1);
+  if (!newest) return;
+  event.preventDefault();
+  newest();
+});

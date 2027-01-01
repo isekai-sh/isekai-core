@@ -15,7 +15,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useAnnounceSelection } from '@/hooks/useTouchSelect';
 import { MoreMenu } from './MoreMenu';
 
 export interface SelectionAction {
@@ -35,42 +37,53 @@ interface SelectionBarProps {
   actions: SelectionAction[];
 }
 
-/** What can be done with the chosen posts. Nothing while none is chosen. */
+/**
+ * What can be done with the chosen posts. Nothing while none is chosen. Put it after the list: it
+ * stays at the bottom of the window and never covers the last row.
+ */
 export function SelectionBar({ count, total, onSelectAll, onClear, actions }: SelectionBarProps) {
+  useAnnounceSelection(count > 0);
   if (count === 0) return null;
   const shown = actions.slice(0, 3);
+  const reasons = [...new Set(shown.flatMap(({ disabledReason }) => disabledReason ?? []))];
   return (
     <div
       role="toolbar"
       aria-label="Selection"
-      className="sticky bottom-16 z-30 my-3 flex flex-wrap items-center gap-2 rounded-lg border bg-popover p-3 lg:bottom-4"
+      className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 mt-4 rounded-lg border border-input bg-popover p-2 lg:bottom-4"
     >
-      <span className="mr-auto text-sm" aria-live="polite">
-        {count.toLocaleString('en-US')} selected
-      </span>
-      {onSelectAll && total !== undefined && total > count && (
-        <Button variant="ghost" onClick={onSelectAll}>
-          Select all {total.toLocaleString('en-US')}
-        </Button>
-      )}
-      <Button variant="ghost" onClick={onClear}>
-        Clear
-      </Button>
-      {shown.map((action, index) => (
-        <span key={action.label} className="text-center">
-          <Button
-            variant={action.danger ? 'destructive' : index === 0 ? 'default' : 'outline'}
-            disabled={action.disabledReason !== undefined}
-            onClick={action.onClick}
-          >
-            {action.label}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-1 items-center gap-2">
+          <Button variant="ghost" size="icon" onClick={onClear} aria-label="Clear the selection">
+            <X />
           </Button>
-          {action.disabledReason && (
-            <span className="block text-xs text-muted-foreground">{action.disabledReason}</span>
+          <span className="whitespace-nowrap font-medium tabular-nums" aria-live="polite">
+            {count.toLocaleString('en-US')} selected
+          </span>
+          {onSelectAll && total !== undefined && total > count && (
+            <Button variant="ghost" onClick={onSelectAll} className="px-2 text-muted-foreground">
+              Select all {total.toLocaleString('en-US')}
+            </Button>
           )}
-        </span>
-      ))}
-      <MoreMenu items={actions.slice(3)} label="More for the selection" />
+        </div>
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          {shown.map((action, index) => (
+            <Button
+              key={action.label}
+              variant={action.danger ? 'destructive' : index === 0 ? 'default' : 'outline'}
+              disabled={action.disabledReason !== undefined}
+              onClick={action.onClick}
+              className="min-w-0 flex-1 px-3 sm:flex-none sm:px-4"
+            >
+              {action.label}
+            </Button>
+          ))}
+          <MoreMenu items={actions.slice(3)} label="More for the selection" />
+        </div>
+      </div>
+      {reasons.length > 0 && (
+        <p className="px-2 pt-2 text-second text-muted-foreground">{reasons.join(' ')}</p>
+      )}
     </div>
   );
 }

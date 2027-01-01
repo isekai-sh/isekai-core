@@ -5,113 +5,87 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The app is dark only. tokens.test.ts checks the contrast of these colours. */
 @layer base {
   :root {
+    color-scheme: dark;
+
     --background: 150 10% 9%;
     --foreground: 0 0% 95%;
     --card: 150 8% 12%;
     --card-foreground: 0 0% 95%;
-    --popover: 150 8% 12%;
+    --popover: 150 8% 14%;
     --popover-foreground: 0 0% 95%;
-    --primary: 160 100% 48%;
+    /* The one main button, a switch that is on, the ring of a chosen tile. Nothing else. */
+    --primary: 160 70% 45%;
     --primary-foreground: 150 10% 9%;
     --secondary: 150 8% 18%;
     --secondary-foreground: 0 0% 95%;
     --muted: 150 8% 18%;
-    --muted-foreground: 150 5% 55%;
-    --accent: 160 100% 48%;
-    --accent-foreground: 150 10% 9%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 95%;
+    --muted-foreground: 150 5% 64%;
+    /* Hover and the open menu entry */
+    --accent: 150 8% 18%;
+    --accent-foreground: 0 0% 95%;
+    /* Red buttons */
+    --destructive: 0 65% 45%;
+    --destructive-foreground: 0 0% 100%;
+    /* Red text and icons. text-destructive is this colour too. */
+    --danger: 0 80% 72%;
+    --warning: 38 90% 62%;
+    --info: 205 80% 70%;
     --border: 150 8% 20%;
-    --input: 150 8% 20%;
-    --ring: 160 100% 48%;
+    --input: 150 6% 42%;
+    --ring: 160 70% 60%;
     --radius: 0.5rem;
-    --sidebar-background: 150 10% 6%;
-    --sidebar-foreground: 0 0% 95%;
-    --sidebar-primary: 160 100% 48%;
-    --sidebar-primary-foreground: 150 10% 9%;
-    --sidebar-accent: 150 8% 12%;
-    --sidebar-accent-foreground: 0 0% 95%;
-    --sidebar-border: 150 8% 15%;
-    --sidebar-ring: 160 100% 48%;
   }
-}
 
-@layer base {
   * {
     @apply border-border;
-  }
-
-  html, body, #root {
-    @apply h-full;
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--input)) transparent;
   }
 
   body {
-    @apply bg-background text-foreground overflow-x-hidden;
-    font-family: 'Geist Variable', 'Geist', system-ui, sans-serif;
+    @apply overflow-x-hidden bg-background font-sans text-sm text-foreground;
   }
 
-  h1, h2, h3, h4, h5, h6 {
-    font-family: 'Geist Mono Variable', 'Geist Mono', monospace;
-    font-weight: 700;
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply font-semibold;
   }
 
-  button, a {
-    font-family: 'Geist Variable', 'Geist', system-ui, sans-serif;
+  /* One ring for everything that takes the keyboard. Components must not remove it. */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
   }
 
-  button {
-    font-weight: 600;
+  /* They take the focus so that the keyboard starts inside, not as a control. */
+  [role='dialog']:focus-visible,
+  [role='alertdialog']:focus-visible,
+  [role='menu']:focus-visible,
+  main:focus-visible {
+    outline: none;
   }
 
-  code, pre, .font-mono {
-    font-family: 'Geist Mono Variable', 'Geist Mono', monospace;
+  /* Inside a menu there is no room around an entry */
+  [role='menu'] :focus-visible,
+  [role='listbox'] :focus-visible {
+    outline-offset: -2px;
   }
 
-  /* Custom scrollbar styling */
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: hsl(var(--primary) / 0.4) transparent;
-  }
-
-  *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-
-  *::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  *::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--primary) / 0.4);
-    border-radius: 4px;
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  *::-webkit-scrollbar-thumb:hover {
-    background-color: hsl(var(--primary) / 0.6);
-  }
-
-  *::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-}
-
-/* Utility classes */
-@layer utilities {
-  .text-gradient {
-    @apply bg-gradient-to-r from-primary to-emerald-400 bg-clip-text text-transparent;
-  }
-
-  .glow {
-    box-shadow: 0 0 20px hsl(var(--primary) / 0.3),
-                0 0 40px hsl(var(--primary) / 0.1);
-  }
-
-  .glow-sm {
-    box-shadow: 0 0 10px hsl(var(--primary) / 0.2);
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }

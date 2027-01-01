@@ -54,6 +54,9 @@ const dayOf = (date: Date) => {
   return [year, month, day].map((part) => String(part).padStart(2, '0')).join('-');
 };
 
+const isPausedAt = ({ pausedSince, pausedUntil }: AccountData, at: Date) =>
+  pausedSince !== null && (pausedUntil === null || at < new Date(pausedUntil));
+
 /** Automations that post every day at set times. That is enough to fill the page. */
 function plannedRuns(data: AccountData, from: Date, days: number, now: Date): ComingItem[] {
   const ready = data.posts
@@ -63,7 +66,8 @@ function plannedRuns(data: AccountData, from: Date, days: number, now: Date): Co
   let taken = 0;
   for (let offset = 0; offset < days; offset++) {
     const { year, month, day } = toZoned(from, FIXTURE_TIME_ZONE);
-    for (const { on, id, name, schedule, takes, audience, block } of data.automations) {
+    for (const automation of data.automations) {
+      const { on, id, name, schedule, takes, audience, block, lateByUpTo } = automation;
       if (!on || schedule[0].days.length > 0) continue;
       for (const time of schedule[0].times ?? []) {
         const [hour, minute] = time.split(':').map(Number);
@@ -76,6 +80,7 @@ function plannedRuns(data: AccountData, from: Date, days: number, now: Date): Co
           aComingRun({
             at: at.toISOString(),
             automation: { id, name },
+            lateByUpTo,
             audience: audience.type === 'everyone' ? null : { tiers: audience.tiers },
             wanted,
             available: likely.length,
@@ -83,9 +88,12 @@ function plannedRuns(data: AccountData, from: Date, days: number, now: Date): Co
             likely:
               takes === 'random'
                 ? []
-                : likely.map((post) => ({ id: post.id, title: post.title, picture: post.picture })),
-            blocked:
-              likely.length > 0
+                : likely
+                    .slice(0, 6)
+                    .map((post) => ({ id: post.id, title: post.title, picture: post.picture })),
+            blocked: isPausedAt(data, at)
+              ? { reason: 'paused', text: 'Skipped: posting is paused', fix: 'resume' }
+              : likely.length > 0
                 ? block
                 : { reason: 'no_images', text: 'No images left by then', fix: 'add_images' },
           })
@@ -113,6 +121,13 @@ function comingUp(data: AccountData, fromDay: string | null, days: number, now: 
     .filter(({ state, goesOutAt }) => state === 'scheduled' && goesOutAt)
     .filter(({ goesOutAt }) => new Date(goesOutAt!) >= from && new Date(goesOutAt!) < to)
     .map((post): ComingItem => ({ type: 'post', at: post.goesOutAt!, post: toRow(post) }));
+  if (data.pausedUntil) {
+    let held = 0;
+    for (const item of scheduled) {
+      if (item.type !== 'post' || !isPausedAt(data, new Date(item.at))) continue;
+      item.post.expectedAt = inMinutes(5 + held++ * 30, new Date(data.pausedUntil));
+    }
+  }
   return {
     from: dayOf(from),
     to: dayOf(startOfDay(from, FIXTURE_TIME_ZONE, days - 1)),

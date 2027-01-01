@@ -19,6 +19,15 @@ import { useState } from 'react';
 import type { PostRow } from '@isekai/shared/api';
 import { cn } from '@/lib/utils';
 
+/** "Moonlit Lantern" is ML */
+const initialsOf = (title: string) =>
+  title
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => [...word][0].toUpperCase())
+    .join('');
+
 /** The first letters of the title stand in for a missing picture. */
 export function PostPicture({
   post,
@@ -34,25 +43,22 @@ export function PostPicture({
         src={post.picture}
         alt=""
         loading="lazy"
+        decoding="async"
+        draggable={false}
         onError={() => setBroken(post.picture)}
-        className={cn('aspect-square object-cover', className)}
+        className={cn('aspect-square bg-secondary object-cover', className)}
       />
     );
   }
-  const initials = post.title
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((word) => word[0]?.toUpperCase())
-    .join('');
   return (
     <span
       aria-hidden="true"
       className={cn(
-        'flex aspect-square items-center justify-center bg-secondary text-muted-foreground',
+        'flex aspect-square items-center justify-center bg-secondary font-medium text-muted-foreground',
         className
       )}
     >
-      {initials}
+      {initialsOf(post.title)}
     </span>
   );
 }
