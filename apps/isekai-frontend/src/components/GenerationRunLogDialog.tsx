@@ -14,6 +14,7 @@ import {
   type GenerationRunEvent,
   type GenerationRunReport,
 } from '@/lib/api';
+import { formatServerDateTime } from '@/lib/timezone';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -49,7 +50,7 @@ function eventIcon(event: GenerationRunEvent) {
 
 function timeLabel(value: string | null): string {
   if (!value) return 'Now';
-  return new Date(value).toLocaleString();
+  return formatServerDateTime(value);
 }
 
 function stateLabel(report: GenerationRunReport): string {

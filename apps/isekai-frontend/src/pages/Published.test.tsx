@@ -187,13 +187,6 @@ describe('Published', () => {
       createMockPublishedDeviation('1', { publishedAt: publishedDate.toISOString() }),
     ]);
 
-    const expected = publishedDate.toLocaleString('en-US', {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    expect(screen.getByText(expected)).toBeInTheDocument();
+    expect(screen.getByText('Wed 15 Jan 2025, 10:00 UTC')).toBeInTheDocument();
   });
 });

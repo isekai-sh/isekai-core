@@ -38,6 +38,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { describeFailure } from '@/lib/failure-reason';
+import { formatServerDateTime } from '@/lib/timezone';
 import { fallbackImageToOriginal, ImageSize, selectImageVariant } from '@/lib/image';
 import type { Deviation } from '@isekai/shared';
 
@@ -56,15 +57,7 @@ interface FailedTableRowProps {
 }
 
 const formatFailedAt = (failedAt: string | null | undefined) =>
-  failedAt
-    ? new Date(failedAt).toLocaleString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-    : 'Unknown';
+  failedAt ? formatServerDateTime(failedAt) : 'Unknown';
 
 export function FailedTableRow({
   deviation,

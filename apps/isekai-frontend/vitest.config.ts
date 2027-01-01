@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+// The app must show server time in any browser, so test with a zone that no test uses as the server's
+process.env.TZ = 'America/Los_Angeles';
+
 export default defineConfig({
   plugins: [react()],
   test: {

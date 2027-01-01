@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
+import { formatServerDateTime } from '@/lib/timezone';
 import {
   Clock,
   X,
@@ -162,7 +163,7 @@ export function Scheduled() {
         return {
           ...old,
           deviations: old.deviations.map((dev: Deviation) =>
-            deviationIds.includes(dev.id) ? { ...dev, scheduledAt } : dev
+            deviationIds.includes(dev.id) ? { ...dev, scheduledAt, actualPublishAt: null } : dev
           ),
         };
       });
@@ -762,7 +763,9 @@ function ScheduledTableRow({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const isPublishing = deviation.status !== 'scheduled';
 
-  const scheduledDate = deviation.scheduledAt ? new Date(deviation.scheduledAt) : null;
+  // When it is really sent: the chosen time plus its random delay
+  const sendAt = deviation.actualPublishAt ?? deviation.scheduledAt;
+  const scheduledDate = sendAt ? new Date(sendAt) : null;
   const timeUntil = scheduledDate ? getTimeUntil(scheduledDate) : null;
 
   // Status logic: scheduled -> queued (T+1 hour) -> past due (T+1 hour+)
@@ -848,6 +851,12 @@ function ScheduledTableRow({
       {/* Title */}
       <TableCell className="py-1 max-w-[200px]">
         <div className="font-medium truncate">{deviation.title}</div>
+        {/* On a phone, the column with the time is out of view */}
+        {scheduledDate && (
+          <div className="text-xs text-muted-foreground md:hidden">
+            {formatServerDateTime(scheduledDate)}
+          </div>
+        )}
       </TableCell>
 
       {/* Tags */}
@@ -884,14 +893,7 @@ function ScheduledTableRow({
       {/* Schedule */}
       <TableCell className="py-1">
         <span className="text-sm text-muted-foreground">
-          {scheduledDate &&
-            scheduledDate.toLocaleString('en-US', {
-              weekday: 'short',
-              month: 'short',
-              day: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-            })}
+          {scheduledDate && formatServerDateTime(scheduledDate)}
         </span>
       </TableCell>
 

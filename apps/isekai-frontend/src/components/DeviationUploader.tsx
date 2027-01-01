@@ -28,7 +28,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { toast } from '@/hooks/use-toast';
-import { formatScheduleDateTime } from '@/lib/timezone';
+import { formatServerDateTime } from '@/lib/timezone';
 import { FilePreview } from '@/components/FilePreview';
 import { deviations, uploads } from '@/lib/api';
 
@@ -388,7 +388,7 @@ export function DeviationUploader() {
 
         {scheduleDate && scheduleTime && (
           <p className="text-sm text-muted-foreground">
-            Will be published on {formatScheduleDateTime(`${scheduleDate}T${scheduleTime}`)}
+            Will be published on {formatServerDateTime(`${scheduleDate}T${scheduleTime}`)}
           </p>
         )}
 

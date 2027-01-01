@@ -26,7 +26,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { deviations } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
-import { formatScheduleDateTime } from '@/lib/timezone';
+import { formatServerDateTime } from '@/lib/timezone';
 import { DeviationUploader } from '@/components/DeviationUploader';
 import type { Deviation } from '@isekai/shared';
 
@@ -362,7 +362,7 @@ function ScheduledDeviationCard({
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1">
             <Clock className="h-3 w-3" />
-            {scheduledDate && formatScheduleDateTime(scheduledDate)}
+            {scheduledDate && formatServerDateTime(scheduledDate)}
           </span>
           {timeUntil && !isPastDue && (
             <span className="text-blue-600 dark:text-blue-400">in {timeUntil}</span>

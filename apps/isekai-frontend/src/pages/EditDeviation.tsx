@@ -22,7 +22,12 @@ import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/im
 import { Calendar, Clock, Send, Save, Trash2, X } from 'lucide-react';
 import { deviations } from '@/lib/api';
 import { describeFailure } from '@/lib/failure-reason';
-import { formatScheduleDateTime } from '@/lib/timezone';
+import {
+  formatServerDateTime,
+  fromInputValues,
+  serverZoneName,
+  toInputValues,
+} from '@/lib/timezone';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,9 +77,9 @@ export function EditDeviation() {
       setTitle(deviation.title);
       setDescription(deviation.description || '');
       if (deviation.scheduledAt) {
-        const date = new Date(deviation.scheduledAt);
-        setScheduleDate(date.toISOString().split('T')[0]);
-        setScheduleTime(date.toTimeString().slice(0, 5));
+        const values = toInputValues(new Date(deviation.scheduledAt));
+        setScheduleDate(values.date);
+        setScheduleTime(values.time);
       }
     }
   }, [deviation]);
@@ -97,7 +102,7 @@ export function EditDeviation() {
 
   const scheduleDeviation = useMutation({
     mutationFn: () => {
-      const scheduledAt = new Date(`${scheduleDate}T${scheduleTime}`).toISOString();
+      const scheduledAt = fromInputValues(scheduleDate, scheduleTime).toISOString();
       return deviations.schedule(id!, scheduledAt);
     },
     onSuccess: () => {
@@ -179,10 +184,9 @@ export function EditDeviation() {
 
   const handleSchedule = () => {
     // Set default date/time to 1 hour from now
-    const now = new Date();
-    now.setHours(now.getHours() + 1);
-    setScheduleDate(now.toISOString().split('T')[0]);
-    setScheduleTime(now.toTimeString().slice(0, 5));
+    const values = toInputValues(new Date(Date.now() + 60 * 60 * 1000));
+    setScheduleDate(values.date);
+    setScheduleTime(values.time);
     setShowScheduleDialog(true);
   };
 
@@ -251,7 +255,7 @@ export function EditDeviation() {
                   {deviation.scheduledAt && (
                     <span className="text-sm text-muted-foreground flex items-center gap-1">
                       <Clock className="h-3 w-3" />
-                      {formatScheduleDateTime(deviation.scheduledAt)}
+                      {formatServerDateTime(deviation.actualPublishAt ?? deviation.scheduledAt)}
                     </span>
                   )}
                 </div>
@@ -441,11 +445,11 @@ export function EditDeviation() {
                     type="date"
                     value={scheduleDate}
                     onChange={(e) => setScheduleDate(e.target.value)}
-                    min={new Date().toISOString().split('T')[0]}
+                    min={toInputValues(new Date()).date}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="schedule-time">Time</Label>
+                  <Label htmlFor="schedule-time">Time ({serverZoneName()})</Label>
                   <Input
                     id="schedule-time"
                     type="time"
@@ -455,7 +459,9 @@ export function EditDeviation() {
                 </div>
                 {scheduleDate && scheduleTime && (
                   <p className="text-sm text-muted-foreground">
-                    Will be published on {formatScheduleDateTime(`${scheduleDate}T${scheduleTime}`)}
+                    Will be published on{' '}
+                    {formatServerDateTime(fromInputValues(scheduleDate, scheduleTime))}, or up to 5
+                    minutes later
                   </p>
                 )}
               </div>

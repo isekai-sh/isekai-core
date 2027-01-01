@@ -120,7 +120,7 @@ describe('the list', () => {
     expect(row('1').querySelector('img')).toHaveAttribute('src', 'https://example.com/1-1.png');
     expect(cells.getByText('@artist', { exact: false })).toBeInTheDocument();
     expect(cells.getByText(/DeviantArt had a problem on its side/)).toBeInTheDocument();
-    expect(cells.getAllByText(/Fri, May 4/).length).toBeGreaterThan(0);
+    expect(cells.getAllByText(/Fri 4 May/).length).toBeGreaterThan(0);
     expect(screen.getByText('Showing 1 of 1 failed')).toBeInTheDocument();
     expect(api.list).toHaveBeenCalledWith({ status: 'failed', page: 1, limit: 50 });
   });

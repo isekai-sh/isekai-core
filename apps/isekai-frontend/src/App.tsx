@@ -18,6 +18,8 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from '@/components/ui/toaster';
 import { useAuthStore } from '@/stores/auth';
+import { useServerTimeStore } from '@/stores/server-time';
+import { Button } from '@/components/ui/button';
 // Import whitelabel store to initialize on app load
 import '@/stores/whitelabel';
 
@@ -49,8 +51,9 @@ import { Generation } from '@/pages/Generation';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuthStore();
+  const { status: serverTime, load: loadServerTime } = useServerTimeStore();
 
-  if (isLoading) {
+  if (isLoading || serverTime === 'loading') {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
@@ -60,6 +63,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (serverTime === 'failed') {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 p-4 text-center">
+        <p>Could not load the server's settings, so times cannot be shown.</p>
+        <Button onClick={() => void loadServerTime()}>Try again</Button>
+      </div>
+    );
   }
 
   return <>{children}</>;

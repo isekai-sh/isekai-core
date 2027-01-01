@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { useAuthStore } from '@/stores/auth';
 import { admin, type AccountHealth, type InstanceUser, type InstanceInfo } from '@/lib/api';
+import { formatServerDate, formatServerDateTime } from '@/lib/timezone';
 import { useToast } from '@/hooks/use-toast';
 import { errorText } from '@/hooks/useFailedActions';
 import { Switch } from '@/components/ui/switch';
@@ -414,13 +415,13 @@ export function Settings() {
                           <p>
                             Last validated:{' '}
                             {account.lastValidatedAt
-                              ? new Date(account.lastValidatedAt).toLocaleString()
+                              ? formatServerDateTime(account.lastValidatedAt)
                               : 'Not recorded yet'}
                           </p>
                           {account.failureAt && (
                             <p className="text-destructive">
                               Failure: {account.failureCode || 'authorization error'} ·{' '}
-                              {new Date(account.failureAt).toLocaleString()}
+                              {formatServerDateTime(account.failureAt)}
                             </p>
                           )}
                         </div>
@@ -516,12 +517,9 @@ export function Settings() {
                               </Badge>
                             </div>
                             <p className="text-sm text-muted-foreground">
-                              Joined {new Date(member.createdAt).toLocaleDateString()}
+                              Joined {formatServerDate(member.createdAt)}
                               {member.lastLoginAt && (
-                                <>
-                                  {' '}
-                                  · Last login {new Date(member.lastLoginAt).toLocaleDateString()}
-                                </>
+                                <> · Last login {formatServerDate(member.lastLoginAt)}</>
                               )}
                             </p>
                           </div>

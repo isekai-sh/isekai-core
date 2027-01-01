@@ -16,9 +16,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
+import { fireEvent, render, screen, waitFor } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { EditDeviation } from './EditDeviation';
+import { deviations } from '@/lib/api';
+import { setServerTimeZone } from '@/lib/timezone';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -54,10 +56,6 @@ vi.mock('@/lib/api', () => ({
 
 vi.mock('@/hooks/use-toast', () => ({
   toast: vi.fn(),
-}));
-
-vi.mock('@/lib/timezone', () => ({
-  formatScheduleDateTime: vi.fn((date) => new Date(date).toLocaleString()),
 }));
 
 describe('EditDeviation', () => {
@@ -240,6 +238,24 @@ describe('EditDeviation', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       expect(screen.getAllByText('Schedule Deviation').length).toBeGreaterThan(0);
     });
+  });
+
+  it('should schedule in server time', async () => {
+    setServerTimeZone('Asia/Jakarta');
+    setupMocks();
+    vi.mocked(useMutation).mockImplementation(
+      ({ mutationFn }: any) => ({ mutate: mutationFn, isPending: false }) as any
+    );
+    const user = userEvent.setup();
+    render(<EditDeviation />);
+    await user.click(screen.getByRole('button', { name: /schedule for later/i }));
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2035-01-05' } });
+    fireEvent.change(screen.getByLabelText('Time (WIB)'), { target: { value: '18:00' } });
+
+    expect(screen.getByText(/Will be published on Fri 5 Jan 2035, 18:00 WIB/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /schedule deviation/i }));
+    expect(vi.mocked(deviations.schedule).mock.calls[0][1]).toBe('2035-01-05T11:00:00.000Z');
+    setServerTimeZone('UTC');
   });
 
   it('should close schedule dialog when cancel is clicked', async () => {
