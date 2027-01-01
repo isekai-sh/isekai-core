@@ -343,6 +343,7 @@ CREATE TABLE "agent_requests" (
   "kind" "AgentRequestKind" NOT NULL,
   "state" "AgentRequestState" NOT NULL DEFAULT 'waiting',
   "post_ids" TEXT[],
+  "details" JSONB,
   "result" JSONB,
   "expires_at" TIMESTAMP(3) NOT NULL,
   "decided_by_id" TEXT,

@@ -184,6 +184,7 @@ describe('stuck-job-recovery', () => {
           scheduledAt: null,
           actualPublishAt: null,
           jitterSeconds: 0,
+          scheduledByAgentKeyId: null,
           errorMessage: 'Publishing stopped after 7 tries that did not finish. Please try again.',
           stashOnly: false,
           executionLockId: null,

@@ -1052,7 +1052,8 @@ model AgentRequest {
   kind        AgentRequestKind
   state       AgentRequestState @default(waiting)
   postIds     String[]          @map("post_ids")
-  result      Json?
+  details     Json? // What exactly was asked for, to compare and carry out later
+  result      Json? // Why it ended, if nobody refused it
   expiresAt   DateTime          @map("expires_at")
   decidedById String?           @map("decided_by_id")
   decidedAt   DateTime?         @map("decided_at")
