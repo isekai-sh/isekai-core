@@ -229,8 +229,7 @@ describe('errorHandler', () => {
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith({
         error: 'Validation Error',
-        message:
-          'Title: must be at most 5 characters. Deviation ids: needs at least 1 item(s)',
+        message: 'Title: must be at most 5 characters. Deviation ids: needs at least 1 item(s)',
         fields: [
           { field: 'title', message: 'Title: must be at most 5 characters' },
           { field: 'deviationIds', message: 'Deviation ids: needs at least 1 item(s)' },

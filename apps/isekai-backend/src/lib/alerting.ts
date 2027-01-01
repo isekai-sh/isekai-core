@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '@isekai/shared/env';
+
 /**
  * Alerting Infrastructure
  *
@@ -264,5 +266,4 @@ export class PublisherAlerts {
       }
     );
   }
-}import { envFlag } from '@isekai/shared/env';
-
+}
