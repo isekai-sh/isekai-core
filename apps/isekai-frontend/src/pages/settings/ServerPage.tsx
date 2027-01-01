@@ -22,7 +22,7 @@ import { TimeText } from '@/components/shared/TimeText';
 import { admin } from '@/lib/api/server';
 import { serverTimeZone, serverZoneName } from '@/lib/timezone';
 import { useAccount } from '@/stores/session';
-import NotFoundPage from '../NotFoundPage';
+import { AdminsOnly } from './AdminsOnly';
 import { Section } from './Section';
 
 function formatBytes(bytes: number): string {
@@ -97,7 +97,7 @@ function Health() {
               <p className="break-words font-medium">
                 {account.username}
                 <span
-                  className={`ml-2 font-normal ${account.needsReauth ? 'text-amber-400' : 'text-muted-foreground'}`}
+                  className={`ml-2 font-normal ${account.needsReauth ? 'text-warning' : 'text-muted-foreground'}`}
                 >
                   {account.needsReauth ? 'Reconnect needed' : 'Connected'}
                 </span>
@@ -135,6 +135,6 @@ export default function ServerPage() {
       <Health />
     </>
   ) : (
-    <NotFoundPage />
+    <AdminsOnly />
   );
 }

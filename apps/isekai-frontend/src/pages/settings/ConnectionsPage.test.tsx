@@ -90,7 +90,8 @@ describe('connecting an agent', () => {
     );
     const created = sent.find(({ method, url }) => method === 'POST' && url === '/agent-keys');
     expect(created?.body).toMatchObject({
-      name: 'Claude',
+      // The account has a Claude already
+      name: 'Claude 2',
       accountIds: ['account-mira'],
       permissions: ['edit', 'schedule', 'publish', 'automations'],
       publishNeedsApproval: true,

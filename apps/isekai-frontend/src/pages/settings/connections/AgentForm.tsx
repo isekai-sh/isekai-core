@@ -41,11 +41,12 @@ const LIVES = [
   { days: 365, label: '1 year' },
 ];
 const selectClass =
-  'h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'h-10 w-full rounded-md border border-input bg-background px-3 text-sm touch:h-11';
 
 /** What a key may do. The same fields make a new one and change an old one. */
 export function AgentForm({
   agentKey,
+  suggestedName = 'Claude',
   submitLabel,
   isBusy,
   error,
@@ -54,6 +55,8 @@ export function AgentForm({
 }: {
   /** Absent for a new key */
   agentKey?: AgentKey;
+  /** For a new key */
+  suggestedName?: string;
   submitLabel: string;
   isBusy: boolean;
   error: unknown;
@@ -61,7 +64,7 @@ export function AgentForm({
   onCancel(): void;
 }) {
   const me = useAccount();
-  const [name, setName] = useState(agentKey?.name ?? 'Claude');
+  const [name, setName] = useState(agentKey?.name ?? suggestedName);
   const [permissions, setPermissions] = useState<AgentPermission[]>(
     agentKey?.permissions ?? ['edit', 'schedule', 'publish']
   );
@@ -198,7 +201,7 @@ export function AgentForm({
         </div>
       </details>
       {Boolean(error) && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-danger">
           {errorText(error)}
         </p>
       )}

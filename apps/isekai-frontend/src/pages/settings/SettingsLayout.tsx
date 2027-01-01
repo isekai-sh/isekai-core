@@ -17,12 +17,14 @@
 
 import { NavLink, Outlet } from 'react-router-dom';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { useIsWide } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import { useAccount } from '@/stores/session';
 
-/** The title and the sections of Settings: a list on the left, on a phone all of them on top. */
+/** The title and the sections of Settings: a list on the left, or tabs on a narrow screen. */
 export default function SettingsLayout() {
   const { isAdmin } = useAccount();
+  const isWide = useIsWide();
   const sections = [
     { to: '/settings/accounts', label: 'Accounts' },
     { to: '/settings/connections', label: 'Connections' },
@@ -36,27 +38,28 @@ export default function SettingsLayout() {
   ];
   return (
     <>
-      <PageHeader title="Settings" />
-      <div className="flex flex-col gap-4 md:flex-row md:items-start md:gap-6">
-        <nav
-          aria-label="Settings"
-          className="flex shrink-0 flex-wrap gap-2 md:w-44 md:flex-col md:gap-1"
-        >
-          {sections.map(({ to, label }) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn(
-                  'flex min-h-11 items-center rounded-md border px-3 text-sm hover:bg-secondary md:min-h-9 md:border-transparent',
-                  isActive && 'border-primary bg-secondary font-medium md:border-transparent'
-                )
-              }
-            >
-              {label}
-            </NavLink>
-          ))}
-        </nav>
+      <PageHeader title="Settings" tabs={isWide ? undefined : sections} />
+      <div className="lg:flex lg:items-start lg:gap-6">
+        {isWide && (
+          <nav aria-label="Settings" className="flex w-44 shrink-0 flex-col gap-1">
+            {sections.map(({ to, label }) => (
+              <NavLink
+                key={to}
+                to={to}
+                className={({ isActive }) =>
+                  cn(
+                    'flex h-9 items-center rounded-md px-3 transition-colors touch:h-11',
+                    isActive
+                      ? 'bg-accent font-medium'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                  )
+                }
+              >
+                {label}
+              </NavLink>
+            ))}
+          </nav>
+        )}
         <div className="min-w-0 max-w-3xl flex-1 space-y-4">
           <Outlet />
         </div>

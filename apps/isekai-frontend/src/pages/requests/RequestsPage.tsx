@@ -75,7 +75,7 @@ function Pictures({ posts, isSmall }: { posts: PostRow[]; isSmall: boolean }) {
             type="button"
             aria-label={post.title}
             onClick={() => open(post.id)}
-            className="block w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="block w-full rounded-md text-left"
           >
             <PostPicture post={post} className="w-full rounded-md" />
             {!isSmall && (
@@ -133,7 +133,7 @@ function RequestCard({
             </>
           ) : (
             <>
-              <span className={request.state === 'failed' ? 'text-destructive' : 'text-foreground'}>
+              <span className={request.state === 'failed' ? 'text-danger' : 'text-foreground'}>
                 {OUTCOMES[request.state]}
               </span>
               {request.decidedBy &&
@@ -161,7 +161,7 @@ function RequestCard({
             Refuse
           </Button>
           {isPaused && (
-            <p className="text-sm text-amber-400">Posting is paused. Resume it to publish.</p>
+            <p className="text-sm text-warning">Posting is paused. Resume it to publish.</p>
           )}
         </div>
       )}
@@ -249,7 +249,7 @@ export default function RequestsPage() {
       ) : (
         <>
           {error && (
-            <p role="status" className="text-sm text-amber-400">
+            <p role="status" className="text-sm text-warning">
               This could not be refreshed: {errorText(error)}
             </p>
           )}

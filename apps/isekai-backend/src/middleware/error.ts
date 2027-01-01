@@ -16,6 +16,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { DeviantArtTokenError } from '@isekai/shared';
 import { isRedisUnavailable } from '@isekai/shared/redis';
 import { reportDatabaseOutage } from '@isekai/shared/service';
 import type { ApiErrorCode, AutomationRow, PostDetail } from '@isekai/shared/api';
@@ -72,6 +73,15 @@ export class ServiceUnavailableError extends AppError {
   }
 }
 
+/** What a login that DeviantArt refused, or did not answer, means for the person who waits. */
+function ofDeviantArt(error: DeviantArtTokenError): AppError {
+  return error.code === 'REFRESH_TOKEN_EXPIRED'
+    ? new AppError(409, 'DeviantArt has to be connected again. Press Reconnect, then try again.', {
+        code: 'reconnect_needed',
+      })
+    : new AppError(502, 'DeviantArt did not answer. Try again in a minute.');
+}
+
 export function errorHandler(
   error: Error,
   req: Request,
@@ -80,11 +90,17 @@ export function errorHandler(
 ): unknown {
   // The connection logs an outage itself, once instead of for every request
   const isOutage = isRedisUnavailable(error) || reportDatabaseOutage(error);
-  const err = isOutage ? new ServiceUnavailableError() : error;
+  const err = isOutage
+    ? new ServiceUnavailableError()
+    : error instanceof DeviantArtTokenError
+      ? ofDeviantArt(error)
+      : error;
   if (err instanceof AppError && err.statusCode < 500) {
-    // An answer that was meant, such as 401 on the login page. Its details can hold a whole post.
-    console.warn(`${req.method} ${req.path}: ${err.statusCode} ${err.message}`);
-  } else if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
+    // An answer to the person, such as being signed out, and no fault of the server
+    console.warn(`${err.statusCode} ${req.method} ${req.baseUrl}${req.path}: ${err.message}`);
+  } else if (!(err instanceof ServiceUnavailableError)) {
+    console.error('Error:', error);
+  }
 
   // Too late for an answer, for example when the session could not be saved after it
   if (res.headersSent) {

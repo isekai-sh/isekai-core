@@ -86,7 +86,7 @@ export function NewKeyDialog({ name: suggested, onClose }: { name: string; onClo
               />
             </div>
             {create.isError && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="text-sm text-danger">
                 {errorText(create.error)}
               </p>
             )}
@@ -149,7 +149,13 @@ function KeyList({
 /** Every upload key of the account, with its last use. */
 export function UploadKeys() {
   const client = useQueryClient();
-  const { data, error, refetch } = useQuery({ queryKey: KEYS, queryFn: apiKeys.list });
+  const { data, error, refetch } = useQuery({
+    queryKey: KEYS,
+    queryFn: apiKeys.list,
+    // Says by itself when a key is used for the first time
+    staleTime: 0,
+    refetchInterval: 15_000,
+  });
   const [isCreating, setCreating] = useState(false);
   const [ending, setEnding] = useState<ApiKey | null>(null);
 

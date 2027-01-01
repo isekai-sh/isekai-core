@@ -148,7 +148,7 @@ describe('addresses', () => {
 
   it('shows the pages for admins to nobody else', async () => {
     await open('/@kenji/settings/people');
-    expect(await screen.findByText('There is nothing at this address.')).toBeInTheDocument();
+    expect(await screen.findByText(/^Only an admin/)).toBeInTheDocument();
     expect(requests('/admin/')).toBe(0);
   });
 });

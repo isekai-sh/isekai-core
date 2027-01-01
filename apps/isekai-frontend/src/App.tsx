@@ -15,13 +15,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { lazy } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AccountGate } from '@/components/frame/AccountGate';
 import { Frame } from '@/components/frame/Frame';
 import { AuthLayout } from '@/components/layouts/AuthLayout';
 import { Toaster } from '@/components/ui/toaster';
 import { useSessionRefresh } from '@/hooks/useSessionRefresh';
+import { lazyPage } from '@/lib/lazy-page';
 import { newAddress } from '@/lib/redirects';
 import { Callback } from '@/pages/Callback';
 import { Login } from '@/pages/Login';
@@ -29,29 +29,29 @@ import NotFoundPage from '@/pages/NotFoundPage';
 // Loads the name and the logo
 import '@/stores/whitelabel';
 
-const HomePage = lazy(() => import('@/pages/home/HomePage'));
-const ReviewPage = lazy(() => import('@/pages/review/ReviewPage'));
-const PostsLayout = lazy(() => import('@/pages/posts/PostsLayout'));
-const ReadyPage = lazy(() => import('@/pages/posts/ReadyPage'));
-const ComingUpPage = lazy(() => import('@/pages/posts/coming/ComingUpPage'));
-const PublishedPage = lazy(() => import('@/pages/posts/PublishedPage'));
-const FailedPage = lazy(() => import('@/pages/posts/FailedPage'));
-const TrashPage = lazy(() => import('@/pages/posts/TrashPage'));
-const PostLinkPage = lazy(() => import('@/pages/posts/PostLinkPage'));
-const AutomationsPage = lazy(() => import('@/pages/automations/AutomationsPage'));
-const HistoryPage = lazy(() => import('@/pages/automations/HistoryPage'));
-const AutomationPage = lazy(() => import('@/pages/automations/AutomationPage'));
-const SalesPage = lazy(() => import('@/pages/sales/SalesPage'));
-const FoldersPage = lazy(() => import('@/pages/folders/FoldersPage'));
-const FolderPage = lazy(() => import('@/pages/folders/FolderPage'));
-const GeneratePage = lazy(() => import('@/pages/generate/GeneratePage'));
-const RequestsPage = lazy(() => import('@/pages/requests/RequestsPage'));
-const SettingsLayout = lazy(() => import('@/pages/settings/SettingsLayout'));
-const AccountsPage = lazy(() => import('@/pages/settings/AccountsPage'));
-const ConnectionsPage = lazy(() => import('@/pages/settings/ConnectionsPage'));
-const SavedPage = lazy(() => import('@/pages/settings/SavedPage'));
-const PeoplePage = lazy(() => import('@/pages/settings/PeoplePage'));
-const ServerPage = lazy(() => import('@/pages/settings/ServerPage'));
+const HomePage = lazyPage(() => import('@/pages/home/HomePage'));
+const ReviewPage = lazyPage(() => import('@/pages/review/ReviewPage'));
+const PostsLayout = lazyPage(() => import('@/pages/posts/PostsLayout'));
+const ReadyPage = lazyPage(() => import('@/pages/posts/ReadyPage'));
+const ComingUpPage = lazyPage(() => import('@/pages/posts/coming/ComingUpPage'));
+const PublishedPage = lazyPage(() => import('@/pages/posts/PublishedPage'));
+const FailedPage = lazyPage(() => import('@/pages/posts/FailedPage'));
+const TrashPage = lazyPage(() => import('@/pages/posts/TrashPage'));
+const PostLinkPage = lazyPage(() => import('@/pages/posts/PostLinkPage'));
+const AutomationsPage = lazyPage(() => import('@/pages/automations/AutomationsPage'));
+const HistoryPage = lazyPage(() => import('@/pages/automations/HistoryPage'));
+const AutomationPage = lazyPage(() => import('@/pages/automations/AutomationPage'));
+const SalesPage = lazyPage(() => import('@/pages/sales/SalesPage'));
+const FoldersPage = lazyPage(() => import('@/pages/folders/FoldersPage'));
+const FolderPage = lazyPage(() => import('@/pages/folders/FolderPage'));
+const GeneratePage = lazyPage(() => import('@/pages/generate/GeneratePage'));
+const RequestsPage = lazyPage(() => import('@/pages/requests/RequestsPage'));
+const SettingsLayout = lazyPage(() => import('@/pages/settings/SettingsLayout'));
+const AccountsPage = lazyPage(() => import('@/pages/settings/AccountsPage'));
+const ConnectionsPage = lazyPage(() => import('@/pages/settings/ConnectionsPage'));
+const SavedPage = lazyPage(() => import('@/pages/settings/SavedPage'));
+const PeoplePage = lazyPage(() => import('@/pages/settings/PeoplePage'));
+const ServerPage = lazyPage(() => import('@/pages/settings/ServerPage'));
 
 /** An address of an earlier version goes on to its page. Anything else is not found. */
 function OldAddress() {

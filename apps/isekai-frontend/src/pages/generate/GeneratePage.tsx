@@ -83,7 +83,7 @@ function Problem({
   action?: ReactNode;
 }) {
   return (
-    <li className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-400/50 p-3 text-sm">
+    <li className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/50 p-3 text-sm">
       <div className="min-w-0 flex-1 basis-56">
         <p className="break-words font-medium">{title}</p>
         {children && <p className="break-words text-muted-foreground">{children}</p>}
@@ -93,11 +93,18 @@ function Problem({
   );
 }
 
-function ServerHealth({ connection }: { connection: ComfyConnection }) {
+/** `isNeeded`: a generator that is on uses it. Without one, a server that is off is no problem. */
+function ServerHealth({
+  connection,
+  isNeeded,
+}: {
+  connection: ComfyConnection;
+  isNeeded: boolean;
+}) {
   if (!connection.enabled) return <>Switched off</>;
   if (connection.unreachableSince) {
     return (
-      <span className="text-destructive">
+      <span className={isNeeded ? 'text-danger' : undefined}>
         Offline since <TimeText at={connection.unreachableSince} />
       </span>
     );
@@ -229,12 +236,16 @@ export default function GeneratePage() {
   const generators = recipes.data.recipes;
   const running = active.data.runs;
   const runs = history.data.pages.flatMap((page) => page.runs);
-  const paused = generators.filter((recipe) => recipe.pausedAt);
-  const retrying = generators.filter(
+  // What is switched off is no problem, also if it stopped after one
+  const on = generators.filter((recipe) => recipe.enabled);
+  const isNeeded = (server: ComfyConnection) =>
+    on.some(({ connectionId }) => connectionId === server.id);
+  const paused = on.filter((recipe) => recipe.pausedAt);
+  const retrying = on.filter(
     (recipe) =>
       !recipe.pausedAt && recipe.nextAttemptAt && new Date(recipe.nextAttemptAt) > new Date()
   );
-  const offline = servers.filter(isOffline);
+  const offline = servers.filter((server) => isOffline(server) && isNeeded(server));
 
   const resume = (recipe: GenerationRecipe) => (
     <Button
@@ -243,11 +254,7 @@ export default function GeneratePage() {
       aria-label={`Resume ${recipe.name}`}
       disabled={busyId === recipe.id}
       onClick={() =>
-        void act(
-          recipe.id,
-          () => generation.resumeRecipe(recipe.id),
-          recipe.enabled ? `${recipe.name} runs again` : `Resumed. ${recipe.name} is still off`
-        )
+        void act(recipe.id, () => generation.resumeRecipe(recipe.id), `${recipe.name} runs again`)
       }
     >
       Resume
@@ -267,7 +274,7 @@ export default function GeneratePage() {
         }
       />
       {error && (
-        <p role="status" className="text-sm text-amber-400">
+        <p role="status" className="text-sm text-warning">
           This could not be refreshed: {errorText(error)}
         </p>
       )}
@@ -343,7 +350,7 @@ export default function GeneratePage() {
                         <p className="text-sm text-muted-foreground">{recipeSentence(recipe)}</p>
                         <p className="text-sm text-muted-foreground">
                           {recipe.connection.name}
-                          {recipe.pausedAt ? (
+                          {!recipe.enabled ? null : recipe.pausedAt ? (
                             ' · Paused'
                           ) : recipe.nextRunAt ? (
                             <>
@@ -433,7 +440,7 @@ export default function GeneratePage() {
                       {server.baseUrl}
                     </p>
                     <p className="text-sm text-muted-foreground">
-                      <ServerHealth connection={server} />
+                      <ServerHealth connection={server} isNeeded={isNeeded(server)} />
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -510,7 +517,7 @@ export default function GeneratePage() {
                       <p className="break-words text-sm text-muted-foreground">
                         <TimeText at={run.completedAt ?? run.createdAt} />
                         {' · '}
-                        <span className={isBad ? 'text-destructive' : undefined}>
+                        <span className={isBad ? 'text-danger' : undefined}>
                           {statusText(run.status)}
                         </span>
                         {run.attempt > 1 && ` · try ${run.attempt}`}

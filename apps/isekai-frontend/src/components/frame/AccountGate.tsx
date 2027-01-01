@@ -28,7 +28,6 @@ import {
   rememberAccount,
 } from '@/lib/account-address';
 import { useLogin } from '@/hooks/useLogin';
-import { accountColor } from '@/lib/account-color';
 import { loginAddress } from '@/lib/return-to';
 import { useServerTimeStore } from '@/stores/server-time';
 import { useSessionStore } from '@/stores/session';
@@ -95,17 +94,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return (
-    <>
-      {/* Tells tabs of different accounts apart at a glance */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[3px]"
-        style={{ backgroundColor: accountColor(account.id, accounts) }}
-      />
-      {children}
-    </>
-  );
+  return <>{children}</>;
 }
 
 /** For an address of an account that is not signed in here, or was signed out in another tab. */

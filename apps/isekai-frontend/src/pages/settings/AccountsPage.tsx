@@ -16,6 +16,7 @@
  */
 
 import { useState } from 'react';
+import { AccountPicture } from '@/components/frame/AccountPicture';
 import { Button } from '@/components/ui/button';
 import { useLogout } from '@/hooks/useLogout';
 import { addressOf } from '@/lib/account-address';
@@ -56,7 +57,7 @@ export default function AccountsPage() {
       }
     >
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-danger">
           {error}
         </p>
       )}
@@ -66,16 +67,7 @@ export default function AccountsPage() {
             key={account.id}
             className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0"
           >
-            {account.picture ? (
-              <img src={account.picture} alt="" className="h-10 w-10 shrink-0 rounded-full" />
-            ) : (
-              <span
-                aria-hidden="true"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary font-medium"
-              >
-                {account.username[0]?.toUpperCase()}
-              </span>
-            )}
+            <AccountPicture account={account} className="h-10 w-10" />
             <div className="min-w-0 flex-1 basis-40">
               <p className="truncate text-sm font-medium">
                 {account.username}
@@ -87,7 +79,7 @@ export default function AccountsPage() {
                 {account.isAdmin ? 'Admin' : 'Member'}
                 {' · '}
                 {account.needsReconnect ? (
-                  <span className="text-amber-400">Reconnect needed: nothing posts until then</span>
+                  <span className="text-warning">Reconnect needed: nothing posts until then</span>
                 ) : (
                   'DeviantArt connected'
                 )}

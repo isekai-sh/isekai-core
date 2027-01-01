@@ -19,30 +19,33 @@ import { Component, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { ErrorState } from '@/components/ErrorState';
+import { isAppServed, PageLoadError } from '@/lib/lazy-page';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
-  fallback: (reset: () => void) => ReactNode;
+  fallback: (reset: () => void, error: unknown) => ReactNode;
   /** A new value tries the children again. */
   resetKey?: unknown;
 }
 
 /** Keeps an error while rendering from blanking everything around it. */
-class ErrorBoundary extends Component<ErrorBoundaryProps, { failed: boolean }> {
-  state = { failed: false };
+class ErrorBoundary extends Component<ErrorBoundaryProps, { failed: boolean; error?: unknown }> {
+  state: { failed: boolean; error?: unknown } = { failed: false };
 
-  static getDerivedStateFromError() {
-    return { failed: true };
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, error };
   }
 
   componentDidUpdate({ resetKey }: ErrorBoundaryProps) {
     if (this.state.failed && resetKey !== this.props.resetKey) this.reset();
   }
 
-  reset = () => this.setState({ failed: false });
+  reset = () => this.setState({ failed: false, error: undefined });
 
   render() {
-    return this.state.failed ? this.props.fallback(this.reset) : this.props.children;
+    return this.state.failed
+      ? this.props.fallback(this.reset, this.state.error)
+      : this.props.children;
   }
 }
 
@@ -55,17 +58,27 @@ export function PageErrorBoundary({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary
       resetKey={pathname}
-      fallback={(reset) => (
-        <ErrorState
-          title="This page stopped working"
-          error={REASON}
-          onRetry={() => {
-            // The data of the page may be the cause
-            queryClient.removeQueries({ type: 'inactive' });
-            reset();
-          }}
-        />
-      )}
+      fallback={(reset, error) =>
+        error instanceof PageLoadError ? (
+          <ErrorState
+            title="This page could not be opened"
+            error={error}
+            onRetry={async () => {
+              if (await isAppServed()) window.location.reload();
+            }}
+          />
+        ) : (
+          <ErrorState
+            title="This page stopped working"
+            error={REASON}
+            onRetry={() => {
+              // The data of the page may be the cause
+              queryClient.removeQueries({ type: 'inactive' });
+              reset();
+            }}
+          />
+        )
+      }
     >
       {children}
     </ErrorBoundary>

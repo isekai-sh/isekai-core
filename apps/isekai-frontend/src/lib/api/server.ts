@@ -78,6 +78,12 @@ export const admin = {
       message: string;
       cleanup: { jobsCancelled: number; filesQueued: number; cacheKeysDeleted: number } | null;
     }>(`/admin/team/${id}${mayBeLive ? '?mayBeLive=true' : ''}`, { method: 'DELETE' }),
+  /** There is always an admin: the last one cannot become a member. */
+  setRole: (id: string, role: InstanceUser['role']) =>
+    request<Pick<InstanceUser, 'id' | 'role'>>(`/admin/team/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
   getInstance: () => request<InstanceInfo>('/admin/instance'),
   getAccountHealth: () =>
     request<{ checkedAt: string; accounts: AccountHealth[] }>('/admin/account-health'),

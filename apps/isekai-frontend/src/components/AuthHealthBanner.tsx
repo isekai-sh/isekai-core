@@ -28,27 +28,26 @@ export function AuthHealthBanner() {
   if (!account.needsReconnect) return null;
 
   return (
-    <div
-      role="alert"
-      className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-destructive/40 bg-destructive/10 px-4 py-3"
-    >
-      <AlertTriangle aria-hidden="true" className="h-5 w-5 shrink-0 text-red-400" />
-      <div className="min-w-0 flex-1 basis-60 text-sm">
-        <p className="font-medium">DeviantArt needs to be reconnected</p>
-        <p className="text-muted-foreground [overflow-wrap:anywhere]">
-          Nothing is posted for {account.username} until then. Your posts are safe, and the waiting
-          ones go out one after the other afterwards.
-        </p>
+    <div role="alert" className="border-b border-destructive/40 bg-destructive/10">
+      <div className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-x-3 gap-y-3 px-4 py-3 lg:px-6">
+        <AlertTriangle aria-hidden="true" className="h-5 w-5 shrink-0 text-danger" />
+        <div className="min-w-0 flex-1 basis-60 text-sm">
+          <p className="font-medium">DeviantArt needs to be reconnected</p>
+          <p className="text-muted-foreground [overflow-wrap:anywhere]">
+            Nothing is posted for {account.username} until then. Your posts are safe, and the
+            waiting ones go out one after the other afterwards.
+          </p>
+        </div>
+        <Button
+          className="w-full sm:w-auto"
+          disabled={isStarting}
+          onClick={() =>
+            void start({ intent: 'reconnect', accountId: account.id, returnTo: openAddress() })
+          }
+        >
+          Reconnect {account.username}
+        </Button>
       </div>
-      <Button
-        className="w-full sm:w-auto"
-        disabled={isStarting}
-        onClick={() =>
-          void start({ intent: 'reconnect', accountId: account.id, returnTo: openAddress() })
-        }
-      >
-        Reconnect {account.username}
-      </Button>
     </div>
   );
 }

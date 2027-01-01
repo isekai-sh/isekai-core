@@ -63,8 +63,24 @@ function mayText(key: CoveringAgentKey): string {
   return names.length > 0 ? `Can look, ${names.join(', ')}` : 'Can only look';
 }
 
+/** Requests say who asks by this name, so two agents should not share one. */
+function freeName(taken: string[]): string {
+  for (let number = 1; ; number++) {
+    const name = number === 1 ? 'Claude' : `Claude ${number}`;
+    if (!taken.includes(name)) return name;
+  }
+}
+
 /** Makes a key, shows the command once, and says when the agent has arrived. */
-function ConnectDialog({ address, onClose }: { address: string; onClose(): void }) {
+function ConnectDialog({
+  address,
+  suggestedName,
+  onClose,
+}: {
+  address: string;
+  suggestedName: string;
+  onClose(): void;
+}) {
   const client = useQueryClient();
   const create = useMutation({
     mutationFn: (settings: AgentKeySettings) => agentKeys.create(settings),
@@ -99,7 +115,7 @@ function ConnectDialog({ address, onClose }: { address: string; onClose(): void 
               label="Command"
               value={connectCommand(address, made.key)}
               copyLabel="Copy command"
-              rows={4}
+              rows={5}
             />
             <details className="text-sm">
               <summary className="cursor-pointer py-2 font-medium">Another MCP client</summary>
@@ -123,6 +139,7 @@ function ConnectDialog({ address, onClose }: { address: string; onClose(): void 
           </div>
         ) : (
           <AgentForm
+            suggestedName={suggestedName}
             submitLabel="Create key and show command"
             isBusy={create.isPending}
             error={create.error}
@@ -237,7 +254,7 @@ function KeyRow({
         <p className="break-words text-sm font-medium">
           {key.name}
           {key.state !== 'active' && (
-            <span className="ml-2 font-normal text-amber-400">
+            <span className="ml-2 font-normal text-warning">
               {key.state === 'expired' ? 'Expired: the agent is refused' : 'Revoked'}
             </span>
           )}
@@ -437,7 +454,11 @@ export function AgentsSection({ connections }: { connections: Connections }) {
         </>
       )}
       {isConnecting && (
-        <ConnectDialog address={serverAddress(connections)} onClose={() => setConnecting(false)} />
+        <ConnectDialog
+          address={serverAddress(connections)}
+          suggestedName={freeName(active.map(({ name }) => name))}
+          onClose={() => setConnecting(false)}
+        />
       )}
       {changing && <ChangeDialog agentKey={changing} onClose={() => setChanging(null)} />}
       {revoking && (

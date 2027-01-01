@@ -160,3 +160,11 @@ it('reports a 401 (H10), and nothing else', async () => {
   await run({ method: 'POST' });
   expect(handler).toHaveBeenCalledTimes(1);
 });
+
+it('reports that DeviantArt has to be connected again, so that the banner comes', async () => {
+  const handler = vi.fn();
+  onUnauthorized(handler);
+  fetchMock.mockImplementation(async () => json(409, { code: 'reconnect_needed' }));
+  await run();
+  expect(handler).toHaveBeenCalledTimes(1);
+});

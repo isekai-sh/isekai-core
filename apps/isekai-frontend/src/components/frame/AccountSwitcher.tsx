@@ -48,13 +48,13 @@ const number = (count: number) => count.toLocaleString('en-US');
 
 /** What waits for the person in an account */
 function Status({ account: { needsReconnect, toReview, failed } }: { account: SessionAccount }) {
-  if (needsReconnect) return <span className="text-xs text-red-400">Reconnect needed</span>;
+  if (needsReconnect) return <span className="text-xs text-danger">Reconnect needed</span>;
   if (toReview === 0 && failed === 0) return null;
   return (
     <span className="text-xs text-muted-foreground">
       {toReview > 0 && `${number(toReview)} to review`}
       {toReview > 0 && failed > 0 && ' · '}
-      {failed > 0 && <span className="text-red-400">{number(failed)} failed</span>}
+      {failed > 0 && <span className="text-danger">{number(failed)} failed</span>}
     </span>
   );
 }
@@ -86,7 +86,7 @@ export function AccountSwitcher({ compact = false, children }: AccountSwitcherPr
             {needsYou && (
               <span
                 aria-hidden="true"
-                className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-red-400"
+                className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-danger"
               />
             )}
           </span>

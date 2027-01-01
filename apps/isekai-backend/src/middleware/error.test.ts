@@ -17,6 +17,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { z } from 'zod';
+import { DeviantArtTokenError } from '@isekai/shared';
 import { AppError, errorHandler } from './error.js';
 import {
   createMockRequest,
@@ -127,24 +128,46 @@ describe('errorHandler', () => {
       });
     });
 
-    it('logs a fault in full, and an answer that was meant in one line', () => {
+    it('should log a fault of the server as an error, and a refused request as one line', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const log = (error: AppError) =>
-        errorHandler(
-          error,
-          createMockRequest() as any,
-          createMockResponse() as any,
-          createMockNext()
-        );
-
-      log(new AppError(400, 'Bad request'));
-      expect(consoleErrorSpy).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('400 Bad request'));
-
       const fault = new AppError(500, 'Broken');
-      log(fault);
+      errorHandler(
+        fault,
+        createMockRequest() as any,
+        createMockResponse() as any,
+        createMockNext()
+      );
       expect(consoleErrorSpy).toHaveBeenCalledWith('Error:', fault);
+
+      consoleErrorSpy.mockClear();
+      errorHandler(
+        new AppError(400, 'Bad request'),
+        createMockRequest() as any,
+        createMockResponse() as any,
+        createMockNext()
+      );
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Bad request'));
       warn.mockRestore();
+    });
+
+    it.each([
+      ['REFRESH_TOKEN_EXPIRED', 409, 'reconnect_needed'],
+      ['TOKEN_REFRESH_NETWORK_ERROR', 502, undefined],
+    ])('should say what %s of DeviantArt means', (tokenCode, status, code) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const res = createMockResponse();
+      const error = Object.assign(Object.create(DeviantArtTokenError.prototype), {
+        code: tokenCode,
+        message: 'Private detail',
+      });
+
+      errorHandler(error, createMockRequest() as any, res as any, createMockNext());
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      const [body] = vi.mocked(res.json!).mock.calls[0];
+      expect(body.code).toBe(code);
+      expect(body.message).toMatch(/^DeviantArt/);
     });
 
     it('should handle different status codes', () => {

@@ -44,6 +44,7 @@ import { serverZoneName } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 import { useAccount, useSessionStore } from '@/stores/session';
 import { AccountSwitcher } from './AccountSwitcher';
+import { OfflineBanner, useIsServerAway } from './OfflineBanner';
 import { useScrollMemory } from './useScrollMemory';
 
 interface Entry {
@@ -93,6 +94,7 @@ export function Frame() {
   const accounts = useSessionStore((state) => state.accounts);
   const isWide = useIsWide();
   const badges = useBadges();
+  const isServerAway = useIsServerAway();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useScrollMemory();
 
@@ -139,7 +141,7 @@ export function Frame() {
             <AddImagesButton />
           </div>
         </header>
-        {needsReconnect ? <AuthHealthBanner /> : <PauseBanner />}
+        {isServerAway ? <OfflineBanner /> : needsReconnect ? <AuthHealthBanner /> : <PauseBanner />}
         <main id="page" tabIndex={-1} className="mx-auto max-w-[1200px] px-4 py-4 lg:px-6">
           <HeaderSlot.Provider value={slot}>
             <PageErrorBoundary>
