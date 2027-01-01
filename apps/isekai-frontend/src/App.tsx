@@ -18,6 +18,8 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from '@/components/ui/toaster';
 import { useAuthStore } from '@/stores/auth';
+import { useSessionRefresh } from '@/hooks/useSessionRefresh';
+import { ErrorState } from '@/components/ErrorState';
 // Import whitelabel store to initialize on app load
 import '@/stores/whitelabel';
 
@@ -48,7 +50,21 @@ import { SubscriptionQueue } from '@/pages/SubscriptionQueue';
 import { Generation } from '@/pages/Generation';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuthStore();
+  const { isAuthenticated, isLoading, error, sessionExpired, fetchUser } = useAuthStore();
+
+  // A server that does not answer is no reason to log in again
+  if (!isAuthenticated && error) {
+    return (
+      <div className="flex h-screen">
+        <ErrorState
+          title="Isekai could not be loaded"
+          error={new Error(error)}
+          onRetry={fetchUser}
+          isRetrying={isLoading}
+        />
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -59,13 +75,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={sessionExpired ? '/login?error=session_expired' : '/login'} replace />;
   }
 
   return <>{children}</>;
 }
 
 function App() {
+  useSessionRefresh();
+
   return (
     <>
       <Routes>

@@ -15,6 +15,7 @@
 import { useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { auth } from '@/lib/api';
+import { rememberPage } from '@/lib/return-to';
 import { useAuthStore } from '@/stores/auth';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
@@ -30,6 +31,7 @@ export function AuthHealthBanner() {
     setReconnecting(true);
     try {
       const { authUrl } = await auth.getReauthorizationUrl();
+      rememberPage();
       window.location.assign(authUrl);
     } catch {
       toast({

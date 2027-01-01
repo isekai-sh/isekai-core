@@ -15,13 +15,14 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { AlertCircle } from 'lucide-react';
 import { auth } from '@/lib/api';
+import { useAuthStore } from '@/stores/auth';
 
 const ERROR_MESSAGES: Record<string, { title: string; description: string }> = {
   account_limit_reached: {
@@ -46,12 +47,32 @@ const ERROR_MESSAGES: Record<string, { title: string; description: string }> = {
     title: 'Authentication Error',
     description: 'Missing authorization code from DeviantArt. Please try again.',
   },
+  wrong_account: {
+    title: 'Different DeviantArt Account',
+    description:
+      'DeviantArt answered for another account than the one you wanted to reconnect, so nothing changed. Log in to the right account on deviantart.com, then reconnect again.',
+  },
+  invalid_state: {
+    title: 'Login Expired',
+    description:
+      'This login took too long or was started in another tab. Please try again from this page.',
+  },
+  access_denied: {
+    title: 'Access Not Granted',
+    description: 'DeviantArt did not give Isekai access to your account. Please try again.',
+  },
+  session_expired: {
+    title: 'Session Ended',
+    description: 'Log in again to continue where you left off.',
+  },
 };
 
 export function LoginForm({ className, ...props }: React.ComponentPropsWithoutRef<'div'>) {
   const [searchParams] = useSearchParams();
   const error = searchParams.get('error');
   const errorInfo = error ? ERROR_MESSAGES[error] : null;
+  // A failed reconnect ends here too, with the old session still open
+  const isSignedIn = useAuthStore((state) => state.isAuthenticated);
 
   const handleLogin = () => {
     window.location.href = auth.getDeviantArtAuthUrl();
@@ -85,6 +106,11 @@ export function LoginForm({ className, ...props }: React.ComponentPropsWithoutRe
               <img src="/deviantart.svg" alt="DeviantArt" className="mr-2 h-5 w-5" />
               Continue with DeviantArt
             </Button>
+            {isSignedIn && (
+              <Button asChild variant="outline" className="w-full">
+                <Link to="/dashboard">Back to Isekai</Link>
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>

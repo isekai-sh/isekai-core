@@ -18,6 +18,8 @@
 import { create } from 'zustand';
 import type { User } from '@isekai/shared';
 import { auth } from '@/lib/api';
+import { ApiError, errorText, onUnauthorized } from '@/lib/request';
+import { rememberPage } from '@/lib/return-to';
 
 // Extended user type with instance role
 interface ExtendedUser extends User {
@@ -30,40 +32,72 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   isAdmin: boolean;
+  /** Why the session could not be checked. It says nothing about being logged in. */
   error: string | null;
+  /** The session ended while the app was open. */
+  sessionExpired: boolean;
+  /** Loads the user, or refreshes it in the background. Only a 401 logs out. */
   fetchUser: () => Promise<void>;
+  /** Throws if the server did not end the session. */
   logout: () => Promise<void>;
   setUser: (user: ExtendedUser | null) => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+const SIGNED_OUT = {
+  user: null,
+  isAuthenticated: false,
+  isAdmin: false,
+  isLoading: false,
+  error: null,
+};
+const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
+
+let pending: Promise<void> | null = null;
+
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
   isLoading: true,
   isAdmin: false,
   error: null,
+  sessionExpired: false,
 
-  fetchUser: async () => {
-    try {
-      set({ isLoading: true, error: null });
-      const user = (await auth.getMe()) as ExtendedUser;
-      set({
-        user,
-        isAuthenticated: true,
-        isAdmin: user.isAdmin === true,
-        isLoading: false,
-      });
-    } catch {
-      set({ user: null, isAuthenticated: false, isAdmin: false, isLoading: false });
-    }
+  fetchUser: () => {
+    const load = async () => {
+      // A refresh keeps the open page
+      if (!get().isAuthenticated) set({ isLoading: true });
+      try {
+        const user = (await auth.getMe()) as ExtendedUser;
+        set({
+          user,
+          isAuthenticated: true,
+          isAdmin: user.isAdmin === true,
+          isLoading: false,
+          error: null,
+          sessionExpired: false,
+        });
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          rememberPage();
+          set({ ...SIGNED_OUT, sessionExpired: get().isAuthenticated });
+        } else {
+          set({ isLoading: false, error: errorText(error) });
+        }
+      }
+    };
+    pending ??= load().finally(() => {
+      pending = null;
+    });
+    return pending;
   },
 
   logout: async () => {
     try {
       await auth.logout();
-    } finally {
-      set({ user: null, isAuthenticated: false, isAdmin: false });
+    } catch (error) {
+      if (!isUnauthorized(error)) throw error;
     }
+    set({ ...SIGNED_OUT, sessionExpired: false });
   },
 
   setUser: (user) => {
@@ -75,6 +109,12 @@ export const useAuthStore = create<AuthState>((set) => ({
     });
   },
 }));
+
+// Any request can be the first to notice that the session ended
+onUnauthorized(() => {
+  const { isAuthenticated, fetchUser } = useAuthStore.getState();
+  if (isAuthenticated) void fetchUser();
+});
 
 // Initialize auth on app load
 useAuthStore.getState().fetchUser();
