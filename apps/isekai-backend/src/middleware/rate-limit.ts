@@ -66,10 +66,7 @@ export const comfyUIBadKeyLimiter = rateLimit({
 export const agentBadKeyLimiter = rateLimit({
   windowMs: UPLOAD_WINDOW_MS,
   limit: 30,
-  message: {
-    error: 'Too Many Requests',
-    message: 'Too many requests without a valid agent key. Try again later.',
-  },
+  message: tooMany('Too many requests without a valid agent key. Try again later.'),
   standardHeaders: true,
   legacyHeaders: false,
 });

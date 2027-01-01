@@ -92,7 +92,7 @@ describe('rate-limit middleware', () => {
     await import('./rate-limit.js');
 
     const messages = mockRateLimit.mock.calls.map(([config]) => config.message);
-    expect(messages).toHaveLength(5);
+    expect(messages).toHaveLength(6);
     for (const message of messages) {
       expect(message).toEqual({ error: 'Too Many Requests', message: expect.any(String) });
     }
