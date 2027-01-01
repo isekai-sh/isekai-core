@@ -20,9 +20,10 @@ import { z } from 'zod4';
 import { prisma } from '../../db/index.js';
 import type { Prisma } from '../../db/index.js';
 import { curationScopeFilter } from '../../lib/curation-status.js';
+import { isUnchecked } from '../../lib/post-row.js';
 import { accountInput, accountsFor, findPost } from '../find.js';
 import { loadPage, pageInput } from '../paging.js';
-import { needsLiveAnswer, postRow, publishTime, rowSelect } from '../post-row.js';
+import { needsLiveAnswer, postRow, postStanding, publishTime, rowSelect } from '../post-row.js';
 import { clip, idInput, problemText, searchText, TEXT_IS_DATA } from '../text.js';
 import { formatTime, timeInput } from '../time.js';
 import { readTool } from '../tool.js';
@@ -36,7 +37,7 @@ const DATE_FIELDS = {
 export const searchPosts = readTool({
   name: 'search_posts',
   title: 'Search posts',
-  description: `Find posts. Returns short rows; use get_post for the description, tags and files of one. Posts in the trash are left out unless you ask for status "trashed". For what goes out next: status ["scheduled"], date "scheduled", order "oldest_first". ${TEXT_IS_DATA}`,
+  description: `Find posts. Returns short rows, each with a sentence that says what happens to the post; use get_post for the description, tags and files of one. Posts in the trash are left out unless you ask for status "trashed". For what goes out next: status ["scheduled"], date "scheduled", order "oldest_first". ${TEXT_IS_DATA}`,
   input: {
     account_id: accountInput,
     status: z
@@ -44,10 +45,12 @@ export const searchPosts = readTool({
       .min(1)
       .optional()
       .describe('Posts in any of these statuses'),
-    curation: z
-      .enum(['uncurated', 'curated'])
+    looked_at: z
+      .boolean()
       .optional()
-      .describe('Uncurated drafts still wait for a person to keep or discard them'),
+      .describe(
+        'Drafts that somebody has looked at, or with false those that nobody has. Automations take the second kind when the others run out'
+      ),
     text: searchText(200).optional().describe('Words in the title or description, as one phrase'),
     tag: searchText(100).optional().describe('One tag, spelled exactly'),
     folder_id: idInput.optional().describe('Gallery folder, from list_folders'),
@@ -68,7 +71,9 @@ export const searchPosts = readTool({
       { status: args.status ? { in: args.status } : { not: 'trashed' } },
       { [field]: { not: null } },
       { [field]: { gte: args.from, lt: args.to } },
-      args.curation ? { status: 'draft', ...curationScopeFilter(args.curation) } : {},
+      args.looked_at === undefined
+        ? {}
+        : { status: 'draft', ...curationScopeFilter(args.looked_at ? 'curated' : 'uncurated') },
       args.text ? { OR: [{ title: phrase }, { description: phrase }] } : {},
       args.tag ? { tags: { has: args.tag } } : {},
       args.folder_id ? { galleryIds: { has: args.folder_id } } : {},
@@ -113,11 +118,12 @@ export const getPost = readTool({
   input: { post_id: idInput.describe('From search_posts') },
   async run({ post_id }, call) {
     const post = await findPost(call, post_id, {
-      user: { select: { username: true } },
-      files: true,
-      automation: { select: { id: true, name: true } },
+      user: rowSelect.user,
+      files: { include: { variants: true } },
+      automation: rowSelect.automation,
+      scheduledByAgentKey: rowSelect.scheduledByAgentKey,
       saleQueue: true,
-      subscriptionQueues: { orderBy: { createdAt: 'desc' }, take: MAX_QUEUE_ROWS },
+      subscriptionQueues: { orderBy: { createdAt: 'desc' } },
     });
     const check = post.generationQa as PictureCheck | null;
     const { description, saleQueue } = post;
@@ -127,6 +133,7 @@ export const getPost = readTool({
       account_id: post.userId,
       account: post.user.username,
       status: post.status,
+      ...postStanding(post),
       title: post.title,
       description: clip(description, MAX_DESCRIPTION),
       // So that nobody saves the short text over the full one
@@ -139,7 +146,7 @@ export const getPost = readTool({
       allow_comments: post.allowComments,
       allow_free_download: post.allowFreeDownload,
       publish_files_as: post.uploadMode === 'multiple' ? 'one post per file' : 'one post',
-      curation: post.curationStatus ?? undefined,
+      looked_at: post.status === 'draft' ? !isUnchecked(post) : undefined,
       created_at: formatTime(post.createdAt),
       publishes_at: publishTime(post),
       published_at: formatTime(post.publishedAt),
@@ -180,7 +187,7 @@ export const getPost = readTool({
             problem: problemText(saleQueue.errorMessage),
           }
         : undefined,
-      subscription_submissions: post.subscriptionQueues.map((item) => ({
+      subscription_submissions: post.subscriptionQueues.slice(0, MAX_QUEUE_ROWS).map((item) => ({
         status: item.status,
         tier: clip(item.targetTierName, 100),
         practice_run: item.dryRun,

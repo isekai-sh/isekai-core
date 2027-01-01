@@ -58,6 +58,7 @@ vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.token }));
 vi.mock('../lib/upload-service.js', () => ({
   getStorageService: () => mocks.storage,
+  getPublicUrl: (key: string) => key,
   MAX_FILE_SIZE: 1000,
   ALLOWED_MIME_TYPES: ['image/png'],
 }));
@@ -85,7 +86,7 @@ import { clip, problemText } from './text.js';
 import { formatTime, nextRunOf, timeInput } from './time.js';
 
 const at = new Date('2027-01-01T11:00:00Z');
-const user = { username: 'artist' };
+const user = { username: 'artist', postingPausedAt: null, automations: [{ name: 'Daily' }] };
 const file = {
   id: 'f1',
   sortOrder: 0,
@@ -102,6 +103,7 @@ const post = {
   userId: 'u1',
   user,
   title: 'Title',
+  stashItemId: null,
   status: 'scheduled',
   tags: ['cat'],
   galleryIds: [],
@@ -203,11 +205,27 @@ describe('MCP endpoint', () => {
   it('finds and shows posts', async () => {
     mocks.prisma.deviation.findMany.mockResolvedValue([post]);
     mocks.prisma.deviation.count.mockResolvedValue(1);
-    const args = { text: 'a', tag: 'cat', folder_id: 'F', curation: 'curated', date: 'scheduled' };
+    const args = { text: 'a', tag: 'cat', folder_id: 'F', looked_at: true, date: 'scheduled' };
     expect(await call('search_posts', args)).toMatchObject({
-      posts: [{ id: 'p1', publishes_at: '2027-01-01T18:03:00+07:00' }],
+      posts: [
+        {
+          id: 'p1',
+          publishes_at: '2027-01-01T18:03:00+07:00',
+          state: 'scheduled',
+          sentence: expect.stringContaining('18:0'),
+          planned_by: 'a person',
+        },
+      ],
       total: 1,
     });
+    mocks.prisma.deviation.findMany.mockResolvedValue([
+      { ...post, user: { ...user, postingPausedAt: at }, automation: { id: 'a', name: 'Daily' } },
+      { ...post, status: 'draft', scheduledAt: null, actualPublishAt: null },
+    ]);
+    expect((await call('search_posts')).posts).toMatchObject([
+      { sentence: expect.stringContaining('resumes'), planned_by: 'automation "Daily"' },
+      { state: 'ready', sentence: expect.stringContaining('Daily') },
+    ]);
 
     expect((await call('get_post', { post_id: 'p2' })).refused).toContain('not found');
     mocks.prisma.deviation.findFirst.mockResolvedValue({
@@ -247,6 +265,18 @@ describe('MCP endpoint', () => {
     expect(shown.map((answer) => answer.shown)).toEqual(Array(5).fill('150x100'));
     expect(shown[0].image).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
     expect(most).toBe(2);
+
+    // All that is left of a published post
+    mocks.prisma.deviation.findFirst.mockResolvedValue({
+      ...post,
+      files: [],
+      thumbnailKey: 'kept',
+    });
+    mocks.storage.download.mockClear();
+    expect((await call('view_image', { post_id: 'p1' })).note).toContain('kept after publishing');
+    expect(mocks.storage.download).toHaveBeenCalledWith('kept');
+    expect((await call('view_image', { post_id: 'p1', file_number: 2 })).refused).toBeDefined();
+    mocks.prisma.deviation.findFirst.mockResolvedValue(post);
 
     mocks.storage.head.mockResolvedValue({ contentLength: 1001 });
     expect((await call('view_image', args)).refused).toContain('too large');

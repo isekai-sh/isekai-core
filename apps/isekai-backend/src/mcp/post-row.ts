@@ -18,23 +18,27 @@
 /** One post as a short row, for every list that has posts. */
 
 import { mayBeLive } from '@isekai/shared';
+import { postSentence } from '@isekai/shared/post-text';
 import type { Prisma } from '../db/index.js';
+import { postRowSelect, toPostRow } from '../lib/post-row.js';
 import { clip, problemText } from './text.js';
-import { formatTime } from './time.js';
+import { formatTime, serverTimezone } from './time.js';
 
 /** What a row needs from the database. */
 export const rowSelect = {
-  id: true,
-  userId: true,
-  title: true,
-  status: true,
-  errorMessage: true,
-  scheduledAt: true,
-  actualPublishAt: true,
-  publishedAt: true,
-  createdAt: true,
-  user: { select: { username: true } },
-  files: { select: { publishState: true } },
+  ...postRowSelect,
+  user: {
+    select: {
+      username: true,
+      postingPausedAt: true,
+      // They can take any Ready post
+      automations: {
+        where: { enabled: true },
+        select: { name: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      },
+    },
+  },
 } as const satisfies Prisma.DeviationSelect;
 
 type RowPost = Prisma.DeviationGetPayload<{ select: typeof rowSelect }>;
@@ -53,12 +57,34 @@ export function needsLiveAnswer(post: Pick<RowPost, 'status' | 'files'>): boolea
 export const publishTime = (post: Pick<RowPost, 'actualPublishAt' | 'scheduledAt'>) =>
   formatTime(post.actualPublishAt ?? post.scheduledAt);
 
+/** The state of a post as the app shows it, in one sentence, and who chose its time. */
+export function postStanding(post: RowPost) {
+  const row = toPostRow(post);
+  const isHeld = row.state === 'scheduled' && post.user.postingPausedAt;
+  const sentence = isHeld
+    ? 'Waits until a person resumes posting in Isekai'
+    : postSentence(row, {
+        timeZone: serverTimezone(),
+        takenBy: post.user.automations.map((automation) => automation.name),
+      });
+  return {
+    state: row.state,
+    sentence: problemText(sentence),
+    planned_by: row.by
+      ? row.by.type === 'you'
+        ? 'a person'
+        : `${row.by.type} "${clip(row.by.name, 100)}"`
+      : undefined,
+  };
+}
+
 export function postRow(post: RowPost) {
   return {
     id: post.id,
     account: post.user.username,
     title: clip(post.title, 100),
     status: post.status,
+    ...postStanding(post),
     created_at: formatTime(post.createdAt),
     publishes_at: publishTime(post),
     published_at: formatTime(post.publishedAt),

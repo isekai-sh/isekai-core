@@ -229,7 +229,7 @@ describe('MCP write tools', () => {
 
     expect((await schedule(at(0.5))).refused).toContain('at least 1 hour');
     queue.scheduleDeviation.mockRejectedValueOnce(new Error('Queue is down'));
-    expect((await schedule(at(2))).refused).toContain('Failed to schedule');
+    expect((await schedule(at(2))).refused).toContain('could not be scheduled');
     expect(await used()).toBe(0);
     await schedule(at(2));
     expect(await getPost(post)).toMatchObject({
