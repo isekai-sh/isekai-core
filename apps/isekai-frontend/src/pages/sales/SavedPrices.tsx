@@ -236,11 +236,21 @@ function PriceForm({ price, onDone }: { price: PricePreset | null; onDone(): voi
         <div className="grid grid-cols-2 gap-3">
           <div className="text-sm">
             Lowest
-            <PriceField label="Lowest price" cents={lowest} onChange={setLowest} />
+            <PriceField
+              label="Lowest price"
+              placeholder="20.00"
+              cents={lowest}
+              onChange={setLowest}
+            />
           </div>
           <div className="text-sm">
             Highest
-            <PriceField label="Highest price" cents={highest} onChange={setHighest} />
+            <PriceField
+              label="Highest price"
+              placeholder="60.00"
+              cents={highest}
+              onChange={setHighest}
+            />
           </div>
         </div>
       ) : (
