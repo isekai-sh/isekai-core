@@ -30,10 +30,12 @@ const UPLOADED_FIELDS = [
   'allowComments',
   'allowFreeDownload',
   'isAiGenerated',
+  'addWatermark',
+  'displayResolution',
 ] as const;
 
 /** How long a browser keeps a subscription job without a sign of life. */
-const BROWSER_LEASE_MS = 10 * 60 * 1000;
+export const BROWSER_LEASE_MS = 10 * 60 * 1000;
 
 export function changesStashCopy(
   deviation: Deviation,
