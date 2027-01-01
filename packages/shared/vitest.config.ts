@@ -22,6 +22,11 @@ export default defineConfig({
         'src/db/index.ts',
         'src/index.ts',
         'src/publisher/types.ts',
+        'src/generation/types.ts',
+        'src/api/**', // The types of the API and a few constants
+        // Mostly SQL: the Postgres tests of the backend and the publisher run these
+        'src/automations/{explain,forecast,next-runs,runs,select-images}.ts',
+        'src/publisher/pause.ts',
         'dist/**',
         'prisma.config.ts',
       ],
