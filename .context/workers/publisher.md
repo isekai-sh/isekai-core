@@ -147,8 +147,9 @@ publisher_uptime_seconds 3600
 
 - **429 Rate Limit:** Delay this job by `Retry-After`, without using an attempt
 - **Network or Server Error:** 6 tries over about 38 minutes
-- **Auth Error:** Mark as failed, send email to user
+- **Refresh token expired:** Keep the post scheduled until the artist reconnects
 - **Other Error:** Up to 3 tries, by category
+- **Out of tries:** `failed`, on the Failed page. A draft that only went to Sta.sh is a draft again
 
 **Retry Configuration:**
 
@@ -169,36 +170,11 @@ publisher_uptime_seconds 3600
 
 **Purpose:** Proactively refresh OAuth tokens before 90-day expiry
 
-**Job Flow:**
+**Job Flow:** Refresh each account that is due and log the results. Accounts that fail are
+counted as `reauthRequired`; the banner in the app asks the artist to reconnect.
 
-```
-1. Find users with tokens expiring < 7 days
-2. For each user:
-   a. Call DeviantArt OAuth refresh endpoint
-   b. Encrypt new tokens (AES-256-GCM)
-   c. Update database
-   d. Send email if < 7 days remaining
-   e. Send urgent email if < 1 day remaining
-3. Log results
-```
-
-**Schedule:** Every 6 hours (via cron job)
-
-**Email Warnings:**
-
-```typescript
-if (daysUntilExpiry <= 7 && !user.refreshTokenWarningEmailSent) {
-  await sendEmail({
-    to: user.email,
-    subject: 'DeviantArt Token Expiring Soon',
-    body: 'Your refresh token expires in 7 days. Please re-authenticate.',
-  });
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { refreshTokenWarningEmailSent: true },
-  });
-}
-```
+**Schedule:** Every 10 minutes for accounts with enabled automations or scheduled posts, daily for
+refresh tokens that expire within 60 days.
 
 **Critical:** This prevents users losing access after 90 days.
 

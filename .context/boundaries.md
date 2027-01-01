@@ -47,7 +47,6 @@ These areas are safe for regular development and AI assistance.
 **Location:** `apps/isekai-publisher/src/jobs/`
 
 - Modify `auto-scheduler.ts` draft selection logic (with care)
-- Update email notification templates
 - Adjust job schedules (cron patterns)
 
 **Note:** Be cautious with execution locking logic in auto-scheduler
@@ -223,7 +222,6 @@ if (locked.count === 0) {
 **What NOT to Change:**
 
 - 7-day advance refresh schedule
-- Email warning system (7 days, 1 day remaining)
 - Token expiry calculation
 - Encryption/decryption of tokens
 
@@ -232,8 +230,6 @@ if (locked.count === 0) {
 - DeviantArt refresh tokens expire after 90 days
 - If token expires, user loses access permanently (must re-authorize)
 - Proactive refresh prevents service interruption
-
-**Exception:** Can modify email templates, but NOT the timing logic
 
 ### Retry Limits and Rate Limits
 
@@ -248,7 +244,7 @@ if (locked.count === 0) {
 **Why CRITICAL:**
 
 - Without the count, a post that kills the worker is retried forever
-- Short outages used to send scheduled posts back to draft
+- Short outages used to make scheduled posts fail
 
 ### Publisher Worker Lifecycle
 

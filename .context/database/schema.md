@@ -138,7 +138,7 @@ model User {
   tokenExpiresAt               DateTime
   refreshTokenExpiresAt        DateTime
 
-  // Token maintenance tracking
+  // Not used any more: the reconnect emails were removed
   refreshTokenWarningEmailSent Boolean   @default(false)
   refreshTokenExpiredEmailSent Boolean   @default(false)
   lastRefreshTokenRefresh      DateTime?

@@ -17,7 +17,7 @@ A piece of artwork on DeviantArt. In Isekai Core, represents a work to be upload
 - **uploading**: Files being uploaded to DeviantArt
 - **publishing**: Metadata being submitted to DeviantArt
 - **published**: Successfully posted to DeviantArt
-- **failed**: Publishing encountered an error
+- **failed**: Could not be published; waits on the Failed page for the artist
 
 ### Stash
 
@@ -157,7 +157,7 @@ Dynamic delay system that adjusts based on API responses:
 
 ### Token Maintenance
 
-Background job that refreshes OAuth tokens 7 days before expiry. Prevents 90-day token expiration. Sends email warnings at 7 days and 1 day remaining.
+Background job that refreshes OAuth tokens 7 days before expiry. Prevents 90-day token expiration.
 
 ### Stuck Job Recovery
 

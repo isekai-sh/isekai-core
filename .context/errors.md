@@ -27,7 +27,7 @@
 - Token expired (401)
 - Permission denied (403)
 
-**Handling:** Mark as failed, notify user.
+**Handling:** Mark as failed. The post waits on the Failed page.
 
 ### System Errors
 
@@ -255,7 +255,7 @@ throw new Error('INVALID_METADATA: Title exceeds 200 characters');
 
 **Category:** Permanent
 **Retry:** No
-**Action:** Mark as failed, notify user
+**Action:** Mark as failed
 
 ---
 

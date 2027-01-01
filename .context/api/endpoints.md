@@ -174,7 +174,8 @@
 
 **Query Params:**
 
-- `status`: Filter by status (optional)
+- `status`: Filter by status, or by several separated by commas (optional). `failed` alone is
+  ordered by when it failed, everything else by creation, newest first
 - `page`: Page number (default: 1)
 - `limit`: Items per page (default: 20, max: 100)
 
@@ -247,7 +248,20 @@ subscribers start over. `409` while the publisher or the browser works with the 
 
 **Description:** Delete deviation and associated files.
 
-**Response:** `204 No Content`
+**Query Params:** `mayBeLive=true` if the artist was warned that the deviation may already be live
+and that its original may be the only copy. Without it such a deviation is refused.
+
+**Response:** `204 No Content`. `409` if it may be live and the parameter is missing, or if a draft
+or failed deviation changed meanwhile.
+
+### POST /api/deviations/:id/return-to-draft
+
+**Auth:** Session
+
+**Description:** Move a `failed` deviation back to drafts, where automations can pick it up again.
+
+**Response:** Updated deviation with `status: "draft"`. `400` if it is not failed, `409` if it is or
+may be live.
 
 ### POST /api/deviations/:id/schedule
 
@@ -354,8 +368,9 @@ the link belongs to another deviation.
 
 **Rate Limit:** Tier-based
 
-**Description:** `batch-schedule`, `batch-reschedule`, `batch-publish-now`, `batch-cancel` and
-`batch-delete` (drafts only). One refused deviation does not stop the others.
+**Description:** `batch-schedule`, `batch-reschedule`, `batch-publish-now`, `batch-cancel`,
+`batch-return-to-draft` and `batch-delete` (drafts and failed deviations, except ones that may be
+live). One refused deviation does not stop the others.
 
 **Body:** `deviationIds`, plus `scheduledAt` for `batch-schedule` and `batch-reschedule`.
 

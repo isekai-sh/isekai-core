@@ -552,23 +552,6 @@ async function refreshUserToken(user: User) {
       lastRefreshTokenRefresh: new Date(),
     },
   });
-
-  // Send email if within 7 days
-  const daysUntilExpiry =
-    (user.refreshTokenExpiresAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000);
-
-  if (daysUntilExpiry <= 7 && !user.refreshTokenWarningEmailSent) {
-    await sendEmail({
-      to: user.email,
-      subject: 'DeviantArt Token Expiring Soon',
-      body: `Your refresh token expires in ${Math.floor(daysUntilExpiry)} days.`,
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { refreshTokenWarningEmailSent: true },
-    });
-  }
 }
 ```
 

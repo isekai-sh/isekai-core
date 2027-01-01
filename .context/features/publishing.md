@@ -42,20 +42,20 @@ publishing
   ↓ (metadata submitted to DeviantArt)
 published ✅
   OR
-failed ❌ (with retry logic)
+failed ❌ (out of tries, or refused)
 ```
 
 **Status Definitions:**
 
-| Status       | Description                        | User Actions                        |
-| ------------ | ---------------------------------- | ----------------------------------- |
-| `review`     | Initial state, needs files         | Attach files, edit metadata         |
-| `draft`      | Ready but not scheduled            | Schedule, publish now, edit, delete |
-| `scheduled`  | Queued for future publishing       | Unschedule, view queue position     |
-| `uploading`  | Files being uploaded to DeviantArt | View progress (via logs)            |
-| `publishing` | Metadata being submitted           | View progress (via logs)            |
-| `published`  | Successfully posted                | View on DeviantArt, cannot edit     |
-| `failed`     | Error occurred                     | View error, retry, edit, delete     |
+| Status       | Description                        | User Actions                           |
+| ------------ | ---------------------------------- | -------------------------------------- |
+| `review`     | Initial state, needs files         | Attach files, edit metadata            |
+| `draft`      | Ready but not scheduled            | Schedule, publish now, edit, delete    |
+| `scheduled`  | Queued for future publishing       | Unschedule, view queue position        |
+| `uploading`  | Files being uploaded to DeviantArt | View progress (via logs)               |
+| `publishing` | Metadata being submitted           | View progress (via logs)               |
+| `published`  | Successfully posted                | View on DeviantArt, cannot edit        |
+| `failed`     | Could not be published             | Retry, schedule, back to draft, delete |
 
 ### Field Tracking
 
@@ -458,48 +458,27 @@ if (error.code === 'INVALID_METADATA' || error.status === 400) {
 
 **3. Token Expiration (Special Handling)**
 
-```typescript
-if (error.code === 'REFRESH_TOKEN_EXPIRED') {
-  // Pause ALL scheduled posts for this user
-  await prisma.deviation.updateMany({
-    where: { userId, status: 'scheduled' },
-    data: {
-      status: 'draft',
-      errorMessage: 'DeviantArt authentication expired. Please re-connect your account.',
-    },
-  });
-
-  // Send notification email
-  await sendRefreshTokenExpiredJobNotification(user, deviation.title);
-}
-```
-
-**Action:** User must re-authenticate via OAuth.
+**Action:** Posts stay `scheduled` and are queued again after the artist reconnects. The banner in
+the app (`AuthHealthBanner`) asks for that. No email is sent.
 
 ### Failure Handling
 
-**On Permanent Failure (7 attempts exhausted):**
+`stopPublishing()` in `packages/shared/src/publisher/post-state.ts` is the one way to give up on a
+post. The publisher and the recovery jobs all use it.
 
-```typescript
-await prisma.deviation.update({
-  where: { id: deviationId },
-  data: {
-    status: 'failed',
-    errorMessage: error.message,
-    errorCode: error.code,
-    retryCount: job.attemptsMade,
-    lastRetryAt: new Date(),
-    executionLockId: null, // Release lock
-    updatedAt: new Date(),
-  },
-});
-```
+- The post becomes `failed`, with `errorMessage` and `failedAt`, and its schedule is cleared.
+  Automations, generators and curation only take drafts, so nothing publishes it by itself.
+- A draft that only went to Sta.sh (`stashOnly`) is a draft again, with the reason on its
+  `SubscriptionQueue` row.
 
-**User Actions:**
+**User Actions, on the Failed page:**
 
-- View error details
-- Edit metadata and retry
-- Contact support if DeviantArt issue
+- Retry, Schedule, Back to draft or Delete, for one or several posts
+- For a post that may already be live, only its two questions and Delete. See "Deviations that may
+  already be live" in `.context/api/endpoints.md`.
+
+`lib/failure-reason.ts` in the frontend turns `errorMessage` into words. `failedAt` only means
+something while the status is `failed`; `updatedAt` also moves when a failed post is edited.
 
 ---
 
