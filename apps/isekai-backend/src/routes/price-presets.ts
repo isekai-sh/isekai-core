@@ -45,7 +45,7 @@ const createPresetSchema = z
       return (hasFixed && !hasRange) || (!hasFixed && hasRange);
     },
     {
-      message: 'Must specify either fixed price or price range (minPrice and maxPrice), not both',
+      message: 'Enter one price, or a lowest and a highest price',
     }
   )
   .refine(
@@ -56,7 +56,7 @@ const createPresetSchema = z
       }
       return true;
     },
-    { message: 'minPrice must be less than maxPrice' }
+    { message: 'The lowest price must be below the highest' }
   );
 
 const updatePresetSchema = z.object({
@@ -77,7 +77,7 @@ async function findPreset(id: string, userId: string) {
   });
 
   if (!preset) {
-    throw new AppError(404, 'Price preset not found');
+    throw new AppError(404, 'Saved price not found');
   }
 
   return preset;
@@ -152,13 +152,13 @@ router.patch('/:id', async (req, res) => {
 
   if (range.minPrice !== undefined || range.maxPrice !== undefined) {
     if ((minPrice == null) !== (maxPrice == null)) {
-      throw new AppError(400, 'A price range needs both minPrice and maxPrice');
+      throw new AppError(400, 'Enter a lowest and a highest price');
     }
     if (minPrice != null && maxPrice != null && minPrice >= maxPrice) {
-      throw new AppError(400, 'minPrice must be less than maxPrice');
+      throw new AppError(400, 'The lowest price must be below the highest');
     }
     if (minPrice == null && (data.price ?? existing.price) < 100) {
-      throw new AppError(400, 'Must specify a price when removing the range');
+      throw new AppError(400, 'Enter a price');
     }
   }
 
@@ -201,7 +201,7 @@ router.delete('/:id', async (req, res) => {
   if (queueCount > 0) {
     throw new AppError(
       400,
-      `Cannot delete preset with ${queueCount} pending/processing sale(s)`,
+      `${queueCount} ${queueCount === 1 ? 'post is' : 'posts are'} still waiting to be listed at this price. It can be deleted after that.`,
       true
     );
   }
@@ -217,7 +217,7 @@ router.delete('/:id', async (req, res) => {
   if (automationsUsingPreset > 0) {
     throw new AppError(
       400,
-      `Cannot delete preset - used by ${automationsUsingPreset} automation(s) with sale queue enabled`
+      `${automationsUsingPreset === 1 ? 'An automation puts' : `${automationsUsingPreset} automations put`} posts up for sale at this price. Change that first.`
     );
   }
 

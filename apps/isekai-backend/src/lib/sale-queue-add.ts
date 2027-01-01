@@ -18,15 +18,30 @@
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
 
-/**
- * Put published posts up for sale with a price preset. All of one call get the same price, also
- * from a preset with a range. A post is in the queue once.
- */
-export async function addToSaleQueue(userId: string, postIds: string[], pricePresetId: string) {
+/** A saved price, or a typed one */
+export type SalePrice = string | { priceCents: number };
+
+/** One price for all posts of a call, also from a saved price with a range. */
+async function priceOf(userId: string, price: SalePrice) {
+  if (typeof price !== 'string') {
+    return { pricePresetId: null, price: price.priceCents, currency: 'USD' };
+  }
   const preset = await prisma.pricePreset.findFirst({
-    where: { id: pricePresetId, userId, archivedAt: null },
+    where: { id: price, userId, archivedAt: null },
   });
-  if (!preset) throw new AppError(404, 'Price preset not found');
+  if (!preset) throw new AppError(404, 'Saved price not found');
+
+  let cents = preset.price;
+  if (preset.minPrice !== null && preset.maxPrice !== null) {
+    const range = preset.maxPrice - preset.minPrice;
+    cents = preset.minPrice + Math.floor(Math.random() * (range + 1));
+  }
+  return { pricePresetId: preset.id, price: cents, currency: preset.currency };
+}
+
+/** Put published posts up for sale. A post is in the queue once. */
+export async function addToSaleQueue(userId: string, postIds: string[], price: SalePrice) {
+  const priced = await priceOf(userId, price);
 
   const sellable = await prisma.deviation.findMany({
     // The browser helper opens the post on DeviantArt by its link
@@ -37,6 +52,10 @@ export async function addToSaleQueue(userId: string, postIds: string[], pricePre
   const notSellable = postIds.filter((id) => !sellableIds.includes(id));
   if (sellableIds.length === 0) return { added: [], alreadyQueued: [], notSellable };
 
+  // The app does not show a skipped sale, so it does not stand in the way of a new one
+  await prisma.saleQueue.deleteMany({
+    where: { userId, deviationId: { in: sellableIds }, status: 'skipped' },
+  });
   const existing = await prisma.saleQueue.findMany({
     where: { deviationId: { in: sellableIds } },
     select: { deviationId: true },
@@ -44,16 +63,10 @@ export async function addToSaleQueue(userId: string, postIds: string[], pricePre
   const queued = new Set(existing.map((item) => item.deviationId));
   const newIds = sellableIds.filter((id) => !queued.has(id));
 
-  let price = preset.price;
-  if (preset.minPrice !== null && preset.maxPrice !== null) {
-    const range = preset.maxPrice - preset.minPrice;
-    price = preset.minPrice + Math.floor(Math.random() * (range + 1));
-  }
-
   const created =
     newIds.length > 0
       ? await prisma.saleQueue.createManyAndReturn({
-          data: newIds.map((deviationId) => ({ userId, deviationId, pricePresetId, price })),
+          data: newIds.map((deviationId) => ({ userId, deviationId, ...priced })),
           // Another call can have added one in the meantime
           skipDuplicates: true,
           select: { deviationId: true },

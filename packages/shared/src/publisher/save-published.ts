@@ -87,6 +87,7 @@ async function autoCreateSaleQueue(deviation: any, tx: any, logger: any): Promis
         deviationId: deviation.id,
         pricePresetId: preset.id,
         price: finalPrice,
+        currency: preset.currency,
         status: 'pending',
       },
     });
