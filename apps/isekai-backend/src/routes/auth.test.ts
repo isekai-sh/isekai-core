@@ -149,12 +149,21 @@ describe('Auth Routes', () => {
   describe('GET /deviantart/callback', () => {
     it('refuses to reconnect a different account without changing stored credentials', async () => {
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({
-          access_token: 'test-access-token', refresh_token: 'test-refresh-token', expires_in: 3600,
-        }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({
-          userid: 'other-provider-id', username: 'otherartist',
-        }) });
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            access_token: 'test-access-token',
+            refresh_token: 'test-refresh-token',
+            expires_in: 3600,
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            userid: 'other-provider-id',
+            username: 'otherartist',
+          }),
+        });
       mockPrisma.user.findUnique.mockResolvedValue({ id: 'other-account' } as never);
       const req = {
         query: { code: 'test-code', state: oauthState },
@@ -164,7 +173,9 @@ describe('Auth Routes', () => {
 
       await callRoute('get', '/deviantart/callback', req, res);
 
-      expect(res.redirect).toHaveBeenCalledWith('http://localhost:5173/callback?error=wrong_account');
+      expect(res.redirect).toHaveBeenCalledWith(
+        'http://localhost:5173/callback?error=wrong_account'
+      );
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
       expect(mockPrisma.user.create).not.toHaveBeenCalled();
       expect(req.session).not.toHaveProperty('oauthReauthUserId');
@@ -419,8 +430,6 @@ describe('Auth Routes', () => {
             avatarUrl: 'https://example.com/new-avatar.jpg',
             accessToken: 'new-access-token',
             refreshToken: 'new-refresh-token',
-            refreshTokenWarningEmailSent: false,
-            refreshTokenExpiredEmailSent: false,
             lastRefreshTokenRefresh: null,
           }),
         });

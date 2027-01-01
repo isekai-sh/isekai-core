@@ -47,7 +47,6 @@ vi.mock('@isekai/shared/storage', () => ({
   getStorageConfig: () => ({ bucketName: 'test' }),
 }));
 vi.mock('./storage-cleanup.js', () => ({ queueStorageCleanup: async () => {} }));
-vi.mock('../lib/email-service.js', () => ({ sendRefreshTokenExpiredJobNotification: vi.fn() }));
 
 /** A publish answer without a status never comes, although the post goes live. */
 type Answer = { status?: number; retryAfter?: string };

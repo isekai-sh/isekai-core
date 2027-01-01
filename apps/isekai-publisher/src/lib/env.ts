@@ -51,11 +51,6 @@ const envSchema = z.object({
   METRICS_ENABLED: z.coerce.boolean().default(true),
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
-
-  // Email (Optional)
-  RESEND_API_KEY: z.string().optional(),
-  EMAIL_FROM: z.string().email().default('noreply@isekai.sh'),
-  FRONTEND_URL: z.string().url().default('https://isekai.sh'),
 });
 
 export type Env = z.infer<typeof envSchema>;

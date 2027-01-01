@@ -35,7 +35,6 @@ vi.mock('ioredis', () => ({ Redis: class {} }));
 vi.mock('node-cron', () => ({
   default: { schedule: (time: string, run: () => Promise<void>) => void (world.crons[time] = run) },
 }));
-vi.mock('../lib/email-service.js', () => ({ sendRefreshTokenExpiredJobNotification: vi.fn() }));
 vi.mock('./storage-cleanup.js', () => ({ queueStorageCleanup: async () => {} }));
 vi.mock('../queues/storage-cleanup.js', () => ({ queueStorageCleanup: async () => {} }));
 vi.mock('@isekai/shared/storage', () => ({

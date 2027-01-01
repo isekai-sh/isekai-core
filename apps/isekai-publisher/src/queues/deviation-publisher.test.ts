@@ -94,13 +94,6 @@ vi.mock('./storage-cleanup.js', () => ({
   queueStorageCleanup: (...args: any[]) => mockQueueStorageCleanup(...args),
 }));
 
-// Mock email service
-const mockSendRefreshTokenExpiredJobNotification = vi.fn();
-vi.mock('../lib/email-service.js', () => ({
-  sendRefreshTokenExpiredJobNotification: (...args: any[]) =>
-    mockSendRefreshTokenExpiredJobNotification(...args),
-}));
-
 // Mock StructuredLogger
 const mockLoggerInfo = vi.fn();
 const mockLoggerError = vi.fn();
@@ -154,9 +147,6 @@ vi.mock('../db/index.js', async () => {
   return {
     ...actual,
     prisma: {
-      user: {
-        updateMany: vi.fn(),
-      },
       deviation: {
         findFirst: vi.fn(),
         update: vi.fn(),
@@ -190,7 +180,6 @@ describe('deviation-publisher', () => {
     // Import mocked prisma
     const db = await import('../db/index.js');
     prisma = db.prisma;
-    prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
     // Import module to initialize queue and worker
     // This will call mockWorkerOn for each event handler
@@ -244,141 +233,24 @@ describe('deviation-publisher', () => {
       );
     });
 
-    it('should handle refresh token expired error', async () => {
-      const tokenExpiredError: any = new Error(
-        'REFRESH_TOKEN_EXPIRED: DeviantArt refresh token has expired'
-      );
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-
-      const mockDeviation = {
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test Deviation',
-        user: {
-          id: 'user-123',
-          username: 'testuser',
-          email: 'test@example.com',
-        },
-      };
-
-      prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
+    it.each([
+      Object.assign(new Error('Token is gone'), { code: 'REFRESH_TOKEN_EXPIRED' }),
+      new Error('Something went wrong: REFRESH_TOKEN_EXPIRED'),
+    ])('keeps the posts of an account that must reconnect: %s', async (error) => {
+      mockPublishDeviationJob.mockRejectedValue(error);
       const mockJob = {
         id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
+        data: { deviationId: 'dev-123', userId: 'user-123', uploadMode: 'single' },
         attemptsMade: 0,
         opts: { attempts: 7 },
       };
 
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
+      await expect(workerProcessor(mockJob)).rejects.toThrow(error);
 
-      // Scheduled work is preserved; only the once-per-incident notification is claimed.
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalledWith({
-        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
-        data: { refreshTokenExpiredEmailSent: true },
+      expect(mockLoggerError).toHaveBeenCalledWith(expect.stringContaining('pending reconnect'), {
+        userId: 'user-123',
       });
-
-      // Verify notification was sent
-      expect(mockSendRefreshTokenExpiredJobNotification).toHaveBeenCalledWith(
-        mockDeviation.user,
-        mockDeviation.title
-      );
-    });
-
-    it('should handle refresh token expired error with message check', async () => {
-      const tokenExpiredError = new Error('Something went wrong: REFRESH_TOKEN_EXPIRED');
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-
-      const mockDeviation = {
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test Deviation',
-        user: {
-          id: 'user-123',
-          username: 'testuser',
-          email: 'test@example.com',
-        },
-      };
-
-      prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).toHaveBeenCalled();
-    });
-
-    it('should skip notification if deviation not found', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue(null);
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
-    });
-
-    it('should skip notification if user not found', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue({
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test',
-        user: null,
-      });
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
     it('should re-throw non-refresh-token errors', async () => {
@@ -401,8 +273,6 @@ describe('deviation-publisher', () => {
 
       expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
     it('delays only the limited job, by the time core asked for', async () => {
@@ -933,44 +803,6 @@ describe('deviation-publisher', () => {
 
       await expect(workerProcessor(mockJob)).rejects.toThrow('Connection timeout');
     });
-
-    it('should handle refresh token error and still throw', async () => {
-      const tokenError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenError);
-
-      prisma.deviation.findFirst.mockResolvedValue({
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test',
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-        },
-      });
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      // Should throw after handling
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      // The schedule is preserved and the incident notification is claimed once.
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalledWith({
-        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
-        data: { refreshTokenExpiredEmailSent: true },
-      });
-    });
   });
 
   describe('Upload Mode Support', () => {
@@ -1160,31 +992,6 @@ describe('deviation-publisher', () => {
         }),
         expect.any(Object)
       );
-    });
-
-    it('should handle refresh token expiration when deviation has no user', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue(null);
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      // Should not try to update or send email
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
     it('should handle completed event with different result types', async () => {

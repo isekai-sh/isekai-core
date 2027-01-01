@@ -20,11 +20,7 @@ import type { Job } from 'bullmq';
 
 const mocks = vi.hoisted(() => ({
   userFindMany: vi.fn(),
-  userUpdateMany: vi.fn(),
-  deviationCount: vi.fn(),
   refresh: vi.fn(),
-  warningEmail: vi.fn(),
-  expiredEmail: vi.fn(),
   queueAdd: vi.fn(),
   getRepeatableJobs: vi.fn(),
   removeRepeatableByKey: vi.fn(),
@@ -33,15 +29,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../db/index.js', () => ({
   prisma: {
-    user: { findMany: mocks.userFindMany, updateMany: mocks.userUpdateMany },
-    deviation: { count: mocks.deviationCount },
+    user: { findMany: mocks.userFindMany },
   },
 }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.refresh }));
-vi.mock('../lib/email-service.js', () => ({
-  sendRefreshTokenWarningEmail: mocks.warningEmail,
-  sendRefreshTokenExpiredEmail: mocks.expiredEmail,
-}));
 vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
 
 let processor: ((job: Job<any>) => Promise<any>) | undefined;
@@ -66,8 +57,6 @@ const user = {
   id: 'user-1',
   username: 'artist',
   refreshTokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
-  refreshTokenWarningEmailSent: false,
-  refreshTokenExpiredEmailSent: false,
 };
 
 describe('token maintenance', () => {
@@ -75,8 +64,6 @@ describe('token maintenance', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     mocks.userFindMany.mockResolvedValue([]);
-    mocks.userUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.deviationCount.mockResolvedValue(0);
     mocks.getRepeatableJobs.mockResolvedValue([]);
     await vi.resetModules();
     await import('./token-maintenance.js');
@@ -121,63 +108,20 @@ describe('token maintenance', () => {
     mocks.refresh.mockRejectedValue(
       Object.assign(new Error('reconnect'), { code: 'REFRESH_TOKEN_EXPIRED' })
     );
-    mocks.deviationCount.mockResolvedValue(3);
     const pending = processor!({ data: { type: 'active_account_guardian' } } as Job<any>);
     await vi.advanceTimersByTimeAsync(300);
     const result = await pending;
     expect(result).toMatchObject({ reauthRequired: 1, failed: 1 });
-    expect(mocks.expiredEmail).toHaveBeenCalledWith(user, 3);
   });
 
-  it('reloads rotated credentials before deciding whether to send an expiry warning', async () => {
-    const expiringUser = {
-      ...user,
-      refreshTokenExpiresAt: new Date(Date.now() + 10 * 86_400_000),
-    };
-    const rotatedUser = {
-      ...expiringUser,
-      refreshTokenExpiresAt: new Date(Date.now() + 90 * 86_400_000),
-    };
-    mocks.userFindMany.mockResolvedValueOnce([expiringUser]).mockResolvedValueOnce([rotatedUser]);
-    mocks.refresh.mockResolvedValue('access');
-
+  it('goes on with the next account after a temporary failure', async () => {
+    mocks.userFindMany.mockResolvedValue([user, { ...user, id: 'user-2' }]);
+    mocks.refresh
+      .mockRejectedValueOnce(new Error('temporary network failure'))
+      .mockResolvedValueOnce('access');
     const pending = processor!({ data: { type: 'long_term_maintenance' } } as Job<any>);
-    await vi.advanceTimersByTimeAsync(300);
-    await pending;
-
-    expect(mocks.userFindMany).toHaveBeenCalledTimes(2);
-    expect(mocks.warningEmail).not.toHaveBeenCalled();
-  });
-
-  it('does not send duplicate reconnect notifications after another worker claims one', async () => {
-    mocks.userFindMany.mockResolvedValue([user]);
-    mocks.refresh.mockRejectedValue(
-      Object.assign(new Error('reconnect'), { code: 'REFRESH_TOKEN_EXPIRED' })
-    );
-    mocks.userUpdateMany.mockResolvedValue({ count: 0 });
-    const pending = processor!({ data: { type: 'active_account_guardian' } } as Job<any>);
-    await vi.advanceTimersByTimeAsync(300);
-    expect(await pending).toMatchObject({ reauthRequired: 1 });
-    expect(mocks.expiredEmail).not.toHaveBeenCalled();
-  });
-
-  it('warns when credentials are still near expiry after a transient refresh failure', async () => {
-    const expiringUser = {
-      ...user,
-      refreshTokenExpiresAt: new Date(Date.now() + 10 * 86_400_000),
-    };
-    mocks.userFindMany.mockResolvedValue([expiringUser]);
-    mocks.refresh.mockRejectedValue(new Error('temporary network failure'));
-    mocks.deviationCount.mockResolvedValue(2);
-    const pending = processor!({ data: { type: 'long_term_maintenance' } } as Job<any>);
-    await vi.advanceTimersByTimeAsync(300);
-    expect(await pending).toMatchObject({ failed: 1, reauthRequired: 0 });
-    expect(mocks.warningEmail).toHaveBeenCalledWith(expiringUser, 10, 2);
-    expect(mocks.expiredEmail).not.toHaveBeenCalled();
-    expect(mocks.userUpdateMany).toHaveBeenCalledWith({
-      where: { id: user.id, refreshTokenWarningEmailSent: false },
-      data: { refreshTokenWarningEmailSent: true },
-    });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await pending).toEqual({ checked: 2, refreshed: 1, failed: 1, reauthRequired: 0 });
   });
 
   it('reports worker completion and errors without logging the job payload', () => {
@@ -192,7 +136,9 @@ describe('token maintenance', () => {
       expect(info).toHaveBeenCalledWith('[Token Maintenance] Job completed:', { refreshed: 1 });
       expect(error).toHaveBeenCalledWith('[Token Maintenance] Job failed:', 'job failed');
       expect(error).toHaveBeenCalledWith('[Token Maintenance] Worker error:', 'worker failed');
-      expect(JSON.stringify([...info.mock.calls, ...error.mock.calls])).not.toContain('not-for-logs');
+      expect(JSON.stringify([...info.mock.calls, ...error.mock.calls])).not.toContain(
+        'not-for-logs'
+      );
     } finally {
       info.mockRestore();
       error.mockRestore();

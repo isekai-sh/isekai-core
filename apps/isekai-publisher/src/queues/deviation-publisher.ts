@@ -10,7 +10,6 @@ import { StructuredLogger } from '../lib/structured-logger.js';
 import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
 import { PublisherMetricsCollector } from '../lib/publisher-metrics.js';
 import { deferJob, MAX_PUBLISH_ATTEMPTS, publishBackoff } from '../lib/publish-retry.js';
-import { sendRefreshTokenExpiredJobNotification } from '../lib/email-service.js';
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 
@@ -79,35 +78,16 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
           await deferJob(job, error.waitMs, token);
         }
 
-        // Handle refresh token expiration specifically (publisher-specific logic)
         if (
           error.code === 'REFRESH_TOKEN_EXPIRED' ||
           error.message?.includes('REFRESH_TOKEN_EXPIRED')
         ) {
-          const { deviationId, userId } = job.data;
-          const logger = StructuredLogger.createJobLogger(job);
-
-          logger.error('Refresh token expired - preserving scheduled posts pending reconnect', {
-            userId,
-          });
-
-          // Fetch deviation and user for notification
-          const deviation = await prisma.deviation.findFirst({
-            where: { id: deviationId },
-            include: { user: true },
-          });
-
-          if (deviation && deviation.user) {
-            // Notify once per authorization incident. Scheduled deviations stay
-            // scheduled and are re-queued after an interactive reconnect.
-            const notificationClaim = await prisma.user.updateMany({
-              where: { id: userId, refreshTokenExpiredEmailSent: false },
-              data: { refreshTokenExpiredEmailSent: true },
-            });
-            if (notificationClaim.count === 1) {
-              await sendRefreshTokenExpiredJobNotification(deviation.user, deviation.title);
-            }
-          }
+          // Scheduled posts stay scheduled and are queued again after a reconnect. The
+          // artist is told by the banner in the app.
+          StructuredLogger.createJobLogger(job).error(
+            'Refresh token expired - preserving scheduled posts pending reconnect',
+            { userId: job.data.userId }
+          );
         }
 
         // Re-throw to let shared publisher handle the error
