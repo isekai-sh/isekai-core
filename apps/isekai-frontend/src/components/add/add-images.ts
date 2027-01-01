@@ -16,11 +16,11 @@
  */
 
 import { create } from 'zustand';
+import { chooseFiles } from './uploads';
 
 interface AddImages {
   isOpen: boolean;
-  /** Files that were dropped on the page */
-  files: File[];
+  /** With files, for example those that were dropped, these are chosen right away. */
   open(files?: File[]): void;
   close(): void;
 }
@@ -28,7 +28,9 @@ interface AddImages {
 /** Opens the Add images window from anywhere. AddImagesHost shows it. */
 export const useAddImages = create<AddImages>((set) => ({
   isOpen: false,
-  files: [],
-  open: (files = []) => set({ isOpen: true, files }),
-  close: () => set({ isOpen: false, files: [] }),
+  open: (files = []) => {
+    chooseFiles(files);
+    set({ isOpen: true });
+  },
+  close: () => set({ isOpen: false }),
 }));
