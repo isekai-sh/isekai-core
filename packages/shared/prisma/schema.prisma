@@ -344,9 +344,11 @@ model Deviation {
   @@index([executionLockId, status]) // For lock cleanup and recovery
   @@index([automationId]) // For automation-related queries
   @@index([automationRunId])
+  @@index([userId, status, createdAt])
   @@index([userId, status, actualPublishAt])
   @@index([userId, status, publishedAt])
   @@index([userId, uploadBatchId])
+  @@index([thumbnailKey]) // Before a stored object is deleted
   @@map("deviations")
 }
 
@@ -385,6 +387,7 @@ model DeviationFile {
   deviation Deviation              @relation(fields: [deviationId], references: [id], onDelete: Cascade)
   variants  DeviationFileVariant[]
 
+  @@index([deviationId])
   @@index([thumbnailStatus, thumbnailVersion, thumbnailNextAttemptAt, createdAt, id])
   @@map("deviation_files")
 }
@@ -906,6 +909,7 @@ model SubscriptionQueue {
   @@index([userId, status, createdAt])
   @@index([status, lockedAt])
   @@index([automationId])
+  @@index([deviationId])
   @@map("subscription_queue")
 }
 
