@@ -15,14 +15,43 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { PlainPostList } from './PlainPostList';
+import type { Tab } from '@isekai/shared/api';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { PostRowView } from '@/components/shared/PostRowView';
+import { PostPageList } from './PostPageList';
+import { usePostPage } from './usePostPage';
 
-/** Posts in all states */
-export function SearchResults({ search }: { search: string }) {
+/** Posts in all states, or in one tab, each with what happens with it. */
+export function SearchResults({
+  search,
+  tab,
+  where,
+}: {
+  search: string;
+  tab?: Tab;
+  where: string;
+}) {
+  const page = usePostPage({ q: search, ...(tab ? { tab } : {}) });
   return (
-    <PlainPostList
-      filter={{ q: search }}
-      empty={`No post matches "${search}". Searched title and tags in all states, also Trash.`}
-    />
+    <PostPageList
+      page={page}
+      kind="rows"
+      empty={
+        <EmptyState
+          title={`No post matches "${search}".`}
+          text={
+            tab
+              ? `Searched title and tags only in ${where}.`
+              : 'Searched title and tags in all states, also Trash.'
+          }
+        />
+      }
+    >
+      {page.list.posts.map((post) => (
+        <div key={post.id} data-post={post.id}>
+          <PostRowView post={post} onOpen={() => page.openPost(post.id)} />
+        </div>
+      ))}
+    </PostPageList>
   );
 }

@@ -17,13 +17,11 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Navigate, useParams } from 'react-router-dom';
-import { ErrorState } from '@/components/ErrorState';
-import { EmptyState } from '@/components/shared/EmptyState';
+import { PostMissing } from '@/components/post/PostMissing';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
 import { postAddress } from '@/hooks/usePostFromUrl';
 import { posts } from '@/lib/api/posts';
 import { postKeys } from '@/lib/query-keys';
-import { ApiError } from '@/lib/request';
 
 /** The permanent link of a post. Goes on to the tab that the post is in now. */
 export default function PostLinkPage() {
@@ -34,11 +32,6 @@ export default function PostLinkPage() {
   });
 
   if (data) return <Navigate to={postAddress(data)} replace />;
-  if (error instanceof ApiError && error.status === 404) {
-    return <EmptyState title="This post was deleted." />;
-  }
-  if (error) {
-    return <ErrorState title="This post could not be loaded" error={error} onRetry={refetch} />;
-  }
+  if (error) return <PostMissing id={id} error={error} onRetry={refetch} />;
   return <ListSkeleton kind="rows" count={4} />;
 }
