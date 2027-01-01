@@ -43,6 +43,12 @@ if (process.env.NODE_ENV !== 'production') {
   globalForPrisma.prisma = prisma;
 }
 
+/** Close the database connections, after the queries that still run. */
+export async function closeDatabase(): Promise<void> {
+  await prisma.$disconnect();
+  await pool.end();
+}
+
 // Re-export all Prisma types
 export * from '@prisma/client';
 
