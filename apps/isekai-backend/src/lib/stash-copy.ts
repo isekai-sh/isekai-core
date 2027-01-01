@@ -92,14 +92,15 @@ export async function markStashOutdated(
 }
 
 /**
- * After files were added, removed or reordered: the post's Sta.sh item is the one of its
+ * After files were added, removed or reordered, in the same transaction: the post's Sta.sh item is the one of its
  * first file. If another image is first now, that item gets the new image.
  */
 export async function syncStashItem(
+  tx: Prisma.TransactionClient,
   deviationId: string,
   removed: { stashItemId: string | null; publishState: string }[] = []
 ): Promise<void> {
-  const post = await prisma.deviation.findUnique({
+  const post = await tx.deviation.findUnique({
     where: { id: deviationId },
     include: { files: true },
   });
@@ -116,19 +117,17 @@ export async function syncStashItem(
     removed.find((file) => file.stashItemId === itemId);
   const isUsedUp = owner !== undefined && !canBeSent(owner);
 
-  await prisma.$transaction(async (tx) => {
-    if (first?.stashItemId || isUsedUp) {
-      await tx.deviation.update({
-        where: { id: deviationId },
-        data: { stashItemId: first?.stashItemId ?? null },
-      });
-    } else if (first && canBeSent(first)) {
-      await tx.deviationFile.updateMany({
-        where: { deviationId, stashItemId: itemId },
-        data: { stashItemId: null },
-      });
-      await tx.deviationFile.update({ where: { id: first.id }, data: { stashItemId: itemId } });
-    }
-    await markStashOutdated(tx, deviationId);
-  });
+  if (first?.stashItemId || isUsedUp) {
+    await tx.deviation.update({
+      where: { id: deviationId },
+      data: { stashItemId: first?.stashItemId ?? null },
+    });
+  } else if (first && canBeSent(first)) {
+    await tx.deviationFile.updateMany({
+      where: { deviationId, stashItemId: itemId },
+      data: { stashItemId: null },
+    });
+    await tx.deviationFile.update({ where: { id: first.id }, data: { stashItemId: itemId } });
+  }
+  await markStashOutdated(tx, deviationId);
 }

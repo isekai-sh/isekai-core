@@ -16,11 +16,15 @@
  */
 
 import { Router } from 'express';
+import { deletePosts } from '@isekai/shared/storage';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
-import { deleteStoredDeviationFiles, serializeDeviationFiles } from '../lib/deviation-files.js';
+import { serializeDeviationFiles } from '../lib/deviation-files.js';
 
 const router = Router();
+
+/** Prisma ends a transaction after 5 seconds otherwise. */
+const LARGE_BATCH = { timeout: 60_000 };
 
 // Get all deviations in review status
 router.get('/', async (req, res) => {
@@ -109,26 +113,12 @@ router.post('/:id/reject', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
 
-  const deviation = await prisma.deviation.findFirst({
-    where: {
-      id,
-      userId: user.id,
-      status: 'review',
-    },
-    include: { files: { include: { variants: true } } },
-  });
-
-  if (!deviation) {
+  const { postIds } = await prisma.$transaction((tx) =>
+    deletePosts(tx, { id, userId: user.id, status: 'review' })
+  );
+  if (postIds.length === 0) {
     throw new AppError(404, 'Review deviation not found');
   }
-
-  // Delete files from storage
-  if (deviation.files && deviation.files.length > 0) {
-    await deleteStoredDeviationFiles(deviation.files);
-  }
-
-  // Delete deviation (cascade deletes files)
-  await prisma.deviation.delete({ where: { id } });
 
   res.status(204).send();
 });
@@ -178,30 +168,19 @@ router.post('/batch-reject', async (req, res) => {
     throw new AppError(400, 'deviationIds array is required');
   }
 
-  // Fetch review deviations only
-  const reviewDeviations = await prisma.deviation.findMany({
-    where: {
+  // All of them or none, also if one was approved in the meantime
+  await prisma.$transaction(async (tx) => {
+    const { postIds } = await deletePosts(tx, {
       id: { in: deviationIds },
       userId: user.id,
       status: 'review',
-    },
-    include: { files: { include: { variants: true } } },
-  });
+    });
+    if (postIds.length !== deviationIds.length) {
+      throw new AppError(400, 'Can only reject review deviations you own');
+    }
+  }, LARGE_BATCH);
 
-  if (reviewDeviations.length !== deviationIds.length) {
-    throw new AppError(400, 'Can only reject review deviations you own');
-  }
-
-  // Delete files from storage
-  const allFiles = reviewDeviations.flatMap((d) => d.files);
-  await deleteStoredDeviationFiles(allFiles);
-
-  // Delete deviations
-  await prisma.deviation.deleteMany({
-    where: { id: { in: deviationIds } },
-  });
-
-  res.json({ success: true, rejectedCount: reviewDeviations.length });
+  res.json({ success: true, rejectedCount: deviationIds.length });
 });
 
 export { router as reviewRouter };

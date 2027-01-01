@@ -19,7 +19,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 
 // Mock the shared storage module
 const mockUpload = vi.fn();
-const mockDelete = vi.fn();
+const mockHead = vi.fn();
 const mockGetPresignedUploadUrl = vi.fn();
 const mockGetPublicUrl = vi.fn();
 const mockGetClient = vi.fn();
@@ -28,7 +28,7 @@ const mockGetBucket = vi.fn().mockReturnValue('test-bucket');
 vi.mock('@isekai/shared/storage', () => ({
   createStorageService: vi.fn(() => ({
     upload: mockUpload,
-    delete: mockDelete,
+    head: mockHead,
     getPresignedUploadUrl: mockGetPresignedUploadUrl,
     getPublicUrl: mockGetPublicUrl,
     getClient: mockGetClient,
@@ -81,7 +81,7 @@ import {
   getPublicUrl,
   checkStorageLimit,
   uploadToStorage,
-  deleteFromStorage,
+  getStoredObject,
   getPresignedUploadUrl,
   ALLOWED_MIME_TYPES,
   MAX_FILE_SIZE,
@@ -258,22 +258,10 @@ describe('upload-service', () => {
     });
   });
 
-  describe('deleteFromStorage', () => {
-    it('should delete file using storage service', async () => {
-      const key = 'deviations/user-123/test.jpg';
-
-      await deleteFromStorage(key);
-
-      expect(mockDelete).toHaveBeenCalledWith(key);
-    });
-
-    it('should handle different keys', async () => {
-      await deleteFromStorage('path/to/file.jpg');
-      expect(mockDelete).toHaveBeenCalledWith('path/to/file.jpg');
-
-      await deleteFromStorage('simple.png');
-      expect(mockDelete).toHaveBeenCalledWith('simple.png');
-    });
+  it('looks an object up, but not for longer than 10 seconds', async () => {
+    mockHead.mockResolvedValue({ contentLength: 1 });
+    expect(await getStoredObject('key')).toEqual({ contentLength: 1 });
+    expect(mockHead).toHaveBeenCalledWith('key', { timeoutMs: 10_000 });
   });
 
   describe('getPresignedUploadUrl', () => {

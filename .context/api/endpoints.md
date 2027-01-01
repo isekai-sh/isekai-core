@@ -251,8 +251,18 @@ subscribers start over. `409` while the publisher or the browser works with the 
 **Query Params:** `mayBeLive=true` if the artist was warned that the deviation may already be live
 and that its original may be the only copy. Without it such a deviation is refused.
 
-**Response:** `204 No Content`. `409` if it may be live and the parameter is missing, or if a draft
-or failed deviation changed meanwhile.
+**Response:** `204 No Content`. `409` if it may be live and the parameter is missing, if it is being
+published right now, or if it changed meanwhile. The images are deleted afterwards by the publisher
+(see Storage Deletions in `workers/background-jobs.md`).
+
+### PATCH /api/deviations/:id/files/reorder
+
+**Auth:** Session
+
+**Body:** `{ "fileIds": ["file-2", "file-1"] }`
+
+Files that are left out follow behind the listed ones. `400` if an id is listed twice or is not a
+file of this deviation, `409` while it is being published.
 
 ### POST /api/deviations/:id/return-to-draft
 
@@ -393,7 +403,7 @@ live). One refused deviation does not stop the others.
 
 ## Uploads
 
-### POST /api/uploads/presigned-url
+### POST /api/uploads/presigned
 
 **Auth:** Session
 
@@ -403,7 +413,6 @@ live). One refused deviation does not stop the others.
 
 ```json
 {
-  "deviationId": "deviation-uuid",
   "filename": "artwork.png",
   "contentType": "image/png",
   "fileSize": 2048576
@@ -416,54 +425,65 @@ live). One refused deviation does not stop the others.
 {
   "uploadUrl": "https://r2.example.com/presigned?...",
   "fileId": "file-uuid",
-  "storageKey": "deviations/deviation-uuid/artwork.png"
+  "storageKey": "deviations/user-uuid/artwork---id.png"
 }
 ```
 
 **Client Flow:**
 
-1. Call `/api/uploads/presigned-url`
+1. Call `/api/uploads/presigned`
 2. Upload file to `uploadUrl` with PUT request
-3. Call `/api/uploads/confirm` with `fileId`
+3. Call `/api/uploads/complete`. An upload that is not completed within 24 hours is deleted.
 
-### POST /api/uploads/confirm
+### POST /api/uploads/complete
 
 **Auth:** Session
 
-**Description:** Confirm file upload and create DeviationFile record.
+**Description:** Attach an uploaded file to a deviation, after its other files. A repeated request
+for the same file succeeds without adding it again.
 
 **Body:**
 
 ```json
 {
-  "fileId": "file-uuid"
+  "fileId": "file-uuid",
+  "deviationId": "deviation-uuid",
+  "storageKey": "deviations/user-uuid/artwork---id.png",
+  "originalFilename": "artwork.png",
+  "mimeType": "image/png",
+  "fileSize": 2048576,
+  "width": 1920,
+  "height": 1080,
+  "duration": null
 }
 ```
 
-**Response:**
+**Response:** `{ "success": true }`
 
-```json
-{
-  "file": {
-    "id": "file-uuid",
-    "deviationId": "deviation-uuid",
-    "filename": "artwork.png",
-    "mimeType": "image/png",
-    "fileSize": 2048576,
-    "width": 1920,
-    "height": 1080,
-    "storageKey": "deviations/deviation-uuid/artwork.png"
-  }
-}
-```
+| Status | Meaning                                                                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Missing or invalid field, type or size not allowed, 100 files reached, or published                                                                        |
+| `403`  | The key is not an upload of this user                                                                                                                      |
+| `404`  | Deviation not found                                                                                                                                        |
+| `409`  | The file is not in storage, has another size or type, or was used or expired: upload it again. Also while the deviation is being published or in the trash |
+| `503`  | Storage does not answer: call `complete` again, without a new upload                                                                                       |
 
 ### DELETE /api/uploads/:fileId
 
 **Auth:** Session
 
-**Description:** Delete file from storage and database.
+**Description:** Delete a file. Its objects are deleted afterwards by the publisher.
 
-**Response:** `204 No Content`
+**Response:** `204 No Content`. `409` if the file may already be live, or while its deviation is
+being published.
+
+### POST /api/uploads/batch-delete
+
+**Auth:** Session
+
+**Body:** `{ "fileIds": ["file-uuid"] }`
+
+**Response:** `{ "success": true, "deletedCount": 1 }`. If one file cannot be deleted, none is.
 
 ---
 
@@ -784,7 +804,32 @@ live). One refused deviation does not stop the others.
 
 **Auth:** Session
 
-**Description:** Reject deviation (delete).
+**Description:** Reject deviation (delete). `POST /api/review/batch-reject` takes `deviationIds` and
+rejects all of them or none.
+
+---
+
+## Team
+
+### GET /api/admin/team
+
+**Auth:** Admin
+
+**Description:** List team members. `mayBeLiveCount` is the number of deviations of a member that may
+already be live, which the admin must be warned about before removing that member.
+
+### DELETE /api/admin/team/:id
+
+**Auth:** Admin
+
+**Description:** Remove a member with all data, sessions, API keys and jobs of the account, in one
+transaction. The images are deleted afterwards by the publisher.
+
+**Query Params:** `mayBeLive=true` if the admin was warned about those deviations.
+
+**Response:** `{ "success": true, "message": "...", "cleanup": { "jobsCancelled": 0, "filesQueued": 0, "cacheKeysDeleted": 0 } }`.
+`409` while a deviation is being published, or if some may be live and the parameter is missing. The
+`message` says which.
 
 ---
 

@@ -22,12 +22,12 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 // Mock dependencies
 vi.mock('../db/index.js', () => ({
   prisma: {
+    $transaction: vi.fn((work) => work(prisma)),
     deviationFile: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
       create: vi.fn(),
-      delete: vi.fn(),
-      deleteMany: vi.fn(),
     },
   },
 }));
@@ -37,9 +37,16 @@ vi.mock('../lib/upload-service.js', () => ({
   validateFileSize: vi.fn(),
   generateStorageKey: vi.fn(),
   getPublicUrl: vi.fn(),
-  checkStorageLimit: vi.fn(),
-  deleteFromStorage: vi.fn(),
   getPresignedUploadUrl: vi.fn(),
+  getStoredObject: vi.fn(),
+  isUploadKeyOf: vi.fn((userId, key) => key.startsWith(`deviations/${userId}/`)),
+}));
+
+vi.mock('@isekai/shared/storage', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  claimUpload: vi.fn(),
+  deleteFiles: vi.fn(async (_tx, ids) => ids.length),
+  reserveUpload: vi.fn(),
 }));
 
 vi.mock('../queues/thumbnails.js', () => ({
@@ -49,7 +56,8 @@ vi.mock('../queues/thumbnails.js', () => ({
 vi.mock('../lib/stash-copy.js', () => ({ syncStashItem: vi.fn() }));
 
 vi.mock('../lib/deviation-files.js', () => ({
-  deleteStoredDeviationFiles: vi.fn().mockResolvedValue(undefined),
+  lockPostForEdit: vi.fn(),
+  lockPostsWithFiles: vi.fn(),
 }));
 
 vi.mock('crypto', () => ({
@@ -63,10 +71,13 @@ import {
   generateStorageKey,
   getPublicUrl,
   getPresignedUploadUrl,
+  getStoredObject,
 } from '../lib/upload-service.js';
+import { claimUpload, deleteFiles, reserveUpload } from '@isekai/shared/storage';
 import { randomUUID } from 'crypto';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
-import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
+import { lockPostForEdit, lockPostsWithFiles } from '../lib/deviation-files.js';
+import { syncStashItem } from '../lib/stash-copy.js';
 
 describe('uploads routes', () => {
   const mockUser = {
@@ -93,7 +104,8 @@ describe('uploads routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (deleteStoredDeviationFiles as any).mockReset().mockResolvedValue(undefined);
+    (validateFileType as any).mockReturnValue(true);
+    (validateFileSize as any).mockReturnValue(true);
     process.env.R2_BUCKET_NAME = 'test-bucket';
   });
 
@@ -134,6 +146,11 @@ describe('uploads routes', () => {
         'deviations/user-123/test---abc123.jpg',
         'image/jpeg',
         1024
+      );
+      expect(reserveUpload).toHaveBeenCalledWith(
+        prisma,
+        'deviations/user-123/test---abc123.jpg',
+        24 * 60 * 60 * 1000
       );
       expect(res.json).toHaveBeenCalledWith({
         uploadUrl: 'https://presigned-url.com',
@@ -225,39 +242,58 @@ describe('uploads routes', () => {
     });
   });
 
+  it.each([
+    [{ filename: ['x'], contentType: 'image/png', fileSize: 1 }, 'filename must be text'],
+    [{ filename: 'x', contentType: 'image/png', fileSize: 1.5 }, 'whole number'],
+  ])('should reject a presigned request with wrong types', async (body, message) => {
+    const req = createMockRequest({ user: mockUser, body });
+    await expect(callRoute('POST', '/presigned', req, createMockResponse())).rejects.toThrow(
+      message
+    );
+  });
+
   describe('POST /complete', () => {
-    it('should complete upload with all required fields', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: {
-          fileId: 'file-uuid-123',
-          deviationId: 'deviation-123',
-          storageKey: 'deviations/user-123/test---abc123.jpg',
-          originalFilename: 'test.jpg',
-          mimeType: 'image/jpeg',
-          fileSize: 1024,
-          width: 1920,
-          height: 1080,
-          duration: null,
-        },
-      });
+    const upload = {
+      fileId: 'file-123',
+      deviationId: 'deviation-123',
+      storageKey: 'deviations/user-123/test---abc123.jpg',
+      originalFilename: 'test.jpg',
+      mimeType: 'image/jpeg',
+      fileSize: 1024,
+      width: 1920,
+      height: 1080,
+      duration: null,
+    };
+    const complete = async (body: object = upload) => {
       const res = createMockResponse();
+      await callRoute('POST', '/complete', createMockRequest({ user: mockUser, body }), res);
+      return res;
+    };
+    const postWith = (sortOrders: number[]) =>
+      ({
+        id: 'deviation-123',
+        files: sortOrders.map((sortOrder) => ({ ...mockDeviationFile, sortOrder })),
+      }) as any;
 
-      (getPublicUrl as any).mockReturnValue(
-        'https://cdn.example.com/deviations/user-123/test---abc123.jpg'
-      );
-      (prisma.deviationFile.findMany as any).mockResolvedValue([]);
-      (prisma.deviationFile.create as any).mockResolvedValue(mockDeviationFile);
-
-      await callRoute('POST', '/complete', req, res);
-
-      expect(getPublicUrl).toHaveBeenCalledWith('deviations/user-123/test---abc123.jpg');
-      expect(prisma.deviationFile.findMany).toHaveBeenCalledWith({
-        where: { deviationId: 'deviation-123' },
+    beforeEach(() => {
+      vi.mocked(lockPostForEdit).mockResolvedValue(postWith([]));
+      vi.mocked(claimUpload).mockResolvedValue(true);
+      vi.mocked(getStoredObject).mockResolvedValue({
+        contentLength: 1024,
+        contentType: 'image/jpeg',
       });
+      (getPublicUrl as any).mockImplementation((key: string) => `https://cdn.example.com/${key}`);
+      (prisma.deviationFile.findUnique as any).mockResolvedValue(null);
+      (prisma.deviationFile.create as any).mockResolvedValue(mockDeviationFile);
+    });
+
+    it('should complete upload with all required fields', async () => {
+      const res = await complete();
+
+      expect(lockPostForEdit).toHaveBeenCalledWith(prisma, 'deviation-123', 'user-123');
       expect(prisma.deviationFile.create).toHaveBeenCalledWith({
         data: {
-          id: 'file-uuid-123',
+          id: 'file-123',
           deviationId: 'deviation-123',
           originalFilename: 'test.jpg',
           storageKey: 'deviations/user-123/test---abc123.jpg',
@@ -273,262 +309,200 @@ describe('uploads routes', () => {
           thumbnailUpdatedAt: null,
         },
       });
+      expect(syncStashItem).toHaveBeenCalledWith(prisma, 'deviation-123');
       expect(queueThumbnailGenerationNonFatal).toHaveBeenCalledWith('file-123');
       expect(res.json).toHaveBeenCalledWith({ success: true });
     });
 
-    it('should set correct sortOrder based on existing files', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: {
-          fileId: 'file-uuid-456',
-          deviationId: 'deviation-123',
-          storageKey: 'deviations/user-123/test2---abc123.jpg',
-          originalFilename: 'test2.jpg',
-          mimeType: 'image/jpeg',
-          fileSize: 2048,
-        },
-      });
-      const res = createMockResponse();
-
-      (getPublicUrl as any).mockReturnValue(
-        'https://cdn.example.com/deviations/user-123/test2---abc123.jpg'
-      );
-      (prisma.deviationFile.findMany as any).mockResolvedValue([
-        mockDeviationFile,
-        { ...mockDeviationFile, id: 'file-2' },
-        { ...mockDeviationFile, id: 'file-3' },
-      ]);
-      (prisma.deviationFile.create as any).mockResolvedValue({
-        ...mockDeviationFile,
-        sortOrder: 3,
-      });
-
-      await callRoute('POST', '/complete', req, res);
-
+    it('should place the file after the last one, also after a deletion', async () => {
+      vi.mocked(lockPostForEdit).mockResolvedValue(postWith([1, 4]));
+      await complete();
       expect(prisma.deviationFile.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          sortOrder: 3,
-        }),
+        data: expect.objectContaining({ sortOrder: 5 }),
       });
     });
 
-    it('should reject when exceeding max 100 files per deviation', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: {
-          fileId: 'file-uuid-123',
-          deviationId: 'deviation-123',
-          storageKey: 'deviations/user-123/test---abc123.jpg',
-          originalFilename: 'test.jpg',
-          mimeType: 'image/jpeg',
-          fileSize: 1024,
-        },
-      });
-      const res = createMockResponse();
-
-      const existingFiles = Array.from({ length: 100 }, (_, i) => ({
-        ...mockDeviationFile,
-        id: `file-${i}`,
-      }));
-      (prisma.deviationFile.findMany as any).mockResolvedValue(existingFiles);
-
-      await expect(callRoute('POST', '/complete', req, res)).rejects.toThrow(
-        'Maximum 100 files per deviation'
-      );
+    it('should accept a repeated request without adding the file again', async () => {
+      (prisma.deviationFile.findUnique as any).mockResolvedValue(mockDeviationFile);
+      const res = await complete();
+      expect(res.json).toHaveBeenCalledWith({ success: true });
+      expect(getStoredObject).not.toHaveBeenCalled();
+      expect(prisma.deviationFile.create).not.toHaveBeenCalled();
     });
 
-    it('should reject when missing required fields', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: {
-          fileId: 'file-uuid-123',
-          deviationId: 'deviation-123',
-          // Missing storageKey, originalFilename, mimeType, fileSize
-        },
+    it.each<[string, () => unknown, number, string]>([
+      [
+        'the post is full',
+        () => vi.mocked(lockPostForEdit).mockResolvedValue(postWith(Array.from(Array(100).keys()))),
+        400,
+        'Maximum 100 files per deviation',
+      ],
+      [
+        'the id belongs to another file',
+        () =>
+          (prisma.deviationFile.findUnique as any).mockResolvedValue({
+            ...mockDeviationFile,
+            deviationId: 'other',
+          }),
+        409,
+        'already used',
+      ],
+      [
+        'the upload was used or expired',
+        () => vi.mocked(claimUpload).mockResolvedValue(false),
+        409,
+        'already used or has expired',
+      ],
+      [
+        'the object is missing',
+        () => vi.mocked(getStoredObject).mockResolvedValue(null),
+        409,
+        'did not reach storage',
+      ],
+      [
+        'the object has another size',
+        () =>
+          vi
+            .mocked(getStoredObject)
+            .mockResolvedValue({ contentLength: 1, contentType: 'image/jpeg' }),
+        409,
+        'another size or type',
+      ],
+      [
+        'the object has another type',
+        () =>
+          vi
+            .mocked(getStoredObject)
+            .mockResolvedValue({ contentLength: 1024, contentType: 'text/html' }),
+        409,
+        'another size or type',
+      ],
+      [
+        'storage does not answer',
+        () => vi.mocked(getStoredObject).mockRejectedValue(new Error('timeout')),
+        503,
+        'does not answer',
+      ],
+      [
+        'the type is not allowed',
+        () => (validateFileType as any).mockReturnValue(false),
+        400,
+        'type',
+      ],
+      [
+        'the size is not allowed',
+        () => (validateFileSize as any).mockReturnValue(false),
+        400,
+        '50MB',
+      ],
+    ])('should refuse when %s', async (_name, arrange, statusCode, message) => {
+      vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+      arrange();
+      await expect(complete()).rejects.toMatchObject({
+        statusCode,
+        message: expect.stringContaining(message),
       });
-      const res = createMockResponse();
+      expect(prisma.deviationFile.create).not.toHaveBeenCalled();
+    });
 
-      await expect(callRoute('POST', '/complete', req, res)).rejects.toThrow(
+    it("should refuse another user's key", async () => {
+      await expect(
+        complete({ ...upload, storageKey: 'deviations/user-9/a---1.jpg' })
+      ).rejects.toMatchObject({ statusCode: 403 });
+    });
+
+    it('should reject missing and malformed fields', async () => {
+      await expect(complete({ fileId: 'a', deviationId: 'b' })).rejects.toThrow(
         'Missing required fields'
       );
+      await expect(complete({ ...upload, width: 'wide' })).rejects.toThrow('Invalid width');
     });
   });
 
   describe('DELETE /:fileId', () => {
-    it('should delete file successfully', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { fileId: 'file-123' },
-      });
+    const remove = async () => {
       const res = createMockResponse();
-
-      (prisma.deviationFile.findFirst as any).mockResolvedValue({
-        ...mockDeviationFile,
-        deviation: { userId: 'user-123' },
-      });
-      (prisma.deviationFile.delete as any).mockResolvedValue(mockDeviationFile);
-
+      const req = createMockRequest({ user: mockUser, params: { fileId: 'file-123' } });
       await callRoute('DELETE', '/:fileId', req, res);
+      return res;
+    };
+
+    it('should delete file successfully', async () => {
+      (prisma.deviationFile.findFirst as any).mockResolvedValue(mockDeviationFile);
+      const kept = { ...mockDeviationFile, id: 'file-2' };
+      vi.mocked(lockPostsWithFiles).mockResolvedValue([
+        { id: 'deviation-123', files: [mockDeviationFile, kept] },
+      ] as any);
+
+      const res = await remove();
 
       expect(prisma.deviationFile.findFirst).toHaveBeenCalledWith({
-        where: { id: 'file-123' },
-        include: { deviation: true, variants: true },
+        where: { id: 'file-123', deviation: { userId: 'user-123' } },
       });
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith([
-        expect.objectContaining({ id: 'file-123' }),
-      ]);
-      expect(prisma.deviationFile.delete).toHaveBeenCalledWith({
-        where: { id: 'file-123' },
-      });
+      expect(deleteFiles).toHaveBeenCalledWith(prisma, ['file-123']);
+      expect(syncStashItem).toHaveBeenCalledWith(prisma, 'deviation-123', [mockDeviationFile]);
       expect(res.status).toHaveBeenCalledWith(204);
-      expect(res.send).toHaveBeenCalled();
     });
 
-    it('should return 404 when file not found', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { fileId: 'nonexistent' },
-      });
-      const res = createMockResponse();
+    it('should refuse a file that may already be live', async () => {
+      (prisma.deviationFile.findFirst as any).mockResolvedValue(mockDeviationFile);
+      vi.mocked(lockPostsWithFiles).mockResolvedValue([
+        { id: 'deviation-123', files: [{ ...mockDeviationFile, publishState: 'unknown' }] },
+      ] as any);
 
+      await expect(remove()).rejects.toMatchObject({ statusCode: 409 });
+      expect(deleteFiles).not.toHaveBeenCalled();
+    });
+
+    it("should return 404 for an unknown file or someone else's", async () => {
       (prisma.deviationFile.findFirst as any).mockResolvedValue(null);
-
-      await expect(callRoute('DELETE', '/:fileId', req, res)).rejects.toThrow('File not found');
-    });
-
-    it('should return 404 when user does not own the file', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { fileId: 'file-123' },
-      });
-      const res = createMockResponse();
-
-      (prisma.deviationFile.findFirst as any).mockResolvedValue({
-        ...mockDeviationFile,
-        deviation: { userId: 'different-user' },
-      });
-
-      await expect(callRoute('DELETE', '/:fileId', req, res)).rejects.toThrow('File not found');
-    });
-
-    it('should preserve the DB row when storage deletion fails', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { fileId: 'file-123' },
-      });
-      const res = createMockResponse();
-
-      (prisma.deviationFile.findFirst as any).mockResolvedValue({
-        ...mockDeviationFile,
-        deviation: { userId: 'user-123' },
-      });
-      (deleteStoredDeviationFiles as any).mockRejectedValue(new Error('Storage error'));
-      (prisma.deviationFile.delete as any).mockResolvedValue(mockDeviationFile);
-
-      await expect(callRoute('DELETE', '/:fileId', req, res)).rejects.toThrow('Storage error');
-      expect(prisma.deviationFile.delete).not.toHaveBeenCalled();
+      await expect(remove()).rejects.toThrow('File not found');
     });
   });
 
   describe('POST /batch-delete', () => {
-    it('should batch delete multiple files', async () => {
-      const fileIds = ['file-1', 'file-2', 'file-3'];
-      const req = createMockRequest({
-        user: mockUser,
-        body: { fileIds },
-      });
+    const removeAll = async (fileIds: unknown) => {
       const res = createMockResponse();
-
-      const files = fileIds.map((id) => ({
-        ...mockDeviationFile,
-        id,
-        deviation: { userId: 'user-123' },
-      }));
-
-      (prisma.deviationFile.findMany as any).mockResolvedValue(files);
-      (prisma.deviationFile.deleteMany as any).mockResolvedValue({ count: 3 });
-
+      const req = createMockRequest({ user: mockUser, body: { fileIds } });
       await callRoute('POST', '/batch-delete', req, res);
-
-      expect(prisma.deviationFile.findMany).toHaveBeenCalledWith({
-        where: { id: { in: fileIds } },
-        include: { deviation: true, variants: true },
-      });
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith(files);
-      expect(prisma.deviationFile.deleteMany).toHaveBeenCalledWith({
-        where: { id: { in: fileIds } },
-      });
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        deletedCount: 3,
-      });
+      return res;
+    };
+    const owned = (id: string, deviationId: string, userId = 'user-123') => ({
+      ...mockDeviationFile,
+      id,
+      deviationId,
+      deviation: { userId },
     });
 
-    it('should reject when fileIds is not an array', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: { fileIds: 'not-an-array' },
-      });
-      const res = createMockResponse();
+    it('should batch delete files of several posts', async () => {
+      const files = [owned('file-1', 'a'), owned('file-2', 'a'), owned('file-3', 'b')];
+      (prisma.deviationFile.findMany as any).mockResolvedValue(files);
+      vi.mocked(lockPostsWithFiles).mockResolvedValue([
+        { id: 'a', files: files.slice(0, 2) },
+        { id: 'b', files: files.slice(2) },
+      ] as any);
 
-      await expect(callRoute('POST', '/batch-delete', req, res)).rejects.toThrow(
-        'fileIds array is required'
-      );
+      const res = await removeAll(['file-1', 'file-2', 'file-3']);
+
+      expect(lockPostsWithFiles).toHaveBeenCalledWith(prisma, ['a', 'b'], 'user-123');
+      expect(vi.mocked(deleteFiles).mock.calls.map(([, ids]) => ids)).toEqual([
+        ['file-1', 'file-2'],
+        ['file-3'],
+      ]);
+      expect(res.json).toHaveBeenCalledWith({ success: true, deletedCount: 3 });
     });
 
-    it('should reject when fileIds is empty array', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        body: { fileIds: [] },
-      });
-      const res = createMockResponse();
-
-      await expect(callRoute('POST', '/batch-delete', req, res)).rejects.toThrow(
-        'fileIds array is required'
-      );
+    it.each([['not-an-array'], [[]]])('should reject %j as fileIds', async (fileIds) => {
+      await expect(removeAll(fileIds)).rejects.toThrow('fileIds array is required');
     });
 
     it('should reject when user does not own all files', async () => {
-      const fileIds = ['file-1', 'file-2'];
-      const req = createMockRequest({
-        user: mockUser,
-        body: { fileIds },
-      });
-      const res = createMockResponse();
-
-      const files = [
-        { ...mockDeviationFile, id: 'file-1', deviation: { userId: 'user-123' } },
-        { ...mockDeviationFile, id: 'file-2', deviation: { userId: 'different-user' } },
-      ];
-
-      (prisma.deviationFile.findMany as any).mockResolvedValue(files);
-
-      await expect(callRoute('POST', '/batch-delete', req, res)).rejects.toThrow('Unauthorized');
-    });
-
-    it('should abort batch DB deletion when storage cleanup fails', async () => {
-      const fileIds = ['file-1', 'file-2'];
-      const req = createMockRequest({
-        user: mockUser,
-        body: { fileIds },
-      });
-      const res = createMockResponse();
-
-      const files = fileIds.map((id) => ({
-        ...mockDeviationFile,
-        id,
-        storageKey: `deviations/user-123/${id}.jpg`,
-        deviation: { userId: 'user-123' },
-      }));
-
-      (prisma.deviationFile.findMany as any).mockResolvedValue(files);
-      (deleteStoredDeviationFiles as any).mockRejectedValueOnce(new Error('R2 error'));
-      (prisma.deviationFile.deleteMany as any).mockResolvedValue({ count: 2 });
-
-      await expect(callRoute('POST', '/batch-delete', req, res)).rejects.toThrow('R2 error');
-
-      expect(prisma.deviationFile.deleteMany).not.toHaveBeenCalled();
+      (prisma.deviationFile.findMany as any).mockResolvedValue([
+        owned('file-1', 'a'),
+        owned('file-2', 'b', 'different-user'),
+      ]);
+      await expect(removeAll(['file-1', 'file-2'])).rejects.toThrow('Unauthorized');
+      expect(deleteFiles).not.toHaveBeenCalled();
     });
   });
 });

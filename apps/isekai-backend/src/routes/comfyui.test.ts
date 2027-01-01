@@ -34,6 +34,11 @@ vi.mock('../db/index.js', () => ({
       findFirst: vi.fn(),
       updateMany: vi.fn(),
     },
+    storageDeletion: {
+      create: vi.fn(),
+      deleteMany: vi.fn(),
+      updateMany: vi.fn(),
+    },
   },
 }));
 
@@ -42,7 +47,6 @@ vi.mock('../lib/upload-service.js', () => ({
   validateFileSize: vi.fn(),
   generateStorageKey: vi.fn(),
   uploadToStorage: vi.fn(),
-  deleteFromStorage: vi.fn(),
   getPublicUrl: vi.fn(),
   checkStorageLimit: vi.fn(),
 }));
@@ -75,7 +79,6 @@ import {
   validateFileSize,
   generateStorageKey,
   uploadToStorage,
-  deleteFromStorage,
   getPublicUrl,
 } from '../lib/upload-service.js';
 import { env } from '../lib/env.js';
@@ -124,7 +127,7 @@ describe('comfyui routes', () => {
     vi.clearAllMocks();
     (env as any).COMFYUI_ALLOW_DIRECT_TO_DRAFT = false;
     (prisma.$transaction as any).mockImplementation(async (callback: any) => callback(prisma));
-    (deleteFromStorage as any).mockResolvedValue(undefined);
+    (prisma.storageDeletion.deleteMany as any).mockResolvedValue({ count: 1 });
     (prisma.deviation.findUnique as any).mockResolvedValue(null);
     (prisma.generationRun.updateMany as any).mockResolvedValue({ count: 1 });
   });
@@ -990,7 +993,7 @@ describe('comfyui routes', () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('should delete the uploaded object and rethrow when the database transaction fails', async () => {
+    it('should have the uploaded object deleted and rethrow when the database transaction fails', async () => {
       const req = createMockRequest({
         user: mockUser,
         file: {
@@ -1008,7 +1011,15 @@ describe('comfyui routes', () => {
 
       await expect(callUploadRoute(req, res)).rejects.toBe(databaseError);
 
-      expect(deleteFromStorage).toHaveBeenCalledWith('deviations/user-123/test---abc123.jpg');
+      const storageKey = 'deviations/user-123/test---abc123.jpg';
+      expect(prisma.storageDeletion.create).toHaveBeenCalledWith({
+        data: { storageKey, nextAttemptAt: expect.any(Date) },
+      });
+      // Only if the post was not saved after all: that removes the row
+      expect(prisma.storageDeletion.updateMany).toHaveBeenCalledWith({
+        where: { storageKey, attempts: 0 },
+        data: { nextAttemptAt: expect.any(Date) },
+      });
       expect(res.json).not.toHaveBeenCalled();
     });
 
@@ -1025,16 +1036,16 @@ describe('comfyui routes', () => {
       });
       const res = createMockResponse();
       const databaseError = new Error('Database unavailable');
-      const cleanupError = new Error('Storage unavailable');
+      const cleanupError = new Error('Database still unavailable');
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       mockSuccessfulUpload();
       (prisma.$transaction as any).mockRejectedValue(databaseError);
-      (deleteFromStorage as any).mockRejectedValue(cleanupError);
+      (prisma.storageDeletion.updateMany as any).mockRejectedValueOnce(cleanupError);
 
       await expect(callUploadRoute(req, res)).rejects.toBe(databaseError);
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Failed to clean up ComfyUI upload after database error:',
+        'ComfyUI upload failed, its file is deleted later:',
         cleanupError
       );
       consoleErrorSpy.mockRestore();

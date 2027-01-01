@@ -25,7 +25,6 @@ import {
   validateFileSize,
   generateStorageKey,
   uploadToStorage,
-  deleteFromStorage,
   getPublicUrl,
   checkStorageLimit,
 } from '../lib/upload-service.js';
@@ -33,10 +32,19 @@ import { env } from '../lib/env.js';
 import { apiKeyAuthMiddleware } from '../middleware/api-key-auth.js';
 import { comfyUIUploadLimiter } from '../middleware/rate-limit.js';
 import sharp from 'sharp';
-import { isThumbnailMimeType, THUMBNAIL_VERSION } from '@isekai/shared/storage';
+import {
+  abandonUpload,
+  claimUpload,
+  isThumbnailMimeType,
+  reserveUpload,
+  THUMBNAIL_VERSION,
+} from '@isekai/shared/storage';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
 
 const router = Router();
+
+/** Longer than any request, so the file of a running upload is never deleted. */
+const UPLOAD_HOLD_MS = 60 * 60 * 1000;
 
 // Configure multer for memory storage
 const upload = multer({
@@ -145,23 +153,25 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     throw new AppError(409, 'Generation run was cancelled');
   }
 
-  if (metadata.generationOutputKey) {
+  const findReceived = async () => {
+    if (!metadata.generationOutputKey) return null;
     const existingDeviation = await prisma.deviation.findUnique({
       where: { generationOutputKey: metadata.generationOutputKey },
     });
-    if (existingDeviation?.userId === user.id) {
-      return res.status(200).json({
-        success: true,
-        deviationId: existingDeviation.id,
-        generationRunId: generationRun?.id,
-        status: existingDeviation.status,
-        message: 'Upload already received for this generation run.',
-      });
-    }
-    if (existingDeviation) {
+    if (!existingDeviation) return null;
+    if (existingDeviation.userId !== user.id) {
       throw new AppError(409, 'Generation output key is already in use');
     }
-  }
+    return {
+      success: true,
+      deviationId: existingDeviation.id,
+      generationRunId: generationRun?.id,
+      status: existingDeviation.status,
+      message: 'Upload already received for this generation run.',
+    };
+  };
+  const received = await findReceived();
+  if (received) return res.status(200).json(received);
 
   const reviewPolicy = generationRun?.outputPolicy ?? metadata.reviewPolicy;
   if (reviewPolicy === 'direct_to_draft' && !env.COMFYUI_ALLOW_DIRECT_TO_DRAFT) {
@@ -193,18 +203,24 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     }
   }
 
-  // Generate storage key and upload
   const storageKey = generateStorageKey(user.id, file.originalname);
-  await uploadToStorage(storageKey, file.buffer, file.mimetype);
   const storageUrl = getPublicUrl(storageKey);
 
   const requestedStatus = reviewPolicy === 'direct_to_draft' ? 'draft' : 'review';
 
-  // Keep the deviation and its uploaded file record in a single database transaction.
-  // If persistence fails, compensate for the already-completed object storage upload.
-  const { deviation, deviationFile } = await (async () => {
+  // The object is deleted later unless the transaction that saves its post claims it. So it
+  // is never lost for a saved post, even if the answer to the commit gets lost, and never
+  // stays behind without one.
+  await reserveUpload(prisma, storageKey, UPLOAD_HOLD_MS);
+
+  const saved = await (async () => {
     try {
+      await uploadToStorage(storageKey, file.buffer, file.mimetype);
+
       return await prisma.$transaction(async (tx) => {
+        if (!(await claimUpload(tx, storageKey))) {
+          throw new AppError(409, 'The upload took too long. Send the file again.');
+        }
         const createdDeviation = await tx.deviation.create({
           data: {
             userId: user.id,
@@ -271,13 +287,21 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       });
     } catch (error) {
       try {
-        await deleteFromStorage(storageKey);
+        await abandonUpload(prisma, storageKey);
       } catch (cleanupError) {
-        console.error('Failed to clean up ComfyUI upload after database error:', cleanupError);
+        console.error('ComfyUI upload failed, its file is deleted later:', cleanupError);
       }
+      // The same output sent twice at once: the other request saved it
+      if ((error as { code?: string }).code === 'P2002') return null;
       throw error;
     }
   })();
+  if (!saved) {
+    const other = await findReceived();
+    if (!other) throw new AppError(409, 'This upload was already received');
+    return res.status(200).json(other);
+  }
+  const { deviation, deviationFile } = saved;
 
   if (isThumbnailMimeType(file.mimetype)) {
     await queueThumbnailGenerationNonFatal(deviationFile.id);

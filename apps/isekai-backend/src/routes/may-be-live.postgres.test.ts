@@ -18,7 +18,7 @@
 /**
  * The routes around failed posts, posts that may be live and drafts staged for subscribers,
  * on a real Postgres. Needs an empty, migrated database:
- *   INTEGRATION_DATABASE_URL=postgresql://... pnpm --filter isekai-backend exec vitest run postgres
+ *   INTEGRATION_DATABASE_URL=postgresql://... pnpm --filter isekai-backend exec vitest run may-be-live
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,12 +36,13 @@ const queue = vi.hoisted(() => ({
 vi.mock('../queues/deviation-publisher.js', () => queue);
 vi.mock('../queues/storage-cleanup.js', () => queue);
 vi.mock('../queues/thumbnails.js', () => ({ queueThumbnailGenerationNonFatal: vi.fn() }));
-const deleteStoredDeviationFiles = vi.hoisted(() => vi.fn());
-vi.mock('../lib/deviation-files.js', () => ({
-  deleteStoredDeviationFiles,
-  serializeDeviationFiles: (files: unknown) => files,
+vi.mock('../lib/upload-service.js', () => ({
+  getPublicUrl: (key: string) => key,
+  getStoredObject: async () => ({ contentLength: 1, contentType: 'image/png' }),
+  isUploadKeyOf: () => true,
+  validateFileSize: () => true,
+  validateFileType: () => true,
 }));
-vi.mock('../lib/upload-service.js', () => ({ getPublicUrl: (key: string) => key }));
 vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../middleware/rate-limit.js', () => ({
@@ -143,6 +144,7 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
   beforeEach(async () => {
     vi.clearAllMocks();
     await prisma.deviation.deleteMany({});
+    await prisma.storageDeletion.deleteMany({});
   });
 
   afterAll(async () => {
@@ -212,7 +214,8 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
       expect(await getPost(id)).toEqual(
         isDeleted ? null : expect.objectContaining({ status: 'publishing' })
       );
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledTimes(isDeleted ? 1 : 0);
+      // The image and its five thumbnails
+      expect(await prisma.storageDeletion.count()).toBe(isDeleted ? 6 : 0);
     });
 
     it('goes back to drafts', async () => {
@@ -371,6 +374,9 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     const id = await addPost({ stashItemId: '900' }, [{ stashItemId: '900' }]);
     await call('uploads', 'delete', '/:fileId', { params: { fileId: `${id}-1` } });
 
+    await prisma.storageDeletion.create({
+      data: { storageKey: 'new', nextAttemptAt: new Date(Date.now() + 60_000) },
+    });
     await call('uploads', 'post', '/complete', {
       body: {
         fileId: `${id}-new`,

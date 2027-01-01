@@ -27,6 +27,15 @@ Isekai Core uses **Vitest** for unit and integration testing with a **30% baseli
 INTEGRATION_REDIS_URL=redis://localhost:6379/15 pnpm --filter isekai-publisher test
 ```
 
+### Integration Tests with Postgres
+
+`*.postgres.test.ts` files need `INTEGRATION_DATABASE_URL`, an **empty, migrated** database that they clear. The ones about stored files bring their own stand-in for S3. `data-safety.postgres.test.ts` also needs `INTEGRATION_REDIS_URL`. Files that share a database must not run at the same time:
+
+```bash
+INTEGRATION_DATABASE_URL=postgresql://... INTEGRATION_REDIS_URL=redis://localhost:6379/15 \
+  pnpm --filter isekai-backend exec vitest run postgres --no-file-parallelism
+```
+
 ---
 
 ## Test Infrastructure

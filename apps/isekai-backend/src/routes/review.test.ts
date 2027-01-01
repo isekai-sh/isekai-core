@@ -22,6 +22,7 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 // Mock dependencies
 vi.mock('../db/index.js', () => ({
   prisma: {
+    $transaction: vi.fn((work) => work(prisma)),
     deviation: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -34,17 +35,14 @@ vi.mock('../db/index.js', () => ({
   },
 }));
 
-vi.mock('../lib/upload-service.js', () => ({
-  deleteFromStorage: vi.fn(),
-}));
-
 vi.mock('../lib/deviation-files.js', () => ({
-  deleteStoredDeviationFiles: vi.fn().mockResolvedValue(undefined),
   serializeDeviationFiles: vi.fn((files) => files ?? []),
 }));
 
+vi.mock('@isekai/shared/storage', () => ({ deletePosts: vi.fn() }));
+
 import { prisma } from '../db/index.js';
-import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
+import { deletePosts } from '@isekai/shared/storage';
 
 describe('review routes', () => {
   const mockUser = {
@@ -349,94 +347,29 @@ describe('review routes', () => {
   });
 
   describe('POST /:id/reject', () => {
-    it('should reject deviation and delete files from R2', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'deviation-123' },
-      });
+    const reject = async () => {
+      const req = createMockRequest({ user: mockUser, params: { id: 'deviation-123' } });
       const res = createMockResponse();
-
-      (prisma.deviation.findFirst as any).mockResolvedValue({
-        ...mockDeviation,
-        files: [mockDeviationFile],
-      });
-      (prisma.deviation.delete as any).mockResolvedValue(mockDeviation);
-
       await callRoute('POST', '/:id/reject', req, res);
+      return res;
+    };
 
-      expect(prisma.deviation.findFirst).toHaveBeenCalledWith({
-        where: {
-          id: 'deviation-123',
-          userId: 'user-123',
-          status: 'review',
-        },
-        include: { files: { include: { variants: true } } },
+    it('should delete the deviation only while it is in review', async () => {
+      vi.mocked(deletePosts).mockResolvedValue({ postIds: ['deviation-123'], files: 1 });
+
+      const res = await reject();
+
+      expect(deletePosts).toHaveBeenCalledWith(prisma, {
+        id: 'deviation-123',
+        userId: 'user-123',
+        status: 'review',
       });
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith([mockDeviationFile]);
-      expect(prisma.deviation.delete).toHaveBeenCalledWith({
-        where: { id: 'deviation-123' },
-      });
-      expect(res.status).toHaveBeenCalledWith(204);
-      expect(res.send).toHaveBeenCalled();
-    });
-
-    it('should handle deviation without files', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'deviation-123' },
-      });
-      const res = createMockResponse();
-
-      (prisma.deviation.findFirst as any).mockResolvedValue({
-        ...mockDeviation,
-        files: [],
-      });
-      (prisma.deviation.delete as any).mockResolvedValue(mockDeviation);
-
-      await callRoute('POST', '/:id/reject', req, res);
-
-      expect(deleteStoredDeviationFiles).not.toHaveBeenCalled();
-      expect(prisma.deviation.delete).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(204);
     });
 
     it('should return 404 when deviation not found', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'nonexistent' },
-      });
-      const res = createMockResponse();
-
-      (prisma.deviation.findFirst as any).mockResolvedValue(null);
-
-      await expect(callRoute('POST', '/:id/reject', req, res)).rejects.toThrow(
-        'Review deviation not found'
-      );
-    });
-
-    it('should preserve the deviation when storage cleanup fails', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        params: { id: 'deviation-123' },
-      });
-      const res = createMockResponse();
-
-      const files = [
-        mockDeviationFile,
-        { ...mockDeviationFile, id: 'file-2', storageKey: 'deviations/user-123/test2.jpg' },
-      ];
-
-      (prisma.deviation.findFirst as any).mockResolvedValue({
-        ...mockDeviation,
-        files,
-      });
-      (deleteStoredDeviationFiles as any).mockRejectedValueOnce(new Error('R2 error'));
-      (prisma.deviation.delete as any).mockResolvedValue(mockDeviation);
-
-      await expect(callRoute('POST', '/:id/reject', req, res)).rejects.toThrow('R2 error');
-
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith(files);
-      expect(prisma.deviation.delete).not.toHaveBeenCalled();
+      vi.mocked(deletePosts).mockResolvedValue({ postIds: [], files: 0 });
+      await expect(reject()).rejects.toThrow('Review deviation not found');
     });
   });
 
@@ -525,50 +458,20 @@ describe('review routes', () => {
   });
 
   describe('POST /batch-reject', () => {
-    it('should batch reject multiple deviations with files', async () => {
+    it('should batch reject multiple deviations', async () => {
       const deviationIds = ['deviation-1', 'deviation-2'];
-      const req = createMockRequest({
-        user: mockUser,
-        body: { deviationIds },
-      });
+      const req = createMockRequest({ user: mockUser, body: { deviationIds } });
       const res = createMockResponse();
-
-      const reviewDeviations = [
-        {
-          ...mockDeviation,
-          id: 'deviation-1',
-          files: [mockDeviationFile],
-        },
-        {
-          ...mockDeviation,
-          id: 'deviation-2',
-          files: [{ ...mockDeviationFile, id: 'file-2', storageKey: 'key2.jpg' }],
-        },
-      ];
-
-      (prisma.deviation.findMany as any).mockResolvedValue(reviewDeviations);
-      (prisma.deviation.deleteMany as any).mockResolvedValue({ count: 2 });
+      vi.mocked(deletePosts).mockResolvedValue({ postIds: deviationIds, files: 2 });
 
       await callRoute('POST', '/batch-reject', req, res);
 
-      expect(prisma.deviation.findMany).toHaveBeenCalledWith({
-        where: {
-          id: { in: deviationIds },
-          userId: 'user-123',
-          status: 'review',
-        },
-        include: { files: { include: { variants: true } } },
+      expect(deletePosts).toHaveBeenCalledWith(prisma, {
+        id: { in: deviationIds },
+        userId: 'user-123',
+        status: 'review',
       });
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith(
-        reviewDeviations.flatMap((deviation) => deviation.files)
-      );
-      expect(prisma.deviation.deleteMany).toHaveBeenCalledWith({
-        where: { id: { in: deviationIds } },
-      });
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        rejectedCount: 2,
-      });
+      expect(res.json).toHaveBeenCalledWith({ success: true, rejectedCount: 2 });
     });
 
     it('should reject when deviationIds is not an array', async () => {
@@ -603,38 +506,11 @@ describe('review routes', () => {
       });
       const res = createMockResponse();
 
-      (prisma.deviation.findMany as any).mockResolvedValue([
-        { ...mockDeviation, id: 'deviation-1', files: [] },
-      ]);
+      vi.mocked(deletePosts).mockResolvedValue({ postIds: ['deviation-1'], files: 1 });
 
       await expect(callRoute('POST', '/batch-reject', req, res)).rejects.toThrow(
         'Can only reject review deviations you own'
       );
-    });
-
-    it('should preserve batch records when storage cleanup fails', async () => {
-      const deviationIds = ['deviation-1'];
-      const req = createMockRequest({
-        user: mockUser,
-        body: { deviationIds },
-      });
-      const res = createMockResponse();
-
-      const reviewDeviations = [
-        {
-          ...mockDeviation,
-          id: 'deviation-1',
-          files: [mockDeviationFile, { ...mockDeviationFile, id: 'file-2' }],
-        },
-      ];
-
-      (prisma.deviation.findMany as any).mockResolvedValue(reviewDeviations);
-      (deleteStoredDeviationFiles as any).mockRejectedValueOnce(new Error('R2 error'));
-      (prisma.deviation.deleteMany as any).mockResolvedValue({ count: 1 });
-
-      await expect(callRoute('POST', '/batch-reject', req, res)).rejects.toThrow('R2 error');
-
-      expect(prisma.deviation.deleteMany).not.toHaveBeenCalled();
     });
   });
 });
