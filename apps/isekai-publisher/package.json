@@ -24,7 +24,6 @@
     "@aws-sdk/s3-request-presigner": "^3.705.0",
     "@isekai/shared": "workspace:*",
     "bullmq": "^5.35.0",
-    "date-fns-tz": "^3.2.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "ioredis": "^5.4.2",

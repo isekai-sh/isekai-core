@@ -25,14 +25,6 @@ vi.mock('node-cron', () => ({
   },
 }));
 
-// Mock date-fns-tz
-const mockToZonedTime = vi.fn();
-const mockFromZonedTime = vi.fn();
-vi.mock('date-fns-tz', () => ({
-  toZonedTime: (...args: any[]) => mockToZonedTime(...args),
-  fromZonedTime: (...args: any[]) => mockFromZonedTime(...args),
-}));
-
 // Mock scheduleDeviation
 const mockScheduleDeviation = vi.fn();
 vi.mock('../queues/deviation-publisher.js', () => ({
@@ -42,11 +34,9 @@ vi.mock('../queues/deviation-publisher.js', () => ({
 // Mock prisma
 const mockPrismaAutomationFindMany = vi.fn();
 const mockPrismaAutomationFindUnique = vi.fn();
-const mockPrismaAutomationUpdate = vi.fn();
 const mockPrismaAutomationUpdateMany = vi.fn();
 const mockPrismaDeviationFindMany = vi.fn();
 const mockPrismaDeviationUpdateMany = vi.fn();
-const mockPrismaAutomationExecutionLogFindFirst = vi.fn();
 const mockPrismaAutomationExecutionLogAggregate = vi.fn();
 const mockPrismaAutomationExecutionLogCreate = vi.fn();
 const mockPrismaAutomationScheduleOccurrenceCreateMany = vi.fn();
@@ -54,22 +44,45 @@ const mockPrismaSubscriptionQueueCreateMany = vi.fn();
 const mockPrismaSubscriptionQueueCreate = vi.fn();
 const mockPrismaTransaction = vi.fn();
 
-vi.mock('../db/index.js', () => ({
-  prisma: {
+// When rules run is tested in schedule.test.ts and, against a real database, in
+// auto-scheduler.postgres.test.ts. Here every rule is due.
+const withDueRules = (automation: any) => ({
+  ...automation,
+  scheduleRules: automation.scheduleRules?.map((rule: any) => ({
+    automationId: automation.id,
+    nextRunAt: new Date(),
+    nextRunTimezone: 'UTC',
+    updatedAt: new Date(),
+    ...rule,
+  })),
+});
+
+const mockPrismaRuleUpdateMany = vi.fn();
+const mockPrismaAutomationExecutionLogUpdate = vi.fn();
+
+vi.mock('../db/index.js', () => {
+  const tables = {
     automation: {
-      findMany: mockPrismaAutomationFindMany,
+      findMany: async (...args: any[]) =>
+        (await mockPrismaAutomationFindMany(...args)).map(withDueRules),
       findUnique: mockPrismaAutomationFindUnique,
-      update: mockPrismaAutomationUpdate,
       updateMany: mockPrismaAutomationUpdateMany,
+    },
+    automationScheduleRule: {
+      findMany: async () => [],
+      updateMany: mockPrismaRuleUpdateMany,
     },
     deviation: {
       findMany: mockPrismaDeviationFindMany,
       updateMany: mockPrismaDeviationUpdateMany,
     },
     automationExecutionLog: {
-      findFirst: mockPrismaAutomationExecutionLogFindFirst,
       aggregate: mockPrismaAutomationExecutionLogAggregate,
-      create: mockPrismaAutomationExecutionLogCreate,
+      create: async (...args: any[]) => {
+        await mockPrismaAutomationExecutionLogCreate(...args);
+        return { id: 'log-1' };
+      },
+      update: mockPrismaAutomationExecutionLogUpdate,
     },
     automationScheduleOccurrence: {
       createMany: mockPrismaAutomationScheduleOccurrenceCreateMany,
@@ -78,22 +91,21 @@ vi.mock('../db/index.js', () => ({
       createMany: mockPrismaSubscriptionQueueCreateMany,
       create: mockPrismaSubscriptionQueueCreate,
     },
-    $transaction: mockPrismaTransaction,
-  },
-}));
+  };
+  return {
+    prisma: {
+      ...tables,
+      // A test may replace some tables of a transaction
+      $transaction: (callback: any) =>
+        mockPrismaTransaction((tx: any) => callback({ ...tables, ...tx })),
+    },
+  };
+});
 
 describe('auto-scheduler', () => {
   let consoleLogSpy: any;
   let consoleErrorSpy: any;
   let mathRandomSpy: any;
-
-  // Helper to create a date with specific hour:minute (local time)
-  const createZonedDate = (hours: number, minutes: number = 0): Date => {
-    const date = new Date('2025-01-01T00:00:00Z');
-    // Use setHours (not setUTCHours) so that getHours() returns the expected value
-    date.setHours(hours, minutes, 0, 0);
-    return date;
-  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -104,8 +116,9 @@ describe('auto-scheduler', () => {
 
     // Mock Math.random for predictable tests
     mathRandomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    mockFromZonedTime.mockImplementation((date) => date);
     mockPrismaAutomationScheduleOccurrenceCreateMany.mockResolvedValue({ count: 1 });
+    mockPrismaRuleUpdateMany.mockResolvedValue({ count: 1 });
+    mockPrismaTransaction.mockImplementation(async (callback) => callback({}));
 
     // Reset modules to ensure clean imports
     await vi.resetModules();
@@ -119,13 +132,13 @@ describe('auto-scheduler', () => {
   });
 
   describe('startAutoScheduler', () => {
-    it('should schedule cron job to run every 5 minutes', async () => {
+    it('should schedule cron job to run every minute', async () => {
       const { startAutoScheduler } = await import('./auto-scheduler.js');
       startAutoScheduler();
 
-      expect(mockCronSchedule).toHaveBeenCalledWith('*/5 * * * *', expect.any(Function));
+      expect(mockCronSchedule).toHaveBeenCalledWith('* * * * *', expect.any(Function));
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        '[Auto-Scheduler] Cron job started (runs every 5 minutes)'
+        '[Auto-Scheduler] Cron job started (runs every minute)'
       );
     });
 
@@ -186,13 +199,12 @@ describe('auto-scheduler', () => {
         draftSelectionMethod: 'fifo',
         jitterMinSeconds: 0,
         jitterMaxSeconds: 0,
-        user: { id: 'user-1', timezone: 'UTC', deviantArtAuthState: 'active' },
+        user: { id: 'user-1', deviantArtAuthState: 'active' },
         scheduleRules: [],
         defaultValues: [],
       };
       mockPrismaAutomationFindUnique.mockResolvedValue(automation);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([{ id: 'verified-stash-draft' }]);
       mockPrismaSubscriptionQueueCreateMany.mockResolvedValue({ count: 1 });
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
@@ -218,7 +230,7 @@ describe('auto-scheduler', () => {
           data: expect.objectContaining({ triggeredByRuleType: 'manual_backfill' }),
         })
       );
-      expect(mockPrismaAutomationUpdate).toHaveBeenCalledWith(
+      expect(mockPrismaAutomationUpdateMany).toHaveBeenLastCalledWith(
         expect.objectContaining({
           data: { isExecuting: false, lastExecutionLock: null },
         })
@@ -227,16 +239,7 @@ describe('auto-scheduler', () => {
   });
 
   describe('runAutoScheduler', () => {
-    it('should log when no enabled automations are found', async () => {
-      mockPrismaAutomationFindMany.mockResolvedValue([]);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith('[Auto-Scheduler] No enabled automations found');
-    });
-
-    it('should find and process enabled automations', async () => {
+    it('should go on after an automation that cannot be locked', async () => {
       const mockAutomation = {
         id: 'auto-1',
         userId: 'user-1',
@@ -247,42 +250,13 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [],
         defaultValues: [],
         saleQueuePreset: null,
       };
 
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Found 1 enabled automation(s)')
-      );
-    });
-
-    it('should handle automation processing errors and log them', async () => {
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
+      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation, mockAutomation]);
       mockPrismaAutomationUpdateMany.mockRejectedValue(new Error('Lock acquisition failed'));
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
 
@@ -293,14 +267,7 @@ describe('auto-scheduler', () => {
         expect.stringContaining('Failed to process automation'),
         expect.any(Error)
       );
-      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith({
-        data: {
-          automationId: 'auto-1',
-          scheduledCount: 0,
-          errorMessage: 'Lock acquisition failed',
-          triggeredByRuleType: null,
-        },
-      });
+      expect(mockPrismaAutomationUpdateMany).toHaveBeenCalledTimes(2);
     });
 
     it('should handle critical errors gracefully', async () => {
@@ -331,7 +298,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [],
         defaultValues: [],
         saleQueuePreset: null,
@@ -339,7 +306,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
 
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
@@ -371,7 +337,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [],
         defaultValues: [],
         saleQueuePreset: null,
@@ -399,7 +365,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [],
         defaultValues: [],
         saleQueuePreset: null,
@@ -407,14 +373,13 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
 
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
       // Verify lock was released
-      expect(mockPrismaAutomationUpdate).toHaveBeenCalledWith({
-        where: { id: 'auto-1' },
+      expect(mockPrismaAutomationUpdateMany).toHaveBeenLastCalledWith({
+        where: { id: 'auto-1', lastExecutionLock: expect.any(Date) },
         data: {
           isExecuting: false,
           lastExecutionLock: null,
@@ -423,230 +388,7 @@ describe('auto-scheduler', () => {
     });
   });
 
-  describe('evaluateScheduleRules - fixed_time', () => {
-    it('should trigger fixed_time rule when time matches within 7-minute window', async () => {
-      const now = new Date('2025-01-01T10:05:00Z');
-      vi.setSystemTime(now);
-
-      // Create a date with getHours() returning 10 and getMinutes() returning 5
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5)); // 10:05
-      mockFromZonedTime.mockReturnValue(new Date('2025-01-01T15:00:00Z'));
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'America/New_York' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
-      expect(mockPrismaAutomationScheduleOccurrenceCreateMany).toHaveBeenCalledWith({
-        data: [{ ruleId: 'rule-1', scheduledFor: new Date('2025-01-01T15:00:00Z') }],
-        skipDuplicates: true,
-      });
-    });
-
-    it('should claim a fixed-time occurrence only once across repeated scheduler scans', async () => {
-      vi.setSystemTime(new Date('2025-01-01T10:00:00Z'));
-      mockToZonedTime
-        .mockReturnValueOnce(createZonedDate(10, 0))
-        .mockReturnValueOnce(createZonedDate(10, 5));
-      mockPrismaAutomationScheduleOccurrenceCreateMany
-        .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 });
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            deviationsPerInterval: 1,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-      await runAutoSchedulerManually();
-
-      expect(mockPrismaAutomationScheduleOccurrenceCreateMany).toHaveBeenCalledTimes(2);
-      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledTimes(1);
-    });
-
-    it('should not trigger fixed_time rule when time is in future', async () => {
-      const now = new Date('2025-01-01T09:55:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(9, 55)); // 09:55
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No rules triggered'));
-    });
-
-    it('should not trigger fixed_time rule when time window has passed', async () => {
-      const now = new Date('2025-01-01T10:10:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 10)); // 10:10 (7+ minutes past)
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No rules triggered'));
-    });
-
-    it('should respect daysOfWeek filter for fixed_time rule', async () => {
-      const now = new Date('2025-01-01T10:05:00Z'); // Wednesday
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5)); // January 1, 2025 is a Wednesday
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: ['monday', 'friday'], // Not Wednesday
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No rules triggered'));
-    });
-  });
-
-  describe('evaluateScheduleRules - fixed_interval', () => {
+  describe('subscription automations', () => {
     it('queues Sta.sh-ready drafts for a subscription workflow without scheduling another upload', async () => {
       const mockAutomation = {
         id: 'auto-subscription',
@@ -662,7 +404,7 @@ describe('auto-scheduler', () => {
         subscriptionTierId: null,
         subscriptionTierName: 'Premium',
         subscriptionDryRun: true,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-subscription',
@@ -680,13 +422,9 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
       mockPrismaDeviationFindMany.mockResolvedValue([{ id: 'stashed-1' }]);
       mockPrismaSubscriptionQueueCreateMany.mockResolvedValue({ count: 1 });
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-      mockToZonedTime.mockImplementation((date) => date);
-
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
@@ -725,7 +463,7 @@ describe('auto-scheduler', () => {
         subscriptionTierId: null,
         subscriptionTierName: 'Tall',
         subscriptionDryRun: true,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-tall',
@@ -759,8 +497,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
       mockPrismaDeviationFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([draft]);
       mockPrismaDeviationUpdateMany.mockResolvedValue({ count: 1 });
       mockPrismaSubscriptionQueueCreate.mockResolvedValue({});
@@ -773,8 +509,6 @@ describe('auto-scheduler', () => {
           subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
         })
       );
-      mockToZonedTime.mockImplementation((date) => date);
-
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
@@ -813,7 +547,7 @@ describe('auto-scheduler', () => {
         subscriptionTierId: null,
         subscriptionTierName: 'Tall',
         subscriptionDryRun: false,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-live-tall',
@@ -840,8 +574,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
       mockPrismaDeviationFindMany
         .mockResolvedValueOnce([]) // no live-ready verified Sta.sh item
         .mockResolvedValueOnce([]) // no unverified Sta.sh item
@@ -857,8 +589,6 @@ describe('auto-scheduler', () => {
           subscriptionQueue: { create: mockPrismaSubscriptionQueueCreate },
         })
       );
-      mockToZonedTime.mockImplementation((date) => date);
-
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
       await runAutoSchedulerManually();
 
@@ -872,424 +602,12 @@ describe('auto-scheduler', () => {
       });
       expect(mockScheduleDeviation).toHaveBeenCalledTimes(1);
     });
-
-    it('should trigger fixed_interval rule when no previous execution', async () => {
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_interval',
-            intervalMinutes: 60,
-            deviationsPerInterval: 2,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null); // No previous execution
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
-    });
-
-    it('should trigger fixed_interval rule when interval has elapsed', async () => {
-      const now = new Date('2025-01-01T12:00:00Z');
-      vi.setSystemTime(now);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_interval',
-            intervalMinutes: 60,
-            deviationsPerInterval: 1,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue({
-        executedAt: new Date('2025-01-01T10:00:00Z'), // 2 hours ago
-      });
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
-    });
-
-    it('should not trigger fixed_interval rule when interval has not elapsed', async () => {
-      const now = new Date('2025-01-01T12:00:00Z');
-      vi.setSystemTime(now);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_interval',
-            intervalMinutes: 60,
-            deviationsPerInterval: 1,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue({
-        executedAt: new Date('2025-01-01T11:30:00Z'), // 30 minutes ago (< 60)
-      });
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No rules triggered'));
-    });
-  });
-
-  describe('evaluateScheduleRules - daily_quota', () => {
-    it('should trigger daily_quota rule when quota not met', async () => {
-      const now = new Date('2025-01-01T12:00:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockImplementation((date) => date);
-      mockFromZonedTime.mockImplementation((date) => date);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'daily_quota',
-            dailyQuota: 10,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogAggregate.mockResolvedValue({
-        _sum: { scheduledCount: 5 }, // 5 out of 10
-      });
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
-    });
-
-    it('should not trigger daily_quota rule when quota is met', async () => {
-      const now = new Date('2025-01-01T12:00:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockImplementation((date) => date);
-      mockFromZonedTime.mockImplementation((date) => date);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'daily_quota',
-            dailyQuota: 10,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogAggregate.mockResolvedValue({
-        _sum: { scheduledCount: 10 }, // Quota met
-      });
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No rules triggered'));
-    });
-
-    it('should handle null scheduledCount in aggregate', async () => {
-      const now = new Date('2025-01-01T12:00:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockImplementation((date) => date);
-      mockFromZonedTime.mockImplementation((date) => date);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'daily_quota',
-            dailyQuota: 10,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogAggregate.mockResolvedValue({
-        _sum: { scheduledCount: null }, // No executions today
-      });
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('1 rule(s) triggered'));
-    });
-  });
-
-  describe('calculateScheduleCount', () => {
-    it('should return the configured quantity for a fixed_time rule', async () => {
-      const now = new Date('2025-01-01T10:05:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            deviationsPerInterval: 15,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Will schedule 15 deviation(s)')
-      );
-    });
-
-    it('should return deviationsPerInterval for fixed_interval rule', async () => {
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_interval',
-            intervalMinutes: 60,
-            deviationsPerInterval: 3,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Will schedule 3 deviation(s)')
-      );
-    });
-
-    it('should return 1 for daily_quota rule', async () => {
-      mockToZonedTime.mockImplementation((date) => date);
-      mockFromZonedTime.mockImplementation((date) => date);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'daily_quota',
-            dailyQuota: 10,
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogAggregate.mockResolvedValue({
-        _sum: { scheduledCount: 5 },
-      });
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Will schedule 1 deviation(s)')
-      );
-    });
   });
 
   describe('selectDrafts - FIFO', () => {
     it('should select drafts in FIFO order (oldest first)', async () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
 
       const mockDrafts = [
         {
@@ -1322,7 +640,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1339,7 +657,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue(mockDrafts);
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
@@ -1363,8 +680,6 @@ describe('auto-scheduler', () => {
 
     it('prefers curated drafts and falls back to uncurated drafts', async () => {
       vi.setSystemTime(new Date('2025-01-01T10:05:00Z'));
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const curatedDraft = {
         id: 'curated-draft',
         userId: 'user-1',
@@ -1393,7 +708,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1411,8 +726,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaAutomationExecutionLogFindFirst.mockResolvedValue(null);
       mockPrismaDeviationFindMany
         .mockResolvedValueOnce([curatedDraft])
         .mockResolvedValueOnce([uncuratedDraft]);
@@ -1448,8 +761,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDrafts = [
         {
           id: 'draft-2',
@@ -1481,7 +792,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1498,7 +809,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue(mockDrafts);
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
@@ -1526,8 +836,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDrafts = [
         {
           id: 'draft-1',
@@ -1549,7 +857,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1566,7 +874,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue(mockDrafts);
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
@@ -1594,8 +901,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -1615,7 +920,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1632,7 +937,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
@@ -1665,8 +969,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -1686,7 +988,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1703,7 +1005,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       mockPrismaTransaction.mockImplementation(async (callback) => {
@@ -1726,8 +1027,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -1747,7 +1046,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1764,9 +1063,10 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
-      mockPrismaTransaction.mockRejectedValue(new Error('Lock error'));
+      mockPrismaTransaction
+        .mockRejectedValue(new Error('Lock error'))
+        .mockImplementationOnce(async (callback) => callback({})); // The claim of the run
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
 
       const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
@@ -1784,8 +1084,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockAutomation = {
         id: 'auto-1',
         userId: 'user-1',
@@ -1796,7 +1094,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1813,7 +1111,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([]);
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
 
@@ -1821,13 +1118,9 @@ describe('auto-scheduler', () => {
       await runAutoSchedulerManually();
 
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('No drafts available'));
-      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith({
-        data: {
-          automationId: 'auto-1',
-          scheduledCount: 0,
-          errorMessage: 'No drafts available',
-          triggeredByRuleType: null,
-        },
+      expect(mockPrismaAutomationExecutionLogUpdate).toHaveBeenLastCalledWith({
+        where: { id: 'log-1' },
+        data: { errorMessage: 'No drafts available' },
       });
     });
   });
@@ -1836,8 +1129,6 @@ describe('auto-scheduler', () => {
     it('should apply default values when applyIfEmpty is true and field is empty', async () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
 
       const mockDraft = {
         id: 'draft-1',
@@ -1860,7 +1151,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1883,7 +1174,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -1913,8 +1203,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -1936,7 +1224,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -1959,7 +1247,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -1985,8 +1272,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2008,7 +1293,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2031,7 +1316,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2063,8 +1347,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2086,7 +1368,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: true,
         saleQueuePresetId: 'preset-1',
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2103,7 +1385,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2135,8 +1416,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2158,7 +1437,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: true,
         saleQueuePresetId: 'preset-1',
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2175,7 +1454,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2202,8 +1480,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2224,7 +1500,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2241,7 +1517,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2271,8 +1546,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2293,7 +1566,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2310,7 +1583,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2341,8 +1613,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2363,7 +1633,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2380,7 +1650,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
@@ -2400,8 +1669,9 @@ describe('auto-scheduler', () => {
         expect.any(Error)
       );
       // Past-due recovery will publish it, so it counts toward the run and the daily quota.
-      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith({
-        data: expect.objectContaining({ scheduledCount: 1 }),
+      expect(mockPrismaAutomationExecutionLogUpdate).toHaveBeenCalledWith({
+        where: { id: 'log-1' },
+        data: { scheduledCount: { increment: 1 } },
       });
     });
   });
@@ -2431,7 +1701,7 @@ describe('auto-scheduler', () => {
       subscriptionTierId: null,
       subscriptionTierName: 'Tall',
       subscriptionDryRun: true,
-      user: { id: 'user-1', timezone: 'UTC' },
+      user: { id: 'user-1' },
       scheduleRules: [
         {
           id: 'rule-1',
@@ -2449,10 +1719,8 @@ describe('auto-scheduler', () => {
 
     const run = async (automationToRun: object) => {
       vi.setSystemTime(new Date('2025-01-01T10:05:00Z'));
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
       mockPrismaAutomationFindMany.mockResolvedValue([automationToRun]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
       mockPrismaTransaction.mockImplementation(async (callback: any) =>
         callback({
@@ -2544,8 +1812,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2566,7 +1832,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2583,7 +1849,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
       mockPrismaTransaction.mockImplementation(async (callback) => {
         return await callback({
@@ -2601,11 +1866,16 @@ describe('auto-scheduler', () => {
       expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith({
         data: {
           automationId: 'auto-1',
-          scheduledCount: 1,
-          errorMessage: null,
+          ruleId: 'rule-1',
           triggeredByRuleType: 'fixed_time',
+          scheduledCount: 0,
+          errorMessage: 'This run was interrupted before it finished.',
         },
       });
+      expect(mockPrismaAutomationExecutionLogUpdate.mock.calls.map(([call]) => call)).toEqual([
+        { where: { id: 'log-1' }, data: { scheduledCount: { increment: 1 } } },
+        { where: { id: 'log-1' }, data: { errorMessage: null } },
+      ]);
     });
   });
 
@@ -2613,8 +1883,6 @@ describe('auto-scheduler', () => {
     it('should treat null as empty', async () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
 
       const mockDraft = {
         id: 'draft-1',
@@ -2637,7 +1905,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2660,7 +1928,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2690,8 +1957,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2713,7 +1978,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2736,7 +2001,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2766,8 +2030,6 @@ describe('auto-scheduler', () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
 
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
       const mockDraft = {
         id: 'draft-1',
         userId: 'user-1',
@@ -2789,7 +2051,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: false,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2812,7 +2074,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });
@@ -2839,101 +2100,10 @@ describe('auto-scheduler', () => {
     });
   });
 
-  describe('timezone handling', () => {
-    it('should use user timezone for time evaluation', async () => {
-      const now = new Date('2025-01-01T15:05:00Z'); // 3:05 PM UTC
-      vi.setSystemTime(now);
-
-      // Mock returns 10:05 AM in America/New_York
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'America/New_York' },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(mockToZonedTime).toHaveBeenCalledWith(expect.any(Date), 'America/New_York');
-    });
-
-    it('should default to UTC when user timezone is not set', async () => {
-      const now = new Date('2025-01-01T10:05:00Z');
-      vi.setSystemTime(now);
-
-      mockToZonedTime.mockImplementation((date) => date);
-
-      const mockAutomation = {
-        id: 'auto-1',
-        userId: 'user-1',
-        enabled: true,
-        draftSelectionMethod: 'fifo',
-        jitterMinSeconds: 0,
-        jitterMaxSeconds: 60,
-        stashOnlyByDefault: false,
-        autoAddToSaleQueue: false,
-        saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: null },
-        scheduleRules: [
-          {
-            id: 'rule-1',
-            type: 'fixed_time',
-            timeOfDay: '10:00',
-            enabled: true,
-            priority: 1,
-            daysOfWeek: null,
-          },
-        ],
-        defaultValues: [],
-        saleQueuePreset: null,
-      };
-
-      mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
-      mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
-      mockPrismaDeviationFindMany.mockResolvedValue([]);
-      mockPrismaAutomationExecutionLogCreate.mockResolvedValue({});
-
-      const { runAutoSchedulerManually } = await import('./auto-scheduler.js');
-      await runAutoSchedulerManually();
-
-      expect(mockToZonedTime).toHaveBeenCalledWith(expect.any(Date), 'UTC');
-    });
-  });
-
   describe('stashOnly default', () => {
     it('should apply stashOnly default when draft has null value', async () => {
       const now = new Date('2025-01-01T10:05:00Z');
       vi.setSystemTime(now);
-
-      mockToZonedTime.mockReturnValue(createZonedDate(10, 5));
 
       const mockDraft = {
         id: 'draft-1',
@@ -2956,7 +2126,7 @@ describe('auto-scheduler', () => {
         stashOnlyByDefault: true,
         autoAddToSaleQueue: false,
         saleQueuePresetId: null,
-        user: { id: 'user-1', timezone: 'UTC' },
+        user: { id: 'user-1' },
         scheduleRules: [
           {
             id: 'rule-1',
@@ -2973,7 +2143,6 @@ describe('auto-scheduler', () => {
 
       mockPrismaAutomationFindMany.mockResolvedValue([mockAutomation]);
       mockPrismaAutomationUpdateMany.mockResolvedValue({ count: 1 });
-      mockPrismaAutomationUpdate.mockResolvedValue({});
       mockPrismaDeviationFindMany.mockResolvedValue([mockDraft]);
 
       const mockTxUpdate = vi.fn().mockResolvedValue({ count: 1 });

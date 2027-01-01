@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { envFlag } from '@isekai/shared/env';
+import { envFlag, serverTimeZone } from '@isekai/shared/env';
 import { closeDatabase, prisma } from '@isekai/shared/db';
 import { closeRedis, pingRedis } from '@isekai/shared/redis';
 import {
@@ -15,8 +15,9 @@ import { queueRedis } from './lib/queue-redis.js';
 import { waitForWork } from './lib/running-jobs.js';
 import { startThumbnailReconciler, stopThumbnailReconciler } from './jobs/thumbnail-reconciler.js';
 
-// Fail at startup, not on the first job, if an on/off setting cannot be read.
+// Fail at startup, not on the first job, if a setting cannot be read.
 envFlag('S3_FORCE_PATH_STYLE', false);
+serverTimeZone();
 
 const SERVICE = 'isekai-media-worker';
 const port = parseInt(process.env.MEDIA_HEALTH_PORT || '8001', 10);
