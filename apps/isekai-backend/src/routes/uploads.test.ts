@@ -46,6 +46,8 @@ vi.mock('../queues/thumbnails.js', () => ({
   queueThumbnailGenerationNonFatal: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock('../lib/stash-copy.js', () => ({ syncStashItem: vi.fn() }));
+
 vi.mock('../lib/deviation-files.js', () => ({
   deleteStoredDeviationFiles: vi.fn().mockResolvedValue(undefined),
 }));

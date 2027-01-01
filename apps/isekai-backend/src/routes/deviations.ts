@@ -22,7 +22,7 @@ import { AppError } from '../middleware/error.js';
 import { cancelScheduledDeviation } from '../queues/deviation-publisher.js';
 import { scheduleRateLimit, batchRateLimit } from '../middleware/rate-limit.js';
 import type { DeviationStatus, MatureLevel, UploadMode } from '../db/index.js';
-import { deleteStoredDeviationFiles, serializeDeviationFiles } from '../lib/deviation-files.js';
+import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
 import {
   batchOutcome,
@@ -33,9 +33,17 @@ import {
   reschedulePost,
   runBatch,
   schedulePost,
+  serializeDeviation,
   withFiles,
 } from '../lib/deviation-actions.js';
 import type { DeviationWithFiles } from '../lib/deviation-actions.js';
+import { confirmLive, publishAgain } from '../lib/live-answers.js';
+import {
+  assertNotInBrowser,
+  changesStashCopy,
+  markStashOutdated,
+  syncStashItem,
+} from '../lib/stash-copy.js';
 
 const router = Router();
 
@@ -98,16 +106,9 @@ router.get('/', async (req, res) => {
   ]);
 
   // Transform to match frontend types
-  const transformedDeviations = userDeviations.map((deviation) => ({
-    ...deviation,
-    files: serializeDeviationFiles(deviation.files),
-    scheduledAt: deviation.scheduledAt?.toISOString() ?? null,
-    actualPublishAt: deviation.actualPublishAt?.toISOString() ?? null,
-    publishedAt: deviation.publishedAt?.toISOString() ?? null,
-    lastRetryAt: deviation.lastRetryAt?.toISOString() ?? null,
-    createdAt: deviation.createdAt.toISOString(),
-    updatedAt: deviation.updatedAt.toISOString(),
-  }));
+  const transformedDeviations = userDeviations.map((deviation) =>
+    serializeDeviation(deviation, deviation.files)
+  );
 
   res.json({ deviations: transformedDeviations, total });
 });
@@ -126,16 +127,7 @@ router.get('/:id', async (req, res) => {
     throw new AppError(404, 'Deviation not found');
   }
 
-  res.json({
-    ...deviation,
-    files: serializeDeviationFiles(deviation.files),
-    scheduledAt: deviation.scheduledAt?.toISOString() ?? null,
-    actualPublishAt: deviation.actualPublishAt?.toISOString() ?? null,
-    publishedAt: deviation.publishedAt?.toISOString() ?? null,
-    lastRetryAt: deviation.lastRetryAt?.toISOString() ?? null,
-    createdAt: deviation.createdAt.toISOString(),
-    updatedAt: deviation.updatedAt.toISOString(),
-  });
+  res.json(serializeDeviation(deviation, deviation.files));
 });
 
 // Create deviation
@@ -208,9 +200,24 @@ router.patch('/:id', async (req, res) => {
     );
   }
 
-  const updated = await prisma.deviation.update({
-    where: { id },
-    data: { ...data, updatedAt: new Date() },
+  // The publisher works with the version it has read, so this edit would be lost
+  if (deviation.executionLockId) {
+    throw new AppError(409, 'This post is being published right now. Try again in a few minutes.');
+  }
+
+  const isStashCopyOutdated = changesStashCopy(deviation, data);
+  if (isStashCopyOutdated) await assertNotInBrowser(id);
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const edited = await tx.deviation.updateMany({
+      where: { id, status: deviation.status, executionLockId: null },
+      data: { ...data, updatedAt: new Date() },
+    });
+    if (edited.count === 0) {
+      throw new AppError(409, 'This post changed or started publishing. Refresh and try again.');
+    }
+    if (isStashCopyOutdated) await markStashOutdated(tx, id);
+    return tx.deviation.findUniqueOrThrow({ where: { id } });
   });
 
   res.json({
@@ -279,6 +286,24 @@ router.post('/:id/cancel', async (req, res) => {
   res.json(await cancelPost(deviation));
 });
 
+const fileIdSchema = z.string().min(1).optional();
+const confirmLiveSchema = z.object({ url: z.string().min(1).max(500), fileId: fileIdSchema });
+const publishAgainSchema = z.object({ fileId: fileIdSchema });
+
+// "It is live": the artist found a post that may already be live, and gives its link
+router.post('/:id/confirm-live', scheduleRateLimit, async (req, res) => {
+  const { url, fileId } = confirmLiveSchema.parse(req.body);
+  const deviation = await findOwnDeviation(req.params.id, req.user!.id);
+  res.json(await confirmLive(deviation, url, fileId));
+});
+
+// "Publish again": the artist checked that a post that may already be live is not
+router.post('/:id/publish-again', scheduleRateLimit, async (req, res) => {
+  const { fileId } = publishAgainSchema.parse(req.body ?? {});
+  const deviation = await findOwnDeviation(req.params.id, req.user!.id);
+  res.json(await publishAgain(deviation, fileId));
+});
+
 // Reorder deviation files
 router.patch('/:id/files/reorder', async (req, res) => {
   const { id } = req.params;
@@ -304,6 +329,7 @@ router.patch('/:id/files/reorder', async (req, res) => {
       data: { sortOrder: i },
     });
   }
+  await syncStashItem(id);
 
   res.json({ success: true });
 });

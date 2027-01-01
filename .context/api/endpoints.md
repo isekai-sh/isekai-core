@@ -235,6 +235,10 @@
 **Body:** Partial deviation object. `scheduledAt` is refused with `400`; send the date to
 `/schedule`, or to `/reschedule` if the deviation is already scheduled.
 
+Changing what was sent to Sta.sh (title, description, maturity and similar) marks that copy as
+outdated. The same Sta.sh item is overwritten before it is used again, and dry runs for
+subscribers start over. `409` while the publisher or the browser works with the post.
+
 **Response:** Updated deviation object.
 
 ### DELETE /api/deviations/:id
@@ -295,7 +299,54 @@
 
 **Description:** Cancel scheduled deviation.
 
-**Response:** Deviation moved back to `draft` status. `409` if it is being published.
+**Response:** Deviation moved back to `draft` status. `409` if it is being published. A deviation
+that may already be live becomes `failed` instead.
+
+### Deviations that may already be live
+
+If DeviantArt does not confirm a publish call, the file's `publishState` is `started` or
+`unknown`, and every deviation response has `mayBeLive: true`. Scheduling, rescheduling and
+publishing then answer `409`, also in the batch routes, and automations skip it. The publisher
+looks in the gallery for about 15 minutes. If it finds nothing certain, the deviation becomes
+`failed` and waits for one of these two answers.
+
+### POST /api/deviations/:id/confirm-live
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** "It is live." Saves the link and sends nothing.
+
+**Body:** `fileId` is only required if several files are `started` or `unknown`.
+
+```json
+{
+  "url": "https://www.deviantart.com/name/art/title-123",
+  "fileId": "file-uuid"
+}
+```
+
+**Response:** Updated deviation: `published` once all its files are live, otherwise `failed`, with
+`mayBeLive: true` if another file still needs an answer.
+
+### POST /api/deviations/:id/publish-again
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** "Publish again." Uploads the file again and publishes the deviation now, without
+the files that are already live.
+
+**Body:** `{}`, or `{ "fileId": "file-uuid" }` as above.
+
+**Response:** Updated deviation with `status: "publishing"`, or `failed` with `mayBeLive: true` if
+another file still needs an answer.
+
+**Errors of both:** `400` for a bad link or a missing `fileId`, `404` for an unknown deviation or
+file, `409` if nothing waits for an answer, it is still being checked, it was just answered, or
+the link belongs to another deviation.
 
 ### POST /api/deviations/batch-\*
 

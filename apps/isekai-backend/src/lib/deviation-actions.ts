@@ -15,7 +15,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { markFailed, returnToDraft } from '@isekai/shared';
+import {
+  MAY_BE_LIVE_MESSAGE,
+  markFailed,
+  mayBeLive,
+  NO_FILE_MAY_BE_LIVE,
+  returnToDraft,
+} from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import type { Deviation, Prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
@@ -69,9 +75,11 @@ function scheduleFields(scheduledAt: Date) {
   };
 }
 
-function serializeDeviation(deviation: Deviation, files: DeviationWithFiles['files']) {
+export function serializeDeviation(deviation: Deviation, files: DeviationWithFiles['files']) {
   return {
     ...deviation,
+    // A file's publish call got no clear answer, so the artist has to say what happened
+    mayBeLive: mayBeLive(files),
     files: serializeDeviationFiles(files),
     scheduledAt: deviation.scheduledAt?.toISOString() ?? null,
     actualPublishAt: deviation.actualPublishAt?.toISOString() ?? null,
@@ -85,7 +93,8 @@ function serializeDeviation(deviation: Deviation, files: DeviationWithFiles['fil
 /** Update a post only if it is still in the state it was read in and not publishing. */
 async function updateUnlessChanged(
   deviation: DeviationWithFiles,
-  data: Prisma.DeviationUncheckedUpdateManyInput
+  data: Prisma.DeviationUncheckedUpdateManyInput,
+  condition: Prisma.DeviationWhereInput = {}
 ): Promise<Deviation> {
   const updated = await prisma.deviation.updateMany({
     where: {
@@ -94,6 +103,7 @@ async function updateUnlessChanged(
       status: deviation.status,
       executionLockId: null,
       ...(deviation.status === 'draft' ? { scheduledAt: null } : {}),
+      ...condition,
     },
     data: { ...data, updatedAt: new Date() },
   });
@@ -112,6 +122,13 @@ function assertScheduled(deviation: DeviationWithFiles, action: string) {
   }
   if (deviation.status !== 'scheduled') {
     throw new AppError(400, `Only scheduled deviations can be ${action}`);
+  }
+}
+
+/** Everything that can publish a post asks this first. Only the artist's answer clears it. */
+function assertNotMaybeLive(deviation: DeviationWithFiles) {
+  if (mayBeLive(deviation.files)) {
+    throw new AppError(409, MAY_BE_LIVE_MESSAGE);
   }
 }
 
@@ -147,10 +164,15 @@ export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: D
   if (deviation.status !== 'draft' && deviation.status !== 'failed') {
     throw new AppError(400, 'Only drafts and failed deviations can be scheduled');
   }
+  assertNotMaybeLive(deviation);
   assertHasFiles(deviation);
 
   const fields = scheduleFields(scheduledAt);
-  const updated = await updateUnlessChanged(deviation, { status: 'scheduled', ...fields });
+  const updated = await updateUnlessChanged(
+    deviation,
+    { status: 'scheduled', ...fields },
+    NO_FILE_MAY_BE_LIVE
+  );
 
   try {
     await scheduleDeviation(
@@ -173,6 +195,7 @@ export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: D
 
 export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt: Date) {
   assertScheduled(deviation, 'rescheduled');
+  assertNotMaybeLive(deviation);
 
   // Remove the job before saving the new date. In the other order, a failure here
   // would leave the old job to publish at the old time.
@@ -184,7 +207,7 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
   }
 
   const fields = scheduleFields(scheduledAt);
-  const updated = await updateUnlessChanged(deviation, fields);
+  const updated = await updateUnlessChanged(deviation, fields, NO_FILE_MAY_BE_LIVE);
 
   try {
     await scheduleDeviation(
@@ -204,7 +227,11 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
 export async function cancelPost(deviation: DeviationWithFiles) {
   assertScheduled(deviation, 'canceled');
 
-  const updated = await updateUnlessChanged(deviation, returnToDraft());
+  // As a draft it would look safe to publish again
+  const updated = await updateUnlessChanged(
+    deviation,
+    mayBeLive(deviation.files) ? markFailed(MAY_BE_LIVE_MESSAGE) : returnToDraft()
+  );
 
   try {
     await cancelScheduledDeviation(deviation.id);
@@ -224,17 +251,22 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
   if (!['draft', 'scheduled', 'failed'].includes(deviation.status)) {
     throw new AppError(400, `Deviation cannot be published (status: ${deviation.status})`);
   }
+  assertNotMaybeLive(deviation);
   assertHasFiles(deviation);
 
   // Dated now, so past-due recovery finds the post if its job is lost.
   const now = new Date();
-  await updateUnlessChanged(deviation, {
-    status: 'publishing',
-    scheduledAt: now,
-    actualPublishAt: now,
-    jitterSeconds: 0,
-    retryCount: 0,
-  });
+  await updateUnlessChanged(
+    deviation,
+    {
+      status: 'publishing',
+      scheduledAt: now,
+      actualPublishAt: now,
+      jitterSeconds: 0,
+      retryCount: 0,
+    },
+    NO_FILE_MAY_BE_LIVE
+  );
 
   try {
     await publishDeviationNow(deviation.id, deviation.userId, deviation.uploadMode);
