@@ -1093,6 +1093,8 @@ export interface InstanceUser {
   role: 'admin' | 'member';
   createdAt: string;
   lastLoginAt: string | null;
+  /** Posts of this member that may already be live. Removing the member deletes their originals. */
+  mayBeLiveCount: number;
 }
 
 export interface InstanceInfo {
@@ -1137,12 +1139,13 @@ export interface AccountHealth {
 
 export const admin = {
   getTeam: () => request<{ users: InstanceUser[] }>('/admin/team'),
-  removeTeamMember: (id: string) =>
+  /** `mayBeLive`: the admin was warned about posts that may already be live. */
+  removeTeamMember: (id: string, { mayBeLive = false }: { mayBeLive?: boolean } = {}) =>
     request<{
       success: boolean;
       message: string;
       cleanup: { jobsCancelled: number; filesQueued: number; cacheKeysDeleted: number } | null;
-    }>(`/admin/team/${id}`, { method: 'DELETE' }),
+    }>(`/admin/team/${id}${mayBeLive ? '?mayBeLive=true' : ''}`, { method: 'DELETE' }),
   getInstance: () => request<InstanceInfo>('/admin/instance'),
   getAccountHealth: () =>
     request<{ checkedAt: string; accounts: AccountHealth[] }>('/admin/account-health'),

@@ -34,6 +34,7 @@ import {
 import { useAuthStore } from '@/stores/auth';
 import { admin, type AccountHealth, type InstanceUser, type InstanceInfo } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { errorText } from '@/hooks/useFailedActions';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import {
@@ -176,13 +177,16 @@ export function Settings() {
     }
   }
 
-  async function handleRemoveMember(memberId: string, username: string) {
-    setRemovingMemberId(memberId);
+  async function handleRemoveMember(member: InstanceUser) {
+    setRemovingMemberId(member.id);
     try {
-      const result = await admin.removeTeamMember(memberId);
+      // The dialog has shown the warning if there are such posts
+      const result = await admin.removeTeamMember(member.id, {
+        mayBeLive: member.mayBeLiveCount > 0,
+      });
       toast({
         title: 'Member Removed',
-        description: `${username} has been removed. ${result.cleanup?.jobsCancelled || 0} jobs cancelled, ${result.cleanup?.filesQueued || 0} files queued for cleanup.`,
+        description: `${member.daUsername} has been removed. ${result.cleanup?.jobsCancelled || 0} jobs cancelled, ${result.cleanup?.filesQueued || 0} files queued for cleanup.`,
       });
       // Refresh the team list
       await fetchTeamMembers();
@@ -190,9 +194,11 @@ export function Settings() {
     } catch (error) {
       toast({
         title: 'Error',
-        description: 'Failed to remove team member',
+        description: errorText(error),
         variant: 'destructive',
       });
+      // So that the dialog warns about posts that came up since
+      await fetchTeamMembers();
     } finally {
       setRemovingMemberId(null);
     }
@@ -544,11 +550,18 @@ export function Settings() {
                                   pending jobs, queue their files for deletion, and remove all their
                                   data from this instance. This action cannot be undone.
                                 </AlertDialogDescription>
+                                {member.mayBeLiveCount > 0 && (
+                                  <p role="alert" className="text-sm text-destructive">
+                                    {member.mayBeLiveCount === 1
+                                      ? '1 of their posts may already be live on DeviantArt. Check it first: if it is not live, this deletes the only original image.'
+                                      : `${member.mayBeLiveCount} of their posts may already be live on DeviantArt. Check them first: if one is not live, this deletes its only original image.`}
+                                  </p>
+                                )}
                               </AlertDialogHeader>
                               <AlertDialogFooter>
                                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                                 <AlertDialogAction
-                                  onClick={() => handleRemoveMember(member.id, member.daUsername)}
+                                  onClick={() => handleRemoveMember(member)}
                                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                                 >
                                   Remove Member

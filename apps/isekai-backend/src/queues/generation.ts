@@ -49,6 +49,14 @@ export async function queueGenerationRun(runId: string): Promise<void> {
   await generationQueue.add('dispatch', { runId }, { jobId });
 }
 
+/** @returns false if the run has no job */
+export async function cancelGenerationRun(runId: string): Promise<boolean> {
+  const job = await generationQueue.getJob(`generation-${runId}`);
+  if (!job) return false;
+  await job.remove();
+  return true;
+}
+
 export async function queueGenerationRunNonFatal(runId: string): Promise<void> {
   try {
     await Promise.race([

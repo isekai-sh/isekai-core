@@ -23,6 +23,9 @@ import { Pool } from 'pg';
 
 const PgSession = connectPgSimple(session);
 
+/** The pool of each Postgres store, which the store itself keeps private. */
+const postgresPools = new WeakMap<session.Store, Pool>();
+
 // Timeout for Redis connection attempt
 const REDIS_CONNECT_TIMEOUT_MS = 5000;
 
@@ -144,10 +147,33 @@ function createPostgresStore(): session.Store {
     ttl: 60 * 60 * 24 * 7, // 7 days (matches cookie maxAge)
   });
 
+  postgresPools.set(store, pool);
+
   // Set env var for health checks
   process.env.SESSION_STORE_TYPE = 'postgres';
 
   return store;
+}
+
+/** End all sessions of a user, in whichever store is in use. */
+export async function endUserSessions(store: session.Store, userId: string): Promise<void> {
+  const pool = postgresPools.get(store);
+  if (pool) {
+    await pool.query(`DELETE FROM "session" WHERE "sess"->>'userId' = $1`, [userId]);
+    return;
+  }
+  if (!store.all) throw new Error('This session store cannot list its sessions');
+
+  const sessions = await new Promise<(session.SessionData & { id: string })[]>(
+    (resolve, reject) => {
+      store.all!((error, found) => (error ? reject(error) : resolve((found ?? []) as never)));
+    }
+  );
+  for (const { id } of sessions.filter((entry) => entry.userId === userId)) {
+    await new Promise<void>((resolve, reject) => {
+      store.destroy(id, (error) => (error ? reject(error) : resolve()));
+    });
+  }
 }
 
 /**

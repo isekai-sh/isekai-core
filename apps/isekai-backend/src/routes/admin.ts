@@ -20,7 +20,8 @@ import { prisma } from '../db/index.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { logger } from '../lib/logger.js';
 import { env } from '../lib/env.js';
-import { cleanupUserData } from '../lib/user-cleanup.js';
+import { countMayBeLivePosts, removeMember } from '../lib/user-cleanup.js';
+import { AppError } from '../middleware/error.js';
 
 const router = Router();
 
@@ -31,9 +32,10 @@ router.use(requireAdmin);
 // GET /api/admin/team - List all team members
 router.get('/team', async (req, res) => {
   try {
-    const users = await prisma.instanceUser.findMany({
-      orderBy: { createdAt: 'asc' },
-    });
+    const [users, mayBeLive] = await Promise.all([
+      prisma.instanceUser.findMany({ orderBy: { createdAt: 'asc' } }),
+      countMayBeLivePosts(),
+    ]);
 
     res.json({
       users: users.map((user) => ({
@@ -44,6 +46,8 @@ router.get('/team', async (req, res) => {
         role: user.role,
         createdAt: user.createdAt.toISOString(),
         lastLoginAt: user.lastLoginAt?.toISOString() || null,
+        // Removing the member deletes the only original if one of these is not live
+        mayBeLiveCount: mayBeLive.get(user.daUserId) ?? 0,
       })),
     });
   } catch (error) {
@@ -106,7 +110,8 @@ router.get('/account-health', async (_req, res) => {
   }
 });
 
-// DELETE /api/admin/team/:id - Remove a team member (with full cleanup)
+// DELETE /api/admin/team/:id - Remove a team member with all their data. `mayBeLive=true` says
+// that the admin was warned about posts that may already be live.
 router.delete('/team/:id', async (req, res) => {
   try {
     const instanceUser = await prisma.instanceUser.findUnique({
@@ -114,51 +119,46 @@ router.delete('/team/:id', async (req, res) => {
     });
 
     if (!instanceUser) {
-      return res.status(404).json({ error: 'User not found' });
+      throw new AppError(404, 'User not found');
     }
 
     if (instanceUser.role === 'admin') {
-      return res.status(400).json({ error: 'Cannot remove admin' });
+      throw new AppError(400, 'Cannot remove admin');
     }
 
-    // Find the linked DA User record
-    const user = await prisma.user.findUnique({
-      where: { deviantartId: instanceUser.daUserId },
+    const cleanup = await removeMember(instanceUser, {
+      isWarned: req.query.mayBeLive === 'true',
+      sessionStore: req.sessionStore,
     });
-
-    let cleanupResult = null;
-    if (user) {
-      // Full cleanup: cancel jobs, queue storage cleanup, clear cache, delete user
-      cleanupResult = await cleanupUserData(user.id);
-    }
-
-    // Remove instance user record
-    await prisma.instanceUser.delete({ where: { id: req.params.id } });
 
     logger.info('Team member removed', {
       instanceUserId: req.params.id,
       daUsername: instanceUser.daUsername,
       removedBy: req.session.userId,
-      cleanup: cleanupResult,
+      cleanup,
     });
 
     res.json({
       success: true,
       message: 'Member removed and data cleaned up',
-      cleanup: cleanupResult
+      cleanup: cleanup
         ? {
-            jobsCancelled: cleanupResult.jobsCancelled,
-            filesQueued: cleanupResult.filesQueued,
-            cacheKeysDeleted: cleanupResult.cacheKeysDeleted,
+            jobsCancelled: cleanup.jobsCancelled,
+            filesQueued: cleanup.filesQueued,
+            cacheKeysDeleted: cleanup.cacheKeysDeleted,
           }
         : null,
     });
   } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message, message: error.message });
+    }
     logger.error('Failed to remove team member', {
       id: req.params.id,
-      error,
+      error: error instanceof Error ? error.message : String(error),
     });
-    res.status(500).json({ error: 'Failed to remove team member' });
+    const message = 'Failed to remove team member. Try again.';
+    res.status(500).json({ error: message, message });
   }
 });
 

@@ -84,10 +84,13 @@ async function runAutoScheduler(): Promise<void> {
         await processAutomation(automation as AutomationWithRelations);
       } catch (error) {
         console.error(`[Auto-Scheduler] Failed to process automation ${automation.id}:`, error);
+        // Fails if the automation was deleted meanwhile. The others still have to run.
         await logExecution(
           automation.id,
           0,
           error instanceof Error ? error.message : 'Unknown error'
+        ).catch((logError) =>
+          console.error(`[Auto-Scheduler] Could not log ${automation.id}:`, logError)
         );
       }
     }

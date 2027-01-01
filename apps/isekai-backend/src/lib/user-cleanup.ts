@@ -15,76 +15,146 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { FILE_MAY_BE_LIVE, notBeingPublished } from '@isekai/shared';
+import { deletePosts } from '@isekai/shared/storage';
+import type { Store } from 'express-session';
+import type { Redis } from 'ioredis';
 import { prisma } from '../db/index.js';
-import { logger } from './logger.js';
-import { deviationPublisherQueue } from '../queues/deviation-publisher.js';
-import { deleteStoredDeviationFiles } from './deviation-files.js';
-import { RedisClientManager } from './redis-client.js';
+import type { Prisma } from '../db/index.js';
+import { AppError } from '../middleware/error.js';
+import { cancelScheduledDeviation } from '../queues/deviation-publisher.js';
+import { cancelGenerationRun } from '../queues/generation.js';
+import { afterCommit } from './after-commit.js';
 import { CACHE_PREFIX, CACHE_VERSION, CacheNamespace } from './cache-keys.js';
+import { logger } from './logger.js';
+import { RedisClientManager } from './redis-client.js';
+import { endUserSessions } from './session-store.js';
+
+type Tx = Prisma.TransactionClient;
 
 export interface CleanupResult {
   userId: string;
   jobsCancelled: number;
   filesQueued: number;
   cacheKeysDeleted: number;
-  success: boolean;
-  error?: string;
 }
 
-/**
- * Cancel all pending/delayed jobs for a specific user.
- * Must be called BEFORE deleting user to prevent orphaned jobs.
- */
-async function cancelUserJobs(userId: string): Promise<number> {
-  // Get all deviations for this user
-  const deviations = await prisma.deviation.findMany({
-    where: { userId },
-    select: { id: true },
+/** A large account takes longer than the 5 seconds Prisma allows by default. */
+const REMOVAL_TIMEOUT = { maxWait: 10_000, timeout: 5 * 60_000 };
+const MAX_TRIES = 3;
+
+const mayBeLivePosts = { files: { some: FILE_MAY_BE_LIVE } };
+
+/** How many posts of each account may already be live, by DeviantArt id. */
+export async function countMayBeLivePosts(): Promise<Map<string, number>> {
+  const users = await prisma.user.findMany({
+    select: {
+      deviantartId: true,
+      _count: { select: { deviations: { where: mayBeLivePosts } } },
+    },
   });
+  return new Map(users.map((user) => [user.deviantartId, user._count.deviations]));
+}
 
-  let cancelled = 0;
+const posts = (count: number) => (count === 1 ? '1 post' : `${count} posts`);
 
-  // Cancel jobs in all states: waiting, delayed, active
-  for (const deviation of deviations) {
-    const jobId = `publish-${deviation.id}`;
-
-    try {
-      const job = await deviationPublisherQueue.getJob(jobId);
-      if (job) {
-        const state = await job.getState();
-
-        if (state === 'active') {
-          // Job is currently running - mark deviation for cleanup
-          await prisma.deviation.update({
-            where: { id: deviation.id },
-            data: { status: 'failed', errorMessage: 'User removed from instance' },
-          });
-          logger.warn('Job active during cleanup, marked as failed', {
-            jobId,
-            deviationId: deviation.id,
-          });
-        } else {
-          // Job is waiting/delayed - remove it
-          await job.remove();
-          cancelled++;
-        }
-      }
-    } catch (error) {
-      logger.error('Failed to cancel job', {
-        jobId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+async function assertRemovable(tx: Tx, userId: string, isWarned: boolean): Promise<void> {
+  const total = await tx.deviation.count({ where: { userId } });
+  const resting = await tx.deviation.count({ where: { userId, ...notBeingPublished() } });
+  if (total > resting) {
+    throw new AppError(
+      409,
+      `This member has ${posts(total - resting)} being published right now. Try again in a few minutes.`
+    );
   }
 
-  return cancelled;
+  const uncertain = await tx.deviation.count({ where: { userId, ...mayBeLivePosts } });
+  if (uncertain > 0 && !isWarned) {
+    throw new AppError(
+      409,
+      `This member has ${posts(uncertain)} that may already be live on DeviantArt. Check first: removing the member also deletes the original images.`
+    );
+  }
 }
 
-/**
- * Clear all Redis cache keys for a user
- */
+/** Every record of a user, in an order that each foreign key allows. */
+async function deleteUserRecords(tx: Tx, userId: string): Promise<number> {
+  const owned = { where: { userId } };
+
+  // Before the price presets they point at
+  await tx.saleQueue.deleteMany(owned);
+  await tx.subscriptionQueue.deleteMany(owned);
+  const { files } = await deletePosts(tx, { userId });
+  await tx.automation.deleteMany(owned); // With rules, default values and logs
+  await tx.pricePreset.deleteMany(owned);
+
+  // Runs before their stored workflows, recipes before their connections
+  await tx.generationRun.deleteMany(owned);
+  await tx.generationWorkflow.deleteMany(owned);
+  await tx.generationRecipe.deleteMany(owned);
+  await tx.comfyConnection.deleteMany(owned);
+
+  await tx.galleryCache.deleteMany(owned);
+  await tx.browseCache.deleteMany(owned);
+  await tx.noteFolder.deleteMany(owned); // With the labels put on them
+  await tx.noteLabel.deleteMany(owned);
+  await tx.noteTemplate.deleteMany(owned);
+  await tx.template.deleteMany(owned);
+  await tx.apiKey.deleteMany(owned);
+  await tx.adminRole.deleteMany(owned);
+
+  await tx.user.delete({ where: { id: userId } });
+  return files;
+}
+
+async function removeRecords(tx: Tx, member: { id: string; daUserId: string }, isWarned: boolean) {
+  // Stops all new work of this account first: nothing can be created for a user whose row is
+  // locked, and no worker can take a locked post. What waits finds the account gone.
+  const [user] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "users" WHERE "deviantart_id" = ${member.daUserId} FOR UPDATE
+  `;
+
+  let removed = null;
+  if (user) {
+    await tx.$queryRaw`
+      SELECT "id" FROM "deviations" WHERE "user_id" = ${user.id} ORDER BY "id" FOR UPDATE
+    `;
+    await assertRemovable(tx, user.id, isWarned);
+
+    const queued = await tx.deviation.findMany({
+      where: { userId: user.id, status: { in: ['scheduled', 'uploading', 'publishing'] } },
+      select: { id: true },
+    });
+    const runs = await tx.generationRun.findMany({
+      where: { userId: user.id, status: 'queued' },
+      select: { id: true },
+    });
+    removed = {
+      userId: user.id,
+      files: await deleteUserRecords(tx, user.id),
+      postIds: queued.map((post) => post.id),
+      runIds: runs.map((run) => run.id),
+    };
+  }
+
+  const members = await tx.instanceUser.deleteMany({
+    where: { id: member.id, role: { not: 'admin' } },
+  });
+  if (members.count === 0) {
+    throw new AppError(409, 'This member was changed or removed meanwhile. Refresh and try again.');
+  }
+  return removed;
+}
+
+/** Two transactions waited for each other and Postgres undid this one. */
+function isDeadlock(error: unknown): boolean {
+  const { code, message } = error as { code?: string; message?: string };
+  return code === 'P2034' || /40P01|deadlock detected/i.test(message ?? '');
+}
+
+/** Redis cache of one user */
 async function clearUserRedisCache(userId: string): Promise<number> {
-  const redis = await RedisClientManager.getClient();
+  const redis: Redis | null = await RedisClientManager.getClient();
   if (!redis) return 0;
 
   const namespaces = [
@@ -95,83 +165,59 @@ async function clearUserRedisCache(userId: string): Promise<number> {
     CacheNamespace.DEVIATION,
   ];
 
-  let totalDeleted = 0;
-
+  let deleted = 0;
   for (const namespace of namespaces) {
-    const pattern = `${CACHE_PREFIX}:${CACHE_VERSION}:${namespace}:user:${userId}:*`;
-
-    try {
-      const keys = await redis.keys(pattern);
-      if (keys.length > 0) {
-        await redis.del(...keys);
-        totalDeleted += keys.length;
-      }
-    } catch (error) {
-      logger.error('Failed to clear cache keys', {
-        pattern,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const keys = await redis.keys(`${CACHE_PREFIX}:${CACHE_VERSION}:${namespace}:user:${userId}:*`);
+    if (keys.length > 0) deleted += await redis.del(...keys);
   }
-
-  return totalDeleted;
+  return deleted;
 }
 
 /**
- * Full cleanup when a team member is kicked.
- * Order matters:
- * 1. Cancel pending jobs (prevent new work)
- * 2. Queue storage cleanup (async file deletion)
- * 3. Clear Redis cache
- * 4. Delete User record (cascades DB records)
+ * Remove a team member and everything of their account.
+ *
+ * All records go in one transaction, so a failure leaves the account complete, with its
+ * images. Jobs, sessions and caches are cleared after that. They are useless without the
+ * account, so a failure there is only logged.
+ *
+ * @returns null if the member had no account data
  */
-export async function cleanupUserData(userId: string): Promise<CleanupResult> {
-  const result: CleanupResult = {
-    userId,
-    jobsCancelled: 0,
-    filesQueued: 0,
-    cacheKeysDeleted: 0,
-    success: false,
-  };
-
-  try {
-    logger.info('Starting user cleanup', { userId });
-
-    // 1. Cancel all pending jobs for this user
-    const cancelledJobs = await cancelUserJobs(userId);
-    result.jobsCancelled = cancelledJobs;
-    logger.info('Cancelled pending jobs', { userId, count: cancelledJobs });
-
-    // 2. Delete storage objects before the user cascade removes their durable keys.
-    const deviations = await prisma.deviation.findMany({
-      where: { userId },
-      include: { files: { include: { variants: true } } },
-    });
-
-    const files = deviations.flatMap((deviation) => deviation.files);
-    await deleteStoredDeviationFiles(files);
-    result.filesQueued = files.length;
-    logger.info('Deleted user storage before database cascade', { userId, files: files.length });
-
-    // 3. Clear Redis cache for this user
-    const cacheDeleted = await clearUserRedisCache(userId);
-    result.cacheKeysDeleted = cacheDeleted;
-    logger.info('Cleared Redis cache', { userId, keys: cacheDeleted });
-
-    // 4. Delete User record (cascades: deviations, files, api keys, etc.)
-    await prisma.user.delete({
-      where: { id: userId },
-    });
-    logger.info('Deleted user record', { userId });
-
-    result.success = true;
-    return result;
-  } catch (error) {
-    logger.error('User cleanup failed', {
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    result.error = error instanceof Error ? error.message : 'Unknown error';
-    throw error;
+export async function removeMember(
+  member: { id: string; daUserId: string },
+  { isWarned, sessionStore }: { isWarned: boolean; sessionStore?: Store }
+): Promise<CleanupResult | null> {
+  let removed: Awaited<ReturnType<typeof removeRecords>>;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      removed = await prisma.$transaction(
+        (tx) => removeRecords(tx, member, isWarned),
+        REMOVAL_TIMEOUT
+      );
+      break;
+    } catch (error) {
+      if (!isDeadlock(error) || attempt === MAX_TRIES) throw error;
+      logger.warn('Member removal met other work of the account, trying again', { attempt });
+    }
   }
+  if (!removed) return null;
+  const { userId, files, postIds, runIds } = removed;
+
+  let jobsCancelled = 0;
+  await afterCommit('cancel the jobs of a removed member', async () => {
+    for (const id of postIds) {
+      // One that just started cannot be removed. It finds no post and ends.
+      if (await cancelScheduledDeviation(id).catch(() => false)) jobsCancelled++;
+    }
+    for (const id of runIds) {
+      if (await cancelGenerationRun(id).catch(() => false)) jobsCancelled++;
+    }
+  });
+  await afterCommit('end the sessions of a removed member', async () => {
+    if (sessionStore) await endUserSessions(sessionStore, userId);
+  });
+  const cacheKeysDeleted =
+    (await afterCommit('clear the cache of a removed member', () => clearUserRedisCache(userId))) ??
+    0;
+
+  return { userId, jobsCancelled, filesQueued: files, cacheKeysDeleted };
 }
