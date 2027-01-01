@@ -55,6 +55,7 @@ import {
 } from '../lib/post-actions.js';
 import { countTabs, listPostIds, listPosts } from '../lib/post-list.js';
 import { postDetail, postRowsByIds } from '../lib/post-row.js';
+import { accountsOf } from '../lib/session-accounts.js';
 import { AppError } from '../middleware/error.js';
 import { limitPosts } from '../middleware/rate-limit.js';
 
@@ -184,8 +185,7 @@ async function withOwnPost<T>(req: Request, work: () => Promise<T>): Promise<T> 
     return await work();
   } catch (error) {
     if (!(error instanceof AppError) || error.statusCode !== 404) throw error;
-    const session = req.session as unknown as { accounts?: { userId: string }[] } | undefined;
-    const others = (session?.accounts ?? [])
+    const others = accountsOf(req.session)
       .map(({ userId }) => userId)
       .filter((userId) => userId !== req.user!.id);
     if (others.length === 0) throw error;
