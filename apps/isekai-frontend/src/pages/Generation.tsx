@@ -12,7 +12,7 @@
  * GNU Affero General Public License for more details.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -27,6 +27,7 @@ import {
 import { formatNextRun } from '@/lib/automation-utils';
 import { serverTimeZone } from '@/lib/timezone';
 import { describeSchedule } from '@isekai/shared/schedule';
+import { ErrorState } from '@/components/ErrorState';
 import {
   ComfyConnectionDialog,
   type ComfyConnectionInput,
@@ -135,6 +136,8 @@ export function Generation() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [availableStock, setAvailableStock] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const hasLoaded = useRef(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [recipeDialogOpen, setRecipeDialogOpen] = useState(false);
@@ -166,7 +169,14 @@ export function Generation() {
           setHistoryCursor(historyResponse.nextCursor);
           setHistoryHasMore(historyResponse.hasMore);
         }
+        hasLoaded.current = true;
+        setLoadError(null);
       } catch (error) {
+        // Nothing to show yet, so the page shows the error instead
+        if (!hasLoaded.current) {
+          setLoadError(error);
+          return;
+        }
         toast({
           title: 'Could not load Generation',
           description: messageFrom(error),
@@ -181,7 +191,7 @@ export function Generation() {
 
   useEffect(() => {
     void load(true, true);
-    const interval = window.setInterval(() => void load(false, false), 15_000);
+    const interval = window.setInterval(() => void load(false, !hasLoaded.current), 15_000);
     return () => window.clearInterval(interval);
   }, [load]);
 
@@ -417,6 +427,16 @@ export function Generation() {
       <div className="flex min-h-80 items-center justify-center">
         <Loader2 className="h-7 w-7 animate-spin text-primary" />
       </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <ErrorState
+        title="Generation could not be loaded"
+        error={loadError}
+        onRetry={() => load(true, true)}
+      />
     );
   }
 

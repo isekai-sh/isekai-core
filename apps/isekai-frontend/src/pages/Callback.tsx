@@ -17,6 +17,7 @@
 
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { takeRememberedPage } from '@/lib/return-to';
 import { useAuthStore } from '@/stores/auth';
 
 export function Callback() {
@@ -31,10 +32,14 @@ export function Callback() {
       return;
     }
 
-    // Fetch user data after OAuth callback
+    // Fetch user data after OAuth callback, then continue where the login interrupted
+    let isCurrent = true;
     fetchUser().then(() => {
-      navigate('/dashboard');
+      if (isCurrent) navigate(takeRememberedPage());
     });
+    return () => {
+      isCurrent = false;
+    };
   }, [searchParams, navigate, fetchUser]);
 
   return (

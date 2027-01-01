@@ -88,6 +88,16 @@ describe('rate-limit middleware', () => {
     await vi.resetModules();
   });
 
+  it('answers in the shape of every other error (M19)', async () => {
+    await import('./rate-limit.js');
+
+    const messages = mockRateLimit.mock.calls.map(([config]) => config.message);
+    expect(messages).toHaveLength(5);
+    for (const message of messages) {
+      expect(message).toEqual({ error: 'Too Many Requests', message: expect.any(String) });
+    }
+  });
+
   describe('comfyUIUploadLimiter', () => {
     it('should be configured correctly', async () => {
       const { comfyUIUploadLimiter } = await import('./rate-limit.js');
@@ -114,7 +124,10 @@ describe('rate-limit middleware', () => {
         expect.objectContaining({
           windowMs: 60 * 60 * 1000,
           max: 10,
-          message: 'Too many API key creation attempts',
+          message: {
+            error: 'Too Many Requests',
+            message: 'Too many new API keys. Try again in an hour.',
+          },
         })
       );
     });

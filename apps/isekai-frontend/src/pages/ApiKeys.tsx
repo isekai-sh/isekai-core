@@ -51,6 +51,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { apiKeys } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthStore } from '@/stores/auth';
 import { formatDistanceToNow } from 'date-fns';
@@ -68,7 +69,7 @@ export function ApiKeys() {
   const [deleteKeyId, setDeleteKeyId] = useState<string | null>(null);
 
   // Fetch API keys
-  const { data, isLoading } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['apiKeys'],
     queryFn: async () => {
       const result = await apiKeys.list();
@@ -155,7 +156,8 @@ export function ApiKeys() {
           <div>
             <h1 className="text-3xl font-bold">API Keys</h1>
             <p className="text-muted-foreground mt-1">
-              Manage API keys for ComfyUI integration ({activeKeys.length} active)
+              Manage API keys for ComfyUI integration
+              {data && ` (${activeKeys.length} active)`}
             </p>
           </div>
           <Button onClick={() => setShowCreateDialog(true)}>
@@ -178,6 +180,8 @@ export function ApiKeys() {
               <div className="flex items-center justify-center py-12">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
               </div>
+            ) : !data ? (
+              <ErrorState title="API keys could not be loaded" error={error} onRetry={refetch} />
             ) : keys.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground">
                 <Key className="h-12 w-12 mx-auto mb-4 opacity-50" />

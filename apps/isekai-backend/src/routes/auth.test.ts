@@ -101,14 +101,14 @@ describe('Auth Routes', () => {
     vi.clearAllMocks();
   });
 
-  async function callRoute(method: string, path: string, req: any, res: any) {
+  async function callRoute(method: string, path: string, req: any, res: any, next?: any) {
     const routes = (authRouter as any).stack;
     const route = routes.find(
       (r: any) => r.route?.path === path && r.route?.methods?.[method.toLowerCase()]
     );
     if (!route) throw new Error(`Route not found: ${method} ${path}`);
     const handler = route.route.stack[route.route.stack.length - 1].handle;
-    await handler(req, res);
+    await handler(req, res, next);
   }
 
   describe('GET /deviantart', () => {
@@ -874,7 +874,7 @@ describe('Auth Routes', () => {
       expect(res.json).toHaveBeenCalledWith({ success: true });
     });
 
-    it('should handle session destroy failure gracefully', async () => {
+    it('does not claim a logout when the session could not be ended', async () => {
       const sessionError = new Error('Destroy failed');
       const req = {
         session: {
@@ -886,11 +886,13 @@ describe('Auth Routes', () => {
         json: vi.fn(),
       };
 
-      await callRoute('post', '/logout', req, res);
+      const next = vi.fn();
 
-      expect(req.session.destroy).toHaveBeenCalled();
-      expect(res.clearCookie).toHaveBeenCalledWith('connect.sid');
-      expect(res.json).toHaveBeenCalledWith({ success: true });
+      await callRoute('post', '/logout', req, res, next);
+
+      expect(next).toHaveBeenCalledWith(sessionError);
+      expect(res.clearCookie).not.toHaveBeenCalled();
+      expect(res.json).not.toHaveBeenCalled();
     });
   });
 });

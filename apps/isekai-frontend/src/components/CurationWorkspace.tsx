@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
 import { curation, deviations, type CurationScope } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
 import { formatServerDateTime } from '@/lib/timezone';
 import type { Deviation } from '@isekai/shared';
 
@@ -66,18 +67,19 @@ export function CurationWorkspace({ onExit }: CurationWorkspaceProps) {
   const [filterBy, setFilterBy] = useState<'all' | 'has-tags' | 'no-tags'>('all');
 
   const queryKey = ['curation', scope] as const;
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
-    queryKey,
-    queryFn: ({ pageParam = 1 }) =>
-      scope === 'trash'
-        ? curation.trash({ page: pageParam, limit: PAGE_SIZE })
-        : curation.list({ scope, page: pageParam, limit: PAGE_SIZE }),
-    getNextPageParam: (lastPage, pages) => {
-      const loaded = pages.reduce((count, page) => count + page.deviations.length, 0);
-      return loaded < lastPage.total ? pages.length + 1 : undefined;
-    },
-    initialPageParam: 1,
-  });
+  const { data, error, isLoading, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    useInfiniteQuery({
+      queryKey,
+      queryFn: ({ pageParam = 1 }) =>
+        scope === 'trash'
+          ? curation.trash({ page: pageParam, limit: PAGE_SIZE })
+          : curation.list({ scope, page: pageParam, limit: PAGE_SIZE }),
+      getNextPageParam: (lastPage, pages) => {
+        const loaded = pages.reduce((count, page) => count + page.deviations.length, 0);
+        return loaded < lastPage.total ? pages.length + 1 : undefined;
+      },
+      initialPageParam: 1,
+    });
 
   const allItems = useMemo(
     () => data?.pages.flatMap((page) => page.deviations) || [],
@@ -356,6 +358,14 @@ export function CurationWorkspace({ onExit }: CurationWorkspaceProps) {
         {isLoading ? (
           <div className="flex h-full items-center justify-center">
             <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
+          </div>
+        ) : !data ? (
+          <div className="flex h-full">
+            <ErrorState
+              title={scope === 'trash' ? 'Trash could not be loaded' : 'Drafts could not be loaded'}
+              error={error}
+              onRetry={refetch}
+            />
           </div>
         ) : (
           <div className="flex h-full gap-4">

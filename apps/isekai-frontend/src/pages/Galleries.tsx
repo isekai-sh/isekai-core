@@ -33,6 +33,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { galleries } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
+import { galleryFolderKeys } from '@/lib/query-keys';
 import { PageWrapper, PageHeader, PageContent } from '@/components/ui/page-wrapper';
 import { GalleryCard } from '@/components/galleries/GalleryCard';
 import { SortableGalleryCard } from '@/components/galleries/SortableGalleryCard';
@@ -79,14 +81,22 @@ export function Galleries() {
   const queryClient = useQueryClient();
 
   // Infinite query for galleries - load all upfront for proper reordering
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading, isError, refetch } =
-    useInfiniteQuery({
-      queryKey: ['galleries'],
-      queryFn: ({ pageParam = 0 }) => galleries.list(pageParam, 100), // Load 100 at a time
-      getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
-      initialPageParam: 0,
-      staleTime: 5 * 60 * 1000, // Cache for 5 minutes
-    });
+  const {
+    data,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: galleryFolderKeys.pages,
+    queryFn: ({ pageParam = 0 }) => galleries.list(pageParam, 100), // Load 100 at a time
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
+    initialPageParam: 0,
+    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+  });
 
   const rawGalleryList = data?.pages.flatMap((page) => page.galleries) ?? [];
 
@@ -103,10 +113,11 @@ export function Galleries() {
 
   // Auto-load all galleries on mount for proper reordering
   useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && !isLoading) {
+    // After a failure only on request, or it would try again and again
+    if (hasNextPage && !isFetchingNextPage && !isLoading && !isError) {
       fetchNextPage();
     }
-  }, [hasNextPage, isFetchingNextPage, isLoading, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, isLoading, isError, fetchNextPage]);
 
   // Computed values for drag-and-drop (use displayGalleries after it's defined)
   const galleryIds = useMemo(
@@ -151,11 +162,11 @@ export function Galleries() {
     mutationFn: (folderIds: string[]) => galleries.reorderFolders(folderIds),
 
     onMutate: async (newOrder) => {
-      await queryClient.cancelQueries({ queryKey: ['galleries'] });
-      const previousData = queryClient.getQueryData(['galleries']);
+      await queryClient.cancelQueries({ queryKey: galleryFolderKeys.pages });
+      const previousData = queryClient.getQueryData(galleryFolderKeys.pages);
 
       // Optimistically update cache
-      queryClient.setQueryData<InfiniteData<any>>(['galleries'], (old) => {
+      queryClient.setQueryData<InfiniteData<any>>(galleryFolderKeys.pages, (old) => {
         if (!old) return old;
 
         const flatGalleries = old.pages.flatMap((p) => p.galleries ?? []);
@@ -178,7 +189,7 @@ export function Galleries() {
 
     onError: (err, newOrder, context) => {
       if (context?.previousData) {
-        queryClient.setQueryData(['galleries'], context.previousData);
+        queryClient.setQueryData(galleryFolderKeys.pages, context.previousData);
       }
       toast({
         title: 'Error',
@@ -188,7 +199,7 @@ export function Galleries() {
     },
 
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['galleries'] });
+      queryClient.invalidateQueries({ queryKey: galleryFolderKeys.all });
       toast({
         title: 'Success',
         description: 'Gallery order updated successfully.',
@@ -419,11 +430,8 @@ export function Galleries() {
               <Skeleton key={i} className="rounded-lg h-64" />
             ))}
           </div>
-        ) : isError ? (
-          <div className="text-center py-12">
-            <p className="text-muted-foreground mb-4">Failed to load galleries</p>
-            <Button onClick={() => refetch()}>Try again</Button>
-          </div>
+        ) : !data ? (
+          <ErrorState title="Galleries could not be loaded" error={error} onRetry={refetch} />
         ) : galleryList.length === 0 ? (
           <div className="text-center py-16">
             <div className="inline-flex h-16 w-16 items-center justify-center rounded-full bg-muted mb-4">
@@ -473,6 +481,15 @@ export function Galleries() {
               <GalleryCard key={gallery.folderid} gallery={gallery} />
             ))}
           </div>
+        )}
+
+        {data && isError && (
+          <ErrorState
+            compact
+            title="The list may be incomplete or out of date"
+            error={error}
+            onRetry={refetch}
+          />
         )}
 
         {/* Load more trigger */}

@@ -35,154 +35,7 @@ import type {
   CreateApiKeyResponse,
   DashboardOverviewResponse,
 } from '@isekai/shared';
-
-// Runtime-only configuration - NO build-time environment variables
-// This ensures the same built image works across all environments
-const API_URL = (window as any).ISEKAI_CONFIG?.API_URL || '/api';
-
-class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public upgradeRequired?: boolean
-  ) {
-    super(message);
-    this.name = 'ApiError';
-  }
-}
-
-/**
- * Retry configuration
- */
-interface RetryConfig {
-  maxRetries: number;
-  initialDelayMs: number;
-  maxDelayMs: number;
-  shouldRetry: (error: any, attempt: number) => boolean;
-}
-
-const defaultRetryConfig: RetryConfig = {
-  maxRetries: 3,
-  initialDelayMs: 1000, // 1 second
-  maxDelayMs: 10000, // 10 seconds
-  shouldRetry: (error: any, attempt: number) => {
-    // Retry on network errors
-    if (error instanceof TypeError && error.message.includes('fetch')) {
-      return true;
-    }
-
-    // Retry on specific HTTP status codes
-    if (error instanceof ApiError) {
-      const status = error.status;
-      // Retry on 429 (rate limit), 5xx (server errors), and 408 (timeout)
-      if (status === 429 || status === 408 || (status >= 500 && status < 600)) {
-        return true;
-      }
-    }
-
-    return false;
-  },
-};
-
-/**
- * Calculate exponential backoff delay
- */
-function calculateBackoffDelay(attempt: number, config: RetryConfig): number {
-  const exponentialDelay = config.initialDelayMs * Math.pow(2, attempt);
-  const jitter = Math.random() * 0.3 * exponentialDelay; // Add 0-30% jitter
-  return Math.min(exponentialDelay + jitter, config.maxDelayMs);
-}
-
-/**
- * Sleep for specified milliseconds
- */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Core request function without retry logic
- */
-async function requestCore<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_URL}${endpoint}`, {
-    ...options,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-  });
-
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ message: 'Request failed' }));
-    throw new ApiError(response.status, error.message || 'Request failed', error.upgradeRequired);
-  }
-
-  // Handle 204 No Content responses
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return response.json();
-}
-
-/**
- * Request with automatic retry on transient errors
- * Automatically retries GET requests, opt-in for mutations
- */
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const method = options.method?.toUpperCase() || 'GET';
-
-  // Always enable retry for GET requests (idempotent)
-  // For mutations, only retry if explicitly enabled via x-retry-enabled header
-  const shouldEnableRetry = method === 'GET' || options.headers?.['x-retry-enabled'] === 'true';
-
-  if (!shouldEnableRetry) {
-    return requestCore<T>(endpoint, options);
-  }
-
-  // Clean up custom header
-  if ((options.headers as any)?.['x-retry-enabled']) {
-    const { 'x-retry-enabled': _, ...restHeaders } = options.headers as any;
-    options.headers = restHeaders;
-  }
-
-  // Implement retry logic
-  let lastError: any;
-  const config = defaultRetryConfig;
-
-  for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
-    try {
-      return await requestCore<T>(endpoint, options);
-    } catch (error) {
-      lastError = error;
-
-      // Don't retry if we've exhausted attempts
-      if (attempt === config.maxRetries) {
-        break;
-      }
-
-      // Check if we should retry this error
-      if (!config.shouldRetry(error, attempt)) {
-        throw error;
-      }
-
-      // Calculate backoff delay
-      const delayMs = calculateBackoffDelay(attempt, config);
-      console.log(
-        `[API Retry] Attempt ${attempt + 1}/${
-          config.maxRetries
-        } failed. Retrying in ${Math.round(delayMs)}ms...`,
-        error instanceof ApiError ? `Status: ${error.status}` : error.message
-      );
-
-      await sleep(delayMs);
-    }
-  }
-
-  // All retries exhausted
-  throw lastError;
-}
+import { API_URL, ApiError, request } from '@/lib/request';
 
 // Auth
 export const auth = {
@@ -513,6 +366,8 @@ export const galleries = {
     }),
   reorderFolders: (folderids: string[]) =>
     request<{ success: boolean }>('/galleries/folders/order', {
+      // One request to DeviantArt for every folder that moved
+      timeoutMs: 5 * 60_000,
       method: 'PATCH',
       body: JSON.stringify({ folderids }),
     }),

@@ -19,6 +19,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { deviations, type BatchOutcome } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
+import { errorText } from '@/lib/request';
 import type { Deviation } from '@isekai/shared';
 
 export type FailedAction =
@@ -39,13 +40,6 @@ const DONE: Record<FailedAction['type'], { title: string; description: string }>
   draft: { title: 'Back to draft', description: 'moved back to drafts' },
   delete: { title: 'Deleted', description: 'deleted' },
 };
-
-export function errorText(error: unknown): string {
-  // The limiter answers without a message
-  const { status, message } = error as { status?: number; message?: string };
-  if (status === 429) return 'Too many requests. Wait a few minutes and try again.';
-  return message || 'Request failed';
-}
 
 function runForOne(action: FailedAction, post: Deviation): Promise<unknown> {
   switch (action.type) {

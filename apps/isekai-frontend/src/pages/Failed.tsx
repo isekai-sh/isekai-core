@@ -15,14 +15,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   CalendarClock,
   Check,
   CheckCircle,
-  Loader2,
   RotateCcw,
   Search,
   Trash2,
@@ -31,6 +30,8 @@ import {
 } from 'lucide-react';
 import { FailedActionDialog } from '@/components/FailedActionDialog';
 import { FailedTableRow } from '@/components/FailedTableRow';
+import { ErrorState } from '@/components/ErrorState';
+import { LoadMore } from '@/components/LoadMore';
 import { MayBeLiveDialog } from '@/components/MayBeLiveDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -39,7 +40,6 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   countDeviations,
-  errorText,
   useFailedActions,
   type FailedAction,
   type RefusedPost,
@@ -52,7 +52,6 @@ const PAGE_SIZE = 50;
 
 export function Failed() {
   const username = useAuthStore((state) => state.user?.username);
-  const loadMoreRef = useRef<HTMLDivElement>(null);
   const [chosenIds, setChosenIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [request, setRequest] = useState<{
@@ -61,16 +60,7 @@ export function Failed() {
   } | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
 
-  const {
-    data,
-    error,
-    isLoading,
-    isFetching,
-    refetch,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-  } = useInfiniteQuery({
+  const list = useInfiniteQuery({
     queryKey: ['deviations', 'failed', 'list'],
     queryFn: ({ pageParam }) =>
       deviations.list({ status: 'failed', page: pageParam, limit: PAGE_SIZE }),
@@ -78,28 +68,13 @@ export function Failed() {
       allPages.length * PAGE_SIZE < lastPage.total ? allPages.length + 1 : undefined,
     initialPageParam: 1,
   });
+  const { data, error, isLoading, refetch } = list;
 
   const { run, isRunning, refused, clearRefused, refresh } = useFailedActions((refusedPosts) => {
     // What was refused stays selected, for another action
     const refusedIds = new Set(refusedPosts.map(({ id }) => id));
     setChosenIds((chosen) => new Set([...chosen].filter((id) => refusedIds.has(id))));
   });
-
-  const handleObserver = useCallback(
-    ([target]: IntersectionObserverEntry[]) => {
-      if (target.isIntersecting && hasNextPage && !isFetchingNextPage) fetchNextPage();
-    },
-    [fetchNextPage, hasNextPage, isFetchingNextPage]
-  );
-
-  useEffect(() => {
-    const element = loadMoreRef.current;
-    if (!element) return;
-
-    const observer = new IntersectionObserver(handleObserver, { rootMargin: '100px' });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [handleObserver]);
 
   const loaded = data?.pages.flatMap((page) => page.deviations) ?? [];
   const totalCount = data?.pages.at(-1)?.total ?? 0;
@@ -219,21 +194,11 @@ export function Failed() {
               />
             </div>
           ) : !data ? (
-            <div className="flex-1 flex items-center justify-center p-4">
-              <div className="text-center text-muted-foreground">
-                <AlertCircle className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                <p className="text-lg font-medium mb-2">Failed deviations could not be loaded</p>
-                <p className="text-sm mb-4">{errorText(error)}</p>
-                <Button
-                  onClick={() => void refetch()}
-                  variant="outline"
-                  size="sm"
-                  disabled={isFetching}
-                >
-                  Try again
-                </Button>
-              </div>
-            </div>
+            <ErrorState
+              title="Failed deviations could not be loaded"
+              error={error}
+              onRetry={refetch}
+            />
           ) : visible.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-4">
               <div className="text-center text-muted-foreground">
@@ -285,13 +250,7 @@ export function Failed() {
               </TableBody>
             </Table>
           )}
-          {/* Load more trigger. Always there, so that it is observed from the first render. */}
-          <div ref={loadMoreRef} className="h-1" />
-          {isFetchingNextPage && (
-            <div className="flex items-center justify-center py-4">
-              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-            </div>
-          )}
+          <LoadMore {...list} />
           {loaded.length > 0 && (
             <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 border-t bg-muted/30 text-xs text-muted-foreground">
               <span>

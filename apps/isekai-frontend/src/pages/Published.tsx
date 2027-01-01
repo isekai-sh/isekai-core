@@ -15,21 +15,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
 import { formatServerDateTime } from '@/lib/timezone';
-import {
-  DollarSign,
-  ExternalLink,
-  Search,
-  Check,
-  FileImage,
-  X,
-  CheckCircle,
-  Loader2,
-} from 'lucide-react';
+import { DollarSign, ExternalLink, Search, Check, FileImage, X, CheckCircle } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -60,6 +51,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { deviations, pricePresets, saleQueue } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
+import { LoadMore } from '@/components/LoadMore';
 import { toast } from '@/hooks/use-toast';
 import type { Deviation } from '@isekai/shared';
 
@@ -67,7 +60,6 @@ const PAGE_SIZE = 50;
 
 export function Published() {
   const queryClient = useQueryClient();
-  const loadMoreRef = useRef<HTMLDivElement>(null);
 
   // Selection state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -78,7 +70,7 @@ export function Published() {
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
 
   // Fetch published deviations with infinite scroll
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const list = useInfiniteQuery({
     queryKey: ['deviations', 'published'],
     queryFn: async ({ pageParam = 1 }) => {
       return await deviations.list({ status: 'published', page: pageParam, limit: PAGE_SIZE });
@@ -89,34 +81,10 @@ export function Published() {
     },
     initialPageParam: 1,
   });
+  const { data, error, isLoading, refetch } = list;
 
   const allPublished = data?.pages.flatMap((page) => page.deviations) || [];
   const totalCount = data?.pages[0]?.total || 0;
-
-  // Intersection observer for infinite scroll
-  const handleObserver = useCallback(
-    (entries: IntersectionObserverEntry[]) => {
-      const [target] = entries;
-      if (target.isIntersecting && hasNextPage && !isFetchingNextPage) {
-        fetchNextPage();
-      }
-    },
-    [fetchNextPage, hasNextPage, isFetchingNextPage]
-  );
-
-  useEffect(() => {
-    const element = loadMoreRef.current;
-    if (!element) return;
-
-    const observer = new IntersectionObserver(handleObserver, {
-      root: null,
-      rootMargin: '100px',
-      threshold: 0,
-    });
-
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [handleObserver]);
 
   // Filter based on search query
   const publishedDeviations = searchQuery
@@ -128,7 +96,12 @@ export function Published() {
     : allPublished;
 
   // Fetch price presets
-  const { data: presetsData } = useQuery({
+  const {
+    data: presetsData,
+    error: presetsError,
+    isLoading: isLoadingPresets,
+    refetch: refetchPresets,
+  } = useQuery({
     queryKey: ['pricePresets'],
     queryFn: () => pricePresets.list(),
   });
@@ -284,6 +257,12 @@ export function Published() {
             <div className="flex items-center justify-center py-12">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
+          ) : !data ? (
+            <ErrorState
+              title="Published deviations could not be loaded"
+              error={error}
+              onRetry={refetch}
+            />
           ) : publishedDeviations.length === 0 ? (
             <div className="flex-1 flex items-center justify-center">
               <div className="text-center text-muted-foreground">
@@ -327,13 +306,7 @@ export function Published() {
                   ))}
                 </TableBody>
               </Table>
-              {/* Load more trigger */}
-              <div ref={loadMoreRef} className="h-1" />
-              {isFetchingNextPage && (
-                <div className="flex items-center justify-center py-4">
-                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                </div>
-              )}
+              <LoadMore {...list} />
               {/* Footer status bar */}
               <div className="flex-shrink-0 flex items-center justify-between px-4 py-2 border-t bg-muted/30 text-xs text-muted-foreground">
                 <div className="flex items-center gap-1.5">
@@ -366,7 +339,16 @@ export function Published() {
             </DialogDescription>
           </DialogHeader>
           <div className="py-4">
-            {presetsList.length === 0 ? (
+            {isLoadingPresets ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">Loading presets...</p>
+            ) : !presetsData ? (
+              <ErrorState
+                compact
+                title="Price presets could not be loaded"
+                error={presetsError}
+                onRetry={refetchPresets}
+              />
+            ) : presetsList.length === 0 ? (
               <div className="text-center py-6 text-muted-foreground">
                 <p className="mb-2">No price presets available</p>
                 <p className="text-sm">Create a price preset first in the Price Presets page</p>

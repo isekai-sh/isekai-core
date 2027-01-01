@@ -20,7 +20,9 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
 import { Calendar, Clock, Send, Save, Trash2, X } from 'lucide-react';
+import { ErrorState } from '@/components/ErrorState';
 import { deviations } from '@/lib/api';
+import { ApiError } from '@/lib/request';
 import { describeFailure } from '@/lib/failure-reason';
 import {
   formatServerDateTime,
@@ -66,7 +68,12 @@ export function EditDeviation() {
   const [scheduleDate, setScheduleDate] = useState('');
   const [scheduleTime, setScheduleTime] = useState('');
 
-  const { data: deviation, isLoading } = useQuery({
+  const {
+    data: deviation,
+    error,
+    isLoading,
+    refetch,
+  } = useQuery({
     queryKey: ['deviation', id],
     queryFn: () => deviations.get(id!),
     enabled: !!id,
@@ -198,6 +205,12 @@ export function EditDeviation() {
           role="status"
         ></div>
       </div>
+    );
+  }
+
+  if (!deviation && error && !(error instanceof ApiError && error.status === 404)) {
+    return (
+      <ErrorState title="This deviation could not be loaded" error={error} onRetry={refetch} />
     );
   }
 

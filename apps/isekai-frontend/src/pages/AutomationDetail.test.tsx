@@ -335,16 +335,8 @@ describe('AutomationDetail', () => {
 
     const { unmount } = render(<AutomationDetail />);
 
-    await waitFor(
-      () => {
-        expect(mockToast).toHaveBeenCalledWith({
-          title: 'Error',
-          description: 'Failed to load',
-          variant: 'destructive',
-        });
-      },
-      { timeout: 3000 }
-    );
+    expect(await screen.findByText('Failed to load')).toBeInTheDocument();
+    expect(screen.queryByText('Workflow Not Found')).not.toBeInTheDocument();
     unmount();
   });
 

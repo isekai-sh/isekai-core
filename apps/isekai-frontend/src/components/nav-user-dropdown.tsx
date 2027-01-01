@@ -27,15 +27,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useLogout } from '@/hooks/useLogout';
 import { useAuthStore } from '@/stores/auth';
 
 export function NavUserDropdown() {
-  const { user, logout } = useAuthStore();
-
-  const handleLogout = async () => {
-    await logout();
-    window.location.href = '/login';
-  };
+  const { user } = useAuthStore();
+  const handleLogout = useLogout();
 
   const userData = {
     name: user?.username || 'User',

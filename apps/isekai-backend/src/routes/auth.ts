@@ -410,13 +410,15 @@ router.post('/reauth', authMiddleware, async (req, res) => {
 });
 
 // Logout
-router.post('/logout', (req, res) => {
+router.post('/logout', (req, res, next) => {
   req.session.destroy((err) => {
     if (err) {
       logger.error('Session destroy failed during logout', {
         error: err.message,
         stack: err.stack,
       });
+      // The session still works, so this must not look like a logout
+      return next(err);
     }
     res.clearCookie('connect.sid');
     res.json({ success: true });

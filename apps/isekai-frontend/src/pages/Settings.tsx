@@ -35,7 +35,8 @@ import { useAuthStore } from '@/stores/auth';
 import { admin, type AccountHealth, type InstanceUser, type InstanceInfo } from '@/lib/api';
 import { formatServerDate, formatServerDateTime } from '@/lib/timezone';
 import { useToast } from '@/hooks/use-toast';
-import { errorText } from '@/hooks/useFailedActions';
+import { ErrorState } from '@/components/ErrorState';
+import { errorText } from '@/lib/request';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import {
@@ -60,6 +61,8 @@ function formatBytes(bytes: number): string {
 }
 
 type SettingsTab = 'account' | 'instance' | 'team';
+/** What the page loads, each with its own error. */
+type SettingsPart = 'settings' | 'team' | 'instance' | 'health';
 
 const tabs = [
   { id: 'account' as const, label: 'Account', icon: User },
@@ -77,7 +80,11 @@ export function Settings() {
   const [isLoadingTeam, setIsLoadingTeam] = useState(false);
   const [isLoadingInstance, setIsLoadingInstance] = useState(false);
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
-  const [teamInvitesEnabled, setTeamInvitesEnabled] = useState(false);
+  /** Undefined until it is known */
+  const [teamInvitesEnabled, setTeamInvitesEnabled] = useState<boolean>();
+  const [loadErrors, setLoadErrors] = useState<Partial<Record<SettingsPart, unknown>>>({});
+  const setLoadError = (part: SettingsPart, error?: unknown) =>
+    setLoadErrors((errors) => ({ ...errors, [part]: error }));
   const [isUpdatingSettings, setIsUpdatingSettings] = useState(false);
 
   const tab = (searchParams.get('tab') as SettingsTab) || 'account';
@@ -104,8 +111,9 @@ export function Settings() {
     try {
       const settings = await admin.getSettings();
       setTeamInvitesEnabled(settings.teamInvitesEnabled);
+      setLoadError('settings');
     } catch (error) {
-      // Settings fetch failure is non-critical, just use default
+      setLoadError('settings', error);
     }
   }
 
@@ -125,7 +133,7 @@ export function Settings() {
     } catch (error) {
       toast({
         title: 'Error',
-        description: 'Failed to update settings',
+        description: errorText(error),
         variant: 'destructive',
       });
     } finally {
@@ -138,12 +146,9 @@ export function Settings() {
     try {
       const response = await admin.getTeam();
       setTeamMembers(response.users);
+      setLoadError('team');
     } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to load team members',
-        variant: 'destructive',
-      });
+      setLoadError('team', error);
     } finally {
       setIsLoadingTeam(false);
     }
@@ -154,12 +159,9 @@ export function Settings() {
     try {
       const response = await admin.getInstance();
       setInstanceInfo(response);
+      setLoadError('instance');
     } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to load instance info',
-        variant: 'destructive',
-      });
+      setLoadError('instance', error);
     } finally {
       setIsLoadingInstance(false);
     }
@@ -169,12 +171,9 @@ export function Settings() {
     try {
       const response = await admin.getAccountHealth();
       setAccountHealth(response.accounts);
-    } catch {
-      toast({
-        title: 'Account health unavailable',
-        description: 'Failed to load DeviantArt account health',
-        variant: 'destructive',
-      });
+      setLoadError('health');
+    } catch (error) {
+      setLoadError('health', error);
     }
   }
 
@@ -301,6 +300,13 @@ export function Settings() {
                     <div className="flex items-center justify-center py-8">
                       <Loader2 className="h-6 w-6 animate-spin" />
                     </div>
+                  ) : loadErrors.instance ? (
+                    <ErrorState
+                      compact
+                      title="Instance information could not be loaded"
+                      error={loadErrors.instance}
+                      onRetry={fetchInstanceInfo}
+                    />
                   ) : instanceInfo ? (
                     <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
                       <div className="p-4 bg-primary/5 border border-primary/10 rounded-lg space-y-1">
@@ -355,9 +361,7 @@ export function Settings() {
                         </div>
                       </div>
                     </div>
-                  ) : (
-                    <p className="text-muted-foreground">Failed to load instance info</p>
-                  )}
+                  ) : null}
                 </CardContent>
               </Card>
 
@@ -374,6 +378,14 @@ export function Settings() {
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-3">
+                    {Boolean(loadErrors.health) && (
+                      <ErrorState
+                        compact
+                        title="Account health could not be loaded"
+                        error={loadErrors.health}
+                        onRetry={fetchAccountHealth}
+                      />
+                    )}
                     {accountHealth.map((account) => (
                       <div
                         key={account.id}
@@ -450,13 +462,25 @@ export function Settings() {
                         Allow new users to join this instance via DeviantArt OAuth
                       </p>
                     </div>
-                    <Switch
-                      id="team-invites"
-                      checked={teamInvitesEnabled}
-                      onCheckedChange={handleTeamInvitesToggle}
-                      disabled={isUpdatingSettings}
-                    />
+                    {teamInvitesEnabled !== undefined ? (
+                      <Switch
+                        id="team-invites"
+                        checked={teamInvitesEnabled}
+                        onCheckedChange={handleTeamInvitesToggle}
+                        disabled={isUpdatingSettings}
+                      />
+                    ) : (
+                      !loadErrors.settings && <Loader2 className="h-5 w-5 animate-spin" />
+                    )}
                   </div>
+                  {Boolean(loadErrors.settings) && (
+                    <ErrorState
+                      compact
+                      title="This setting could not be loaded"
+                      error={loadErrors.settings}
+                      onRetry={fetchSettings}
+                    />
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -476,6 +500,12 @@ export function Settings() {
                   <div className="flex items-center justify-center py-8">
                     <Loader2 className="h-6 w-6 animate-spin" />
                   </div>
+                ) : loadErrors.team ? (
+                  <ErrorState
+                    title="Team members could not be loaded"
+                    error={loadErrors.team}
+                    onRetry={fetchTeamMembers}
+                  />
                 ) : teamMembers.length === 0 ? (
                   <div className="text-center py-12">
                     <Users className="h-12 w-12 mx-auto mb-4 text-muted-foreground/50" />

@@ -431,17 +431,12 @@ describe('AutomationList', () => {
     expect(automations.delete).not.toHaveBeenCalled();
   });
 
-  it('should show error toast when load fails', async () => {
+  it('should show the error when load fails', async () => {
     vi.mocked(automations.list).mockRejectedValue(new Error('Failed to load automations'));
 
     render(<AutomationList />);
 
-    await waitFor(() => {
-      expect(mockToast).toHaveBeenCalledWith({
-        title: 'Error',
-        description: 'Failed to load automations',
-        variant: 'destructive',
-      });
-    });
+    expect(await screen.findByText('Failed to load automations')).toBeInTheDocument();
+    expect(screen.queryByText('No workflows yet')).not.toBeInTheDocument();
   });
 });

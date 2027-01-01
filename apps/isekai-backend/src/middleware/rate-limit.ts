@@ -35,6 +35,9 @@ function createRedisStore(prefix: string): RedisStore {
   return store;
 }
 
+/** The same shape as every other error of the API. */
+const tooMany = (message: string) => ({ error: 'Too Many Requests', message });
+
 const UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 
 // ComfyUI uploads per API key. One ComfyUI server can serve many artists from one address, so
@@ -44,10 +47,7 @@ export const comfyUIUploadLimiter = rateLimit({
   // Read per request; lib/env.ts validates the value at startup.
   limit: () => Number(process.env.COMFYUI_UPLOAD_RATE_LIMIT) || 1000,
   keyGenerator: (req) => req.apiKeyAuth!.apiKeyId,
-  message: {
-    error: 'Too Many Requests',
-    message: 'Upload limit reached for this API key. Try again later.',
-  },
+  message: tooMany('Upload limit reached for this API key. Try again later.'),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -57,10 +57,7 @@ export const comfyUIUploadLimiter = rateLimit({
 export const comfyUIBadKeyLimiter = rateLimit({
   windowMs: UPLOAD_WINDOW_MS,
   limit: 100,
-  message: {
-    error: 'Too Many Requests',
-    message: 'Too many requests with an invalid API key. Try again later.',
-  },
+  message: tooMany('Too many requests with an invalid API key. Try again later.'),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -81,7 +78,7 @@ export const agentBadKeyLimiter = rateLimit({
 export const apiKeyCreationLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 10,
-  message: 'Too many API key creation attempts',
+  message: tooMany('Too many new API keys. Try again in an hour.'),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -97,7 +94,7 @@ export const scheduleRateLimit = rateLimit({
     return req.user?.id;
   },
   store: createRedisStore('rl:schedule:'),
-  message: 'Too many scheduling requests. Please try again later.',
+  message: tooMany('Too many scheduling requests. Try again in a minute.'),
   skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
 
@@ -112,6 +109,6 @@ export const batchRateLimit = rateLimit({
     return req.user?.id;
   },
   store: createRedisStore('rl:batch:'),
-  message: 'Too many batch requests. Please try again in a few minutes.',
+  message: tooMany('Too many batch requests. Try again in a few minutes.'),
   skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });

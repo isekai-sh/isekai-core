@@ -40,7 +40,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
-import { useAuthStore } from '@/stores/auth';
+import { useLogout } from '@/hooks/useLogout';
 
 export function NavUser({
   user,
@@ -53,12 +53,7 @@ export function NavUser({
   };
 }) {
   const { isMobile } = useSidebar();
-  const { logout } = useAuthStore();
-
-  const handleLogout = async () => {
-    await logout();
-    window.location.href = '/login';
-  };
+  const handleLogout = useLogout();
 
   const initials =
     user.name

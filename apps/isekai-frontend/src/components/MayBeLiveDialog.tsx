@@ -39,7 +39,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from '@/hooks/use-toast';
-import { errorText } from '@/hooks/useFailedActions';
+import { errorText } from '@/lib/request';
 import { deviations } from '@/lib/api';
 import { formatServerDateTime } from '@/lib/timezone';
 import { fallbackImageToOriginal, ImageSize, selectImageVariant } from '@/lib/image';

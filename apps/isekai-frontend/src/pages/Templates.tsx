@@ -47,6 +47,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { cn } from '@/lib/utils';
 import { templates, pricePresets } from '@/lib/api';
+import { ErrorState } from '@/components/ErrorState';
 import { useToast } from '@/hooks/use-toast';
 import type { Template, TagContent, DescriptionContent } from '@isekai/shared';
 import type { PricePreset, CreatePricePresetRequest } from '@/lib/api';
@@ -127,7 +128,7 @@ function TagTemplatesContent() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<Template | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['templates', 'tag'],
     queryFn: () => templates.list('tag'),
   });
@@ -169,6 +170,8 @@ function TagTemplatesContent() {
             <div className="flex items-center justify-center py-12">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
+          ) : !data ? (
+            <ErrorState title="Templates could not be loaded" error={error} onRetry={refetch} />
           ) : templateList.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Tag className="h-12 w-12 mx-auto mb-4 opacity-50" />
@@ -413,7 +416,7 @@ function DescriptionTemplatesContent() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<Template | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['templates', 'description'],
     queryFn: () => templates.list('description'),
   });
@@ -453,6 +456,8 @@ function DescriptionTemplatesContent() {
             <div className="flex items-center justify-center py-12">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
+          ) : !data ? (
+            <ErrorState title="Templates could not be loaded" error={error} onRetry={refetch} />
           ) : templateList.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
@@ -708,7 +713,12 @@ function PricePresetsContent() {
     sortOrder: 0,
   });
 
-  const { data: presetsData, isLoading } = useQuery({
+  const {
+    data: presetsData,
+    error,
+    isLoading,
+    refetch,
+  } = useQuery({
     queryKey: ['pricePresets'],
     queryFn: async () => await pricePresets.list(),
   });
@@ -836,6 +846,8 @@ function PricePresetsContent() {
             <div className="flex items-center justify-center py-12">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
+          ) : !presetsData ? (
+            <ErrorState title="Price presets could not be loaded" error={error} onRetry={refetch} />
           ) : presetsList.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <DollarSign className="w-12 h-12 mx-auto mb-4 opacity-50" />

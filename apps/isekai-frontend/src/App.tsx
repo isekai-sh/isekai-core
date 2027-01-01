@@ -15,11 +15,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { useEffect } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from '@/components/ui/toaster';
 import { useAuthStore } from '@/stores/auth';
+import { useSessionRefresh } from '@/hooks/useSessionRefresh';
+import { ErrorState } from '@/components/ErrorState';
 import { useServerTimeStore } from '@/stores/server-time';
-import { Button } from '@/components/ui/button';
 // Import whitelabel store to initialize on app load
 import '@/stores/whitelabel';
 
@@ -50,8 +52,27 @@ import { SubscriptionQueue } from '@/pages/SubscriptionQueue';
 import { Generation } from '@/pages/Generation';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuthStore();
+  const { isAuthenticated, isLoading, error, sessionExpired, fetchUser } = useAuthStore();
   const { status: serverTime, load: loadServerTime } = useServerTimeStore();
+
+  // An outage at the start also hits the server's settings. Load them when the session is back.
+  useEffect(() => {
+    if (isAuthenticated && useServerTimeStore.getState().status === 'failed') void loadServerTime();
+  }, [isAuthenticated, loadServerTime]);
+
+  // A server that does not answer is no reason to log in again
+  if (!isAuthenticated && error) {
+    return (
+      <div className="flex h-screen">
+        <ErrorState
+          title="Isekai could not be loaded"
+          error={new Error(error)}
+          onRetry={fetchUser}
+          isRetrying={isLoading}
+        />
+      </div>
+    );
+  }
 
   if (isLoading || serverTime === 'loading') {
     return (
@@ -62,14 +83,17 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={sessionExpired ? '/login?error=session_expired' : '/login'} replace />;
   }
 
   if (serverTime === 'failed') {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-4 p-4 text-center">
-        <p>Could not load the server's settings, so times cannot be shown.</p>
-        <Button onClick={() => void loadServerTime()}>Try again</Button>
+      <div className="flex h-screen">
+        <ErrorState
+          title="Isekai could not be loaded"
+          error={new Error("The server's settings are missing, so times cannot be shown.")}
+          onRetry={loadServerTime}
+        />
       </div>
     );
   }
@@ -78,6 +102,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
+  useSessionRefresh();
+
   return (
     <>
       <Routes>
