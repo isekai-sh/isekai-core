@@ -23,12 +23,15 @@ import { AppError } from '../middleware/error.js';
 const router = Router();
 
 // Validation schemas
+/** null means "no range", which is how a range preset becomes a fixed one. */
+const rangeBound = z.number().int().min(100).max(1000000).nullable().optional(); // Cents
+
 const createPresetSchema = z
   .object({
     name: z.string().min(1).max(100),
     price: z.number().int().min(100).max(1000000).optional(), // Fixed price ($1 to $10,000 in cents)
-    minPrice: z.number().int().min(100).max(1000000).optional(), // Min for random range
-    maxPrice: z.number().int().min(100).max(1000000).optional(), // Max for random range
+    minPrice: rangeBound,
+    maxPrice: rangeBound,
     currency: z.string().default('USD'),
     description: z.string().optional(),
     isDefault: z.boolean().optional().default(false),
@@ -38,7 +41,7 @@ const createPresetSchema = z
     (data) => {
       // Must have either fixed price OR range, not both
       const hasFixed = data.price !== undefined;
-      const hasRange = data.minPrice !== undefined && data.maxPrice !== undefined;
+      const hasRange = data.minPrice != null && data.maxPrice != null;
       return (hasFixed && !hasRange) || (!hasFixed && hasRange);
     },
     {
@@ -48,7 +51,7 @@ const createPresetSchema = z
   .refine(
     (data) => {
       // If range, min must be less than max
-      if (data.minPrice !== undefined && data.maxPrice !== undefined) {
+      if (data.minPrice != null && data.maxPrice != null) {
         return data.minPrice < data.maxPrice;
       }
       return true;
@@ -59,20 +62,33 @@ const createPresetSchema = z
 const updatePresetSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   price: z.number().int().min(100).max(1000000).optional(),
-  minPrice: z.number().int().min(100).max(1000000).optional(),
-  maxPrice: z.number().int().min(100).max(1000000).optional(),
+  minPrice: rangeBound,
+  maxPrice: rangeBound,
   currency: z.string().optional(),
   description: z.string().optional(),
   isDefault: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
 });
 
+/** The user's preset, unless it was deleted and is only kept for past sales. */
+async function findPreset(id: string, userId: string) {
+  const preset = await prisma.pricePreset.findFirst({
+    where: { id, userId, archivedAt: null },
+  });
+
+  if (!preset) {
+    throw new AppError(404, 'Price preset not found');
+  }
+
+  return preset;
+}
+
 // GET /api/price-presets - List all price presets for current user
 router.get('/', async (req, res) => {
   const user = req.user!;
 
   const presets = await prisma.pricePreset.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, archivedAt: null },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
   });
 
@@ -84,15 +100,7 @@ router.get('/:id', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
 
-  const preset = await prisma.pricePreset.findFirst({
-    where: { id, userId: user.id },
-  });
-
-  if (!preset) {
-    throw new AppError(404, 'Price preset not found');
-  }
-
-  res.json(preset);
+  res.json(await findPreset(id, user.id));
 });
 
 // POST /api/price-presets - Create new preset
@@ -131,12 +139,27 @@ router.patch('/:id', async (req, res) => {
   const user = req.user!;
   const data = updatePresetSchema.parse(req.body);
 
-  const existing = await prisma.pricePreset.findFirst({
-    where: { id, userId: user.id },
-  });
+  const existing = await findPreset(id, user.id);
 
-  if (!existing) {
-    throw new AppError(404, 'Price preset not found');
+  // A price on its own means fixed pricing, so it drops a saved range.
+  const isFixed = data.price !== undefined && data.minPrice == null && data.maxPrice == null;
+  const range =
+    isFixed && existing.minPrice != null
+      ? { minPrice: null, maxPrice: null }
+      : { minPrice: data.minPrice, maxPrice: data.maxPrice };
+  const minPrice = range.minPrice === undefined ? existing.minPrice : range.minPrice;
+  const maxPrice = range.maxPrice === undefined ? existing.maxPrice : range.maxPrice;
+
+  if (range.minPrice !== undefined || range.maxPrice !== undefined) {
+    if ((minPrice == null) !== (maxPrice == null)) {
+      throw new AppError(400, 'A price range needs both minPrice and maxPrice');
+    }
+    if (minPrice != null && maxPrice != null && minPrice >= maxPrice) {
+      throw new AppError(400, 'minPrice must be less than maxPrice');
+    }
+    if (minPrice == null && (data.price ?? existing.price) < 100) {
+      throw new AppError(400, 'Must specify a price when removing the range');
+    }
   }
 
   // Handle default flag
@@ -149,7 +172,12 @@ router.patch('/:id', async (req, res) => {
 
   const updated = await prisma.pricePreset.update({
     where: { id },
-    data,
+    data: {
+      ...data,
+      ...range,
+      // Ranges store no fixed price
+      ...(data.minPrice != null && { price: 0 }),
+    },
   });
 
   res.json(updated);
@@ -160,14 +188,7 @@ router.delete('/:id', async (req, res) => {
   const { id } = req.params;
   const user = req.user!;
 
-  // Verify ownership
-  const existing = await prisma.pricePreset.findFirst({
-    where: { id, userId: user.id },
-  });
-
-  if (!existing) {
-    throw new AppError(404, 'Price preset not found');
-  }
+  await findPreset(id, user.id);
 
   // Check if preset is in use by pending queue items
   const queueCount = await prisma.saleQueue.count({
@@ -200,9 +221,25 @@ router.delete('/:id', async (req, res) => {
     );
   }
 
-  await prisma.pricePreset.delete({
-    where: { id },
-  });
+  // Past sales point at the preset, so it is archived instead of removed
+  const pastSales = await prisma.saleQueue.count({ where: { pricePresetId: id } });
+
+  if (pastSales > 0) {
+    await prisma.$transaction([
+      prisma.automation.updateMany({
+        where: { saleQueuePresetId: id },
+        data: { saleQueuePresetId: null },
+      }),
+      prisma.pricePreset.update({
+        where: { id },
+        data: { archivedAt: new Date(), isDefault: false },
+      }),
+    ]);
+  } else {
+    await prisma.pricePreset.delete({
+      where: { id },
+    });
+  }
 
   res.status(204).send();
 });

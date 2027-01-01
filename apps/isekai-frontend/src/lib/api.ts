@@ -670,8 +670,8 @@ export interface PricePreset {
 export interface CreatePricePresetRequest {
   name: string;
   price?: number; // fixed price (optional if using range)
-  minPrice?: number; // min for random range
-  maxPrice?: number; // max for random range
+  minPrice?: number | null; // min for random range, null to clear it
+  maxPrice?: number | null; // max for random range, null to clear it
   currency?: string;
   description?: string;
   isDefault?: boolean;
@@ -700,6 +700,7 @@ export interface SaleQueueItem {
   userId: string;
   deviationId: string;
   pricePresetId: string;
+  price: number; // in cents, fixed when the item was queued
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'skipped';
   attempts: number;
   lastAttemptAt?: string;

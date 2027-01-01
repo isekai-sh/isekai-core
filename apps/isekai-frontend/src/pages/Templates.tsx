@@ -655,6 +655,43 @@ function formatPrice(cents: number, currency: string): string {
   }).format(cents / 100);
 }
 
+/** Keeps what is typed as it is and formats it when the field is left. */
+function PriceInput({
+  id,
+  cents,
+  onChange,
+}: {
+  id: string;
+  cents: number;
+  onChange: (cents: number) => void;
+}) {
+  const [text, setText] = useState(() => (cents / 100).toFixed(2));
+
+  return (
+    <div className="relative">
+      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
+      <Input
+        id={id}
+        type="number"
+        min="1"
+        max="10000"
+        step="0.01"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(Math.round(parseFloat(e.target.value) * 100));
+        }}
+        onBlur={() => {
+          const value = parseFloat(text);
+          if (Number.isFinite(value)) setText(value.toFixed(2));
+        }}
+        className="pl-7"
+        required
+      />
+    </div>
+  );
+}
+
 function PricePresetsContent() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -766,8 +803,9 @@ function PricePresetsContent() {
 
     const data = { ...presetFormData };
     if (pricingMode === 'fixed') {
-      data.minPrice = undefined;
-      data.maxPrice = undefined;
+      // null, because JSON drops undefined and the server would keep the old range
+      data.minPrice = null;
+      data.maxPrice = null;
     } else {
       data.price = undefined;
     }
@@ -925,78 +963,30 @@ function PricePresetsContent() {
               {pricingMode === 'fixed' ? (
                 <div className="grid gap-2">
                   <Label htmlFor="price">Price (USD)</Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
-                      $
-                    </span>
-                    <Input
-                      id="price"
-                      type="number"
-                      min="1"
-                      max="10000"
-                      step="0.01"
-                      value={((presetFormData.price ?? 5000) / 100).toFixed(2)}
-                      onChange={(e) =>
-                        setPresetFormData({
-                          ...presetFormData,
-                          price: Math.round(parseFloat(e.target.value) * 100),
-                        })
-                      }
-                      className="pl-7"
-                      required
-                    />
-                  </div>
+                  <PriceInput
+                    id="price"
+                    cents={presetFormData.price ?? 5000}
+                    onChange={(price) => setPresetFormData((data) => ({ ...data, price }))}
+                  />
                   <p className="text-xs text-muted-foreground">Minimum $1, maximum $10,000</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="grid gap-2">
                     <Label htmlFor="minPrice">Min Price (USD)</Label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
-                        $
-                      </span>
-                      <Input
-                        id="minPrice"
-                        type="number"
-                        min="1"
-                        max="10000"
-                        step="0.01"
-                        value={((presetFormData.minPrice ?? 3000) / 100).toFixed(2)}
-                        onChange={(e) =>
-                          setPresetFormData({
-                            ...presetFormData,
-                            minPrice: Math.round(parseFloat(e.target.value) * 100),
-                          })
-                        }
-                        className="pl-7"
-                        required
-                      />
-                    </div>
+                    <PriceInput
+                      id="minPrice"
+                      cents={presetFormData.minPrice ?? 3000}
+                      onChange={(minPrice) => setPresetFormData((data) => ({ ...data, minPrice }))}
+                    />
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="maxPrice">Max Price (USD)</Label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
-                        $
-                      </span>
-                      <Input
-                        id="maxPrice"
-                        type="number"
-                        min="1"
-                        max="10000"
-                        step="0.01"
-                        value={((presetFormData.maxPrice ?? 10000) / 100).toFixed(2)}
-                        onChange={(e) =>
-                          setPresetFormData({
-                            ...presetFormData,
-                            maxPrice: Math.round(parseFloat(e.target.value) * 100),
-                          })
-                        }
-                        className="pl-7"
-                        required
-                      />
-                    </div>
+                    <PriceInput
+                      id="maxPrice"
+                      cents={presetFormData.maxPrice ?? 10000}
+                      onChange={(maxPrice) => setPresetFormData((data) => ({ ...data, maxPrice }))}
+                    />
                   </div>
                   <p className="text-xs text-muted-foreground col-span-2">
                     A random price between min and max will be chosen
@@ -1055,7 +1045,7 @@ function PricePresetsContent() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Price Preset?</AlertDialogTitle>
             <AlertDialogDescription>
-              This action cannot be undone. The preset will be permanently deleted.
+              This action cannot be undone. Past sales keep their price and preset name.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

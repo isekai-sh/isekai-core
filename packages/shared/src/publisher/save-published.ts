@@ -55,7 +55,7 @@ async function autoCreateSaleQueue(deviation: any, tx: any, logger: any): Promis
     }
 
     const preset = automation.saleQueuePreset;
-    if (!preset) {
+    if (!preset || preset.archivedAt) {
       logger.warn('Sale queue preset not found', {
         automationId: automation.id,
         presetId: automation.saleQueuePresetId,

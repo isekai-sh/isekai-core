@@ -380,7 +380,10 @@ export function Published() {
                   <SelectContent>
                     {presetsList.map((preset) => (
                       <SelectItem key={preset.id} value={preset.id}>
-                        {preset.name} - {formatPrice(preset.price, preset.currency)}
+                        {preset.name} -{' '}
+                        {preset.minPrice && preset.maxPrice
+                          ? `${formatPrice(preset.minPrice, preset.currency)} to ${formatPrice(preset.maxPrice, preset.currency)}`
+                          : formatPrice(preset.price, preset.currency)}
                         {preset.isDefault && ' (Default)'}
                       </SelectItem>
                     ))}

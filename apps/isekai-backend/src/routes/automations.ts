@@ -242,6 +242,7 @@ router.post('/', async (req, res) => {
       where: {
         id: data.saleQueuePresetId,
         userId,
+        archivedAt: null,
       },
     });
 
@@ -365,6 +366,7 @@ router.patch('/:id', async (req, res) => {
       where: {
         id: data.saleQueuePresetId,
         userId,
+        archivedAt: null,
       },
     });
 
