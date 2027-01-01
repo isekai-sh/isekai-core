@@ -27,10 +27,14 @@ interface TimeTextProps {
   lateByUpTo?: number;
   /** Adds "in 2 h" on a second line */
   relative?: boolean;
+  /** In the middle of a sentence: "today 19:30" */
+  isInText?: boolean;
 }
 
-function distance(ms: number): string {
+/** "in 2 h", "3 min ago", "now" */
+export function distanceText(ms: number): string {
   const minutes = Math.round(Math.abs(ms) / 60_000);
+  if (minutes === 0) return 'now';
   const text =
     minutes < 60
       ? `${minutes} min`
@@ -41,7 +45,13 @@ function distance(ms: number): string {
 }
 
 /** A moment in server time. The only way pages show times. */
-export function TimeText({ at, form = 'day', lateByUpTo = 0, relative = false }: TimeTextProps) {
+export function TimeText({
+  at,
+  form = 'day',
+  lateByUpTo = 0,
+  relative = false,
+  isInText = false,
+}: TimeTextProps) {
   const now = useNow();
   const date = new Date(at);
   const clock = (value: Date) => toInputValues(value).time;
@@ -50,16 +60,19 @@ export function TimeText({ at, form = 'day', lateByUpTo = 0, relative = false }:
       ? formatServerDateTime(date)
       : form === 'clock'
         ? clock(date)
-        : dayAndTime(date, serverTimeZone(), now);
+        : dayAndTime(date, serverTimeZone(), now, isInText);
   const latest = new Date(date.getTime() + lateByUpTo * 60_000);
 
   return (
     <time dateTime={at} title={formatServerDateTime(date)} className="tabular-nums">
-      {text}
-      {lateByUpTo > 0 && `-${clock(latest)}`}
+      {lateByUpTo === 0
+        ? text
+        : form === 'full'
+          ? `${text}, up to ${lateByUpTo} minutes later`
+          : `${text}-${clock(latest)}`}
       {relative && (
-        <span className="block text-xs text-muted-foreground">
-          {distance(date.getTime() - now.getTime())}
+        <span className="block text-second text-muted-foreground">
+          {distanceText(date.getTime() - now.getTime())}
         </span>
       )}
     </time>

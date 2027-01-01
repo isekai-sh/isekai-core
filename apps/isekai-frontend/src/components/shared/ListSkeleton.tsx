@@ -29,17 +29,23 @@ export function ListSkeleton({ kind, count = 12 }: { kind: 'grid' | 'rows'; coun
   return (
     <div role="status" className={cn(!isSlow && 'invisible')}>
       <span className="sr-only">Loading</span>
-      <div
-        className={
-          kind === 'grid'
-            ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6'
-            : 'space-y-3'
-        }
-      >
-        {Array.from({ length: count }, (_, index) => (
-          <Skeleton key={index} className={kind === 'grid' ? 'aspect-square' : 'h-14'} />
-        ))}
-      </div>
+      {kind === 'grid' ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+          {Array.from({ length: count }, (_, index) => (
+            <Skeleton key={index} className="aspect-[1/1.15] rounded-lg" />
+          ))}
+        </div>
+      ) : (
+        Array.from({ length: count }, (_, index) => (
+          <div key={index} className="flex min-h-[72px] items-center gap-3 border-b px-1">
+            <Skeleton className="h-14 w-14 shrink-0 rounded" />
+            <div className="w-full space-y-2">
+              <Skeleton className="h-4 w-2/5" />
+              <Skeleton className="h-3 w-3/5" />
+            </div>
+          </div>
+        ))
+      )}
     </div>
   );
 }

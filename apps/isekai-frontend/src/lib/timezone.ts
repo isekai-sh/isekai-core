@@ -83,22 +83,14 @@ export function fromInputValues(date: string, time: string): Date {
 }
 
 /**
- * Format seconds into a human-readable duration
- * Examples: 30s, 1m 30s, 2m, 5m
+ * A time as people type it: "19:30", "1930", "9.05", "9". Null if it is none.
+ *
+ * @returns "HH:mm"
  */
-export function formatJitterSeconds(seconds: number): string {
-  if (seconds === 0) return '0s';
-
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-
-  if (minutes === 0) {
-    return `${remainingSeconds}s`;
-  }
-
-  if (remainingSeconds === 0) {
-    return `${minutes}m`;
-  }
-
-  return `${minutes}m ${remainingSeconds}s`;
+export function parseClock(text: string): string | null {
+  const match = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const [hour, minute] = [Number(match[1]), Number(match[2] ?? 0)];
+  if (hour > 23 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }

@@ -24,6 +24,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { cn } from '@/lib/utils';
 
 /** Either `onClick` or `to`. */
 export interface MenuItem {
@@ -46,18 +47,21 @@ export function MoreMenu({ items, label = 'More' }: { items: MenuItem[]; label?:
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="min-w-40 max-w-72">
         {items.map((item) => (
           <DropdownMenuItem
             key={item.label}
             disabled={item.disabledReason !== undefined}
-            className={item.danger ? 'text-destructive' : undefined}
+            // The reason has to stay readable
+            className={cn('data-[disabled]:opacity-100', item.danger && 'text-danger')}
             onSelect={() => (item.to ? navigate(item.to) : item.onClick?.())}
           >
             <span>
-              {item.label}
+              <span className={cn(item.disabledReason && 'opacity-50')}>{item.label}</span>
               {item.disabledReason && (
-                <span className="block text-xs text-muted-foreground">{item.disabledReason}</span>
+                <span className="block text-second text-muted-foreground">
+                  {item.disabledReason}
+                </span>
               )}
             </span>
           </DropdownMenuItem>

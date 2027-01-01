@@ -16,6 +16,7 @@
  */
 
 import { useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { PostRow, SessionAccount } from '@isekai/shared/api';
 import {
   AlertDialog,
@@ -43,13 +44,15 @@ interface ConfirmPublicProps {
   onClose(): void;
 }
 
-/** The one question before anything becomes public. */
+const SHOWN = 5;
+
+/** The one question before anything becomes public. The keyboard starts on Cancel. */
 export function ConfirmPublic({
   open,
   title,
   account,
   posts,
-  text = 'They are public at once.',
+  text = posts.length === 1 ? 'It is public at once.' : 'They are public at once.',
   confirmLabel,
   onConfirm,
   onClose,
@@ -78,24 +81,31 @@ export function ConfirmPublic({
     <AlertDialog open={open} onOpenChange={(isOpen) => !isOpen && !isBusy && close()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">{title}</AlertDialogTitle>
           <AlertDialogDescription>
-            To <strong>{account.username}</strong>. {text}
+            To <strong className="font-medium text-foreground">{account.username}</strong>. {text}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="flex flex-wrap gap-2">
-          {posts.slice(0, 6).map((post) => (
-            <PostPicture key={post.id} post={post} className="h-14 w-14 rounded" />
-          ))}
-        </div>
+        {posts.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {posts.slice(0, SHOWN).map((post) => (
+              <PostPicture key={post.id} post={post} className="h-14 w-14 rounded" />
+            ))}
+            {posts.length === 1 && <p className="min-w-0 flex-1 truncate">{posts[0].title}</p>}
+            {posts.length > SHOWN && (
+              <p className="text-muted-foreground">and {posts.length - SHOWN} more</p>
+            )}
+          </div>
+        )}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-danger">
             {error}
           </p>
         )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isBusy}>Cancel</AlertDialogCancel>
           <Button disabled={isBusy} onClick={() => void confirm()}>
+            {isBusy && <Loader2 className="animate-spin" />}
             {confirmLabel}
           </Button>
         </AlertDialogFooter>

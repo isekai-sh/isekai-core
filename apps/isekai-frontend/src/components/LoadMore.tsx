@@ -25,7 +25,7 @@ type LoadMoreProps = Pick<
   'error' | 'fetchNextPage' | 'hasNextPage' | 'isFetchingNextPage' | 'isFetchNextPageError'
 >;
 
-/** End of a list from an infinite query. Loads the next page when it comes into view. */
+/** End of a list from an infinite query. Loads the next page shortly before it comes into view. */
 export function LoadMore({
   error,
   fetchNextPage,
@@ -43,7 +43,7 @@ export function LoadMore({
       ([entry]) => {
         if (entry.isIntersecting) void fetchNextPage();
       },
-      { rootMargin: '100px' }
+      { rootMargin: '600px' }
     );
     observer.observe(ref.current);
     return () => observer.disconnect();
@@ -54,7 +54,10 @@ export function LoadMore({
       <div ref={ref} className="h-1 shrink-0" />
       {isFetchingNextPage && (
         <div className="flex items-center justify-center py-4">
-          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />
+          <span className="sr-only" role="status">
+            Loading more
+          </span>
         </div>
       )}
       {isFetchNextPageError && !isFetchingNextPage && (

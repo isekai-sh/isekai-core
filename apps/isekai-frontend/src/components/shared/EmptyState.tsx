@@ -24,12 +24,13 @@ interface EmptyStateProps {
   action?: ReactNode;
 }
 
+/** Says why there is nothing, and how that changes. Never for what could not be loaded. */
 export function EmptyState({ title, text, action }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center gap-3 py-12 text-center">
-      <p className="font-medium">{title}</p>
-      {text && <p className="max-w-md text-sm text-muted-foreground">{text}</p>}
-      {action}
+    <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
+      <p className="max-w-md text-base font-medium [overflow-wrap:anywhere]">{title}</p>
+      {text && <p className="max-w-md text-muted-foreground">{text}</p>}
+      {action && <div className="mt-3 flex flex-wrap justify-center gap-2">{action}</div>}
     </div>
   );
 }
