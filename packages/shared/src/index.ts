@@ -534,6 +534,11 @@ export interface DashboardComfyConnectionSummary {
   activeRunCount: number;
   runningRunCount: number;
   runningOwnerUsername: string | null;
+  pausedGeneratorCount: number;
+  lastOkAt: string | null;
+  /** Null while the server answers. */
+  unreachableSince: string | null;
+  lastError: string | null;
 }
 
 export interface DashboardGenerationRunSummary {
@@ -576,6 +581,12 @@ export * from './publisher/index.js';
 // ============================================
 
 export * from './storage/index.js';
+
+// ============================================
+// Generation Module
+// ============================================
+
+export * from './generation/index.js';
 
 // ============================================
 // Configuration Module

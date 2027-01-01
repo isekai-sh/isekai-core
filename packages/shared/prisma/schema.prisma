@@ -731,7 +731,7 @@ model GenerationRun {
   workflowVersion Int                    @map("workflow_version")
   outputPolicy    GenerationOutputPolicy @map("output_policy")
 
-  attempt       Int       @default(1) // Manual retries count up from 1
+  attempt       Int       @default(1) // Every retry counts up, and has its own prompt id
   comfyPromptId String?   @unique @map("comfy_prompt_id")
   errorMessage  String?   @map("error_message")
   submittedAt   DateTime? @map("submitted_at")

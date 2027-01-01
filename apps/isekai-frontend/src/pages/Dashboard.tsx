@@ -271,13 +271,17 @@ function ActiveRunsCard({ generation }: { generation: DashboardOverviewResponse[
 }
 
 function ConnectionRow({ connection }: { connection: DashboardComfyConnectionSummary }) {
+  const offlineSince = connection.enabled ? connection.unreachableSince : null;
+
   return (
     <div className="rounded-lg border border-border/60 p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <p className="truncate text-sm font-medium">{connection.name}</p>
-            <Badge variant="outline">{connection.enabled ? 'Enabled' : 'Disabled'}</Badge>
+            <Badge variant={offlineSince ? 'destructive' : 'outline'}>
+              {offlineSince ? 'Offline' : connection.enabled ? 'Enabled' : 'Disabled'}
+            </Badge>
           </div>
           <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
             {connection.baseUrl}
@@ -297,6 +301,20 @@ function ConnectionRow({ connection }: { connection: DashboardComfyConnectionSum
           </span>
         )}
       </div>
+      {offlineSince && (
+        <p className="mt-2 break-words text-xs text-destructive">
+          No answer for {formatDistanceToNow(new Date(offlineSince))}
+          {connection.lastError ? `: ${connection.lastError}` : ''}
+        </p>
+      )}
+      {connection.pausedGeneratorCount > 0 && (
+        <p className="mt-2 text-xs text-destructive">
+          <Link to="/generation" className="underline underline-offset-2">
+            {connection.pausedGeneratorCount} generator
+            {connection.pausedGeneratorCount === 1 ? '' : 's'} paused after repeated failures
+          </Link>
+        </p>
+      )}
     </div>
   );
 }

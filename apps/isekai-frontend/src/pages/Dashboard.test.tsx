@@ -66,6 +66,10 @@ function makeOverview(): DashboardOverviewResponse {
           activeRunCount: 1,
           runningRunCount: 1,
           runningOwnerUsername: 'furiousorca',
+          pausedGeneratorCount: 0,
+          lastOkAt: '2026-09-04T04:59:00.000Z',
+          unreachableSince: null,
+          lastError: null,
         },
       ],
       activeRuns: [
@@ -108,6 +112,25 @@ describe('Dashboard', () => {
     );
     expect(screen.queryByText('Recent waiting items')).not.toBeInTheDocument();
     expect(screen.queryByText('Upcoming')).not.toBeInTheDocument();
+  });
+
+  it('says that ComfyUI is offline and that a generator is paused', async () => {
+    const overview = makeOverview();
+    Object.assign(overview.generation.connections[0], {
+      unreachableSince: '2026-09-04T03:00:00.000Z',
+      lastError: 'Connection refused (ECONNREFUSED)',
+      pausedGeneratorCount: 1,
+    });
+    api.overview.mockResolvedValue(overview);
+
+    render(<Dashboard />);
+
+    expect(await screen.findByText('Offline')).toBeInTheDocument();
+    expect(screen.getByText(/No answer for .*: Connection refused/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /1 generator paused/ })).toHaveAttribute(
+      'href',
+      '/generation'
+    );
   });
 
   it('suggests connecting ComfyUI when no connections exist', async () => {

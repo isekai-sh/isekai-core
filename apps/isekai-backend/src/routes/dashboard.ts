@@ -86,9 +86,13 @@ router.get('/overview', async (req, res) => {
         name: true,
         baseUrl: true,
         enabled: true,
+        lastOkAt: true,
+        unreachableSince: true,
+        lastError: true,
         recipes: {
           select: {
             enabled: true,
+            pausedAt: true,
             _count: {
               select: {
                 runs: { where: { status: { in: [...ACTIVE_RUN_STATUSES] } } },
@@ -166,6 +170,10 @@ router.get('/overview', async (req, res) => {
     activeRunCount: connection.recipes.reduce((total, recipe) => total + recipe._count.runs, 0),
     runningRunCount: runningByBaseUrl.get(connection.baseUrl) ?? 0,
     runningOwnerUsername: runningOwnerByBaseUrl.get(connection.baseUrl) ?? null,
+    pausedGeneratorCount: connection.recipes.filter((recipe) => recipe.pausedAt).length,
+    lastOkAt: connection.lastOkAt?.toISOString() ?? null,
+    unreachableSince: connection.unreachableSince?.toISOString() ?? null,
+    lastError: connection.lastError,
   }));
 
   const response: DashboardOverviewResponse = {
