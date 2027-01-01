@@ -19,538 +19,161 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import userEvent from '@testing-library/user-event';
 import { Published } from './Published';
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
+import { deviations, pricePresets, saleQueue } from '@/lib/api';
 import type { Deviation } from '@isekai/shared';
 
-vi.mock('@tanstack/react-query', async () => {
-  const actual = await vi.importActual('@tanstack/react-query');
-  return {
-    ...actual,
-    useQuery: vi.fn(),
-    useInfiniteQuery: vi.fn(),
-    useMutation: vi.fn(),
-    useQueryClient: vi.fn(),
-  };
-});
+vi.mock('@/lib/api', () => ({
+  deviations: { list: vi.fn() },
+  pricePresets: { list: vi.fn() },
+  saleQueue: { list: vi.fn(), addToQueue: vi.fn() },
+}));
 
 vi.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 
 describe('Published', () => {
-  const mockQueryClient = {
-    invalidateQueries: vi.fn(),
-  };
-
-  const createMockPublishedDeviation = (id: string, overrides?: Partial<Deviation>): Deviation => ({
-    id,
-    title: `Published Deviation ${id}`,
-    status: 'published',
-    tags: [],
-    description: '',
-    galleryIds: [],
-    files: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    userId: 'user1',
-    scheduledAt: null,
-    publishedAt: new Date().toISOString(),
-    deviationUrl: `https://deviantart.com/deviation/${id}`,
-    isMature: false,
-    allowComments: true,
-    licenseOptions: null,
-    displayResolution: null,
-    sharingOptions: null,
-    stashOnly: false,
-    ...overrides,
-  });
+  const createMockPublishedDeviation = (id: string, overrides?: Partial<Deviation>): Deviation =>
+    ({
+      id,
+      title: `Published Deviation ${id}`,
+      status: 'published',
+      tags: [],
+      description: '',
+      galleryIds: [],
+      files: [],
+      publishedAt: new Date().toISOString(),
+      deviationUrl: `https://deviantart.com/deviation/${id}`,
+      ...overrides,
+    }) as unknown as Deviation;
 
   const mockPreset = {
     id: 'preset1',
     name: 'Standard',
     price: 5000,
     currency: 'USD',
-    description: 'Standard pricing',
     isDefault: true,
-    sortOrder: 0,
-    userId: 'user1',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+  };
+
+  const mockApi = (items: Deviation[], presets: object[] = [mockPreset]) => {
+    vi.mocked(deviations.list).mockResolvedValue({
+      deviations: items,
+      total: items.length,
+    } as any);
+    vi.mocked(pricePresets.list).mockResolvedValue({ presets } as any);
+    vi.mocked(saleQueue.list).mockResolvedValue({ items: [], total: 0 } as any);
+  };
+
+  // Renders the page and waits for the first page and the presets to load.
+  const renderPublished = async (
+    items = [createMockPublishedDeviation('1')],
+    presets?: object[]
+  ) => {
+    mockApi(items, presets);
+    const user = userEvent.setup();
+    const { queryClient } = render(<Published />);
+    await screen.findByText(items[0].title);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    return user;
+  };
+
+  // Checkbox 0 is "select all", checkbox 1 the first row.
+  const openPresetDialog = async (presets?: object[]) => {
+    const user = await renderPublished(undefined, presets);
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    await user.click(screen.getByRole('button', { name: 'Set as Exclusive' }));
+    await screen.findByText('Select Price Preset');
+    return user;
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useQueryClient).mockReturnValue(mockQueryClient as any);
   });
 
   it('should render loading state', () => {
-    vi.mocked(useInfiniteQuery).mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      isError: false,
-      error: null,
-      fetchNextPage: vi.fn(),
-      hasNextPage: false,
-      isFetchingNextPage: false,
-    } as any);
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { presets: [] },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+    mockApi([]);
+    vi.mocked(deviations.list).mockReturnValue(new Promise(() => {}));
     render(<Published />);
 
-    const loadingSpinner = document.querySelector('.animate-spin');
-    expect(loadingSpinner).toBeInTheDocument();
+    expect(document.querySelector('.animate-spin')).toBeInTheDocument();
   });
 
-  it('should render empty state when no published deviations', () => {
-    vi.mocked(useInfiniteQuery).mockReturnValue({
-      data: { pages: [{ deviations: [], total: 0 }], pageParams: [1] },
-      isLoading: false,
-      isError: false,
-      error: null,
-      fetchNextPage: vi.fn(),
-      hasNextPage: false,
-      isFetchingNextPage: false,
-    } as any);
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { presets: [], items: [] },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
+  it('should render empty state when no published deviations', async () => {
+    mockApi([]);
     render(<Published />);
 
-    expect(screen.getByText('No published deviations')).toBeInTheDocument();
+    expect(await screen.findByText('No published deviations')).toBeInTheDocument();
   });
 
-  it('should render published deviations list', () => {
-    const deviations = [
-      createMockPublishedDeviation('1'),
-      createMockPublishedDeviation('2'),
-      createMockPublishedDeviation('3'),
-    ];
+  it('should render published deviations list', async () => {
+    await renderPublished(['1', '2', '3'].map((id) => createMockPublishedDeviation(id)));
 
-    vi.mocked(useInfiniteQuery).mockReturnValue({
-      data: { pages: [{ deviations, total: 3 }], pageParams: [1] },
-      isLoading: false,
-      isError: false,
-      error: null,
-      fetchNextPage: vi.fn(),
-      hasNextPage: false,
-      isFetchingNextPage: false,
-    } as any);
-
-    vi.mocked(useQuery).mockReturnValue({
-      data: { presets: [mockPreset], items: [] },
-      isLoading: false,
-      isError: false,
-      error: null,
-    } as any);
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    expect(screen.getByText('Published Deviation 1')).toBeInTheDocument();
     expect(screen.getByText('Published Deviation 2')).toBeInTheDocument();
     expect(screen.getByText('Published Deviation 3')).toBeInTheDocument();
-  });
-
-  it('should show select all checkbox', () => {
-    const deviations = [createMockPublishedDeviation('1'), createMockPublishedDeviation('2')];
-
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 2 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    expect(screen.getByText(/Select all \(2 deviations\)/)).toBeInTheDocument();
+    expect(screen.getByText('Showing 3 of 3 published')).toBeInTheDocument();
   });
 
   it('should handle individual selection', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1')];
+    const user = await renderPublished();
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
+    await user.click(screen.getAllByRole('checkbox')[1]);
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    const deviationCheckbox = checkboxes.find((cb) => cb !== screen.getByLabelText(/Select all/));
-
-    await user.click(deviationCheckbox!);
-
-    await waitFor(() => {
-      expect(screen.getByText(/1 selected/)).toBeInTheDocument();
-    });
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
   });
 
   it('should handle select all toggle', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1'), createMockPublishedDeviation('2')];
+    const user = await renderPublished(['1', '2'].map((id) => createMockPublishedDeviation(id)));
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 2 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
+    await user.click(screen.getAllByRole('checkbox')[0]);
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const selectAllCheckbox = screen.getByLabelText(/Select all/);
-    await user.click(selectAllCheckbox);
-
-    await waitFor(() => {
-      expect(screen.getByText(/2 selected/)).toBeInTheDocument();
-    });
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
 
   it('should show Set as Exclusive button when items selected', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1')];
+    const user = await renderPublished();
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
+    await user.click(screen.getAllByRole('checkbox')[1]);
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    const deviationCheckbox = checkboxes[1];
-
-    await user.click(deviationCheckbox);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Set as Exclusive \(1\)/)).toBeInTheDocument();
-    });
+    expect(screen.getByRole('button', { name: 'Set as Exclusive' })).toBeInTheDocument();
   });
 
-  it('should open preset dialog when Set as Exclusive clicked', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1')];
+  it('should pre-select the default preset when opening the dialog', async () => {
+    await openPresetDialog();
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      expect(screen.getByText('Select Price Preset')).toBeInTheDocument();
-    });
+    expect(screen.getByRole('combobox')).toHaveTextContent('Standard - $50.00 (Default)');
   });
 
-  it('should display price presets in dialog', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1')];
+  it('should add the selection to the queue', async () => {
+    vi.mocked(saleQueue.addToQueue).mockResolvedValue({ created: 1, skipped: 0 } as any);
+    const user = await openPresetDialog();
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
+    await user.click(screen.getByRole('button', { name: 'Add to Queue' }));
 
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Standard - \$50.00/)).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(saleQueue.addToQueue).toHaveBeenCalledWith({
+        deviationIds: ['1'],
+        pricePresetId: 'preset1',
+      })
+    );
   });
 
-  it('should handle add to queue mutation', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const deviations = [createMockPublishedDeviation('1')];
+  it('should disable Add to Queue when no preset is selected', async () => {
+    await openPresetDialog([{ ...mockPreset, isDefault: false }]);
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      const addToQueueButton = screen.getByText('Add to Queue');
-      expect(addToQueueButton).toBeInTheDocument();
-    });
-  });
-
-  it('should show error when no preset selected', async () => {
-    const user = userEvent.setup();
-    const mockMutate = vi.fn();
-    const deviations = [createMockPublishedDeviation('1')];
-    // Create a preset without isDefault to test the disabled state
-    const nonDefaultPreset = { ...mockPreset, isDefault: false };
-
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [nonDefaultPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: mockMutate,
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      expect(screen.getByRole('dialog')).toBeInTheDocument();
-    });
-
-    // Button should be disabled when no preset is selected (no default preset)
-    const addButton = screen.getByText('Add to Queue');
-    expect(addButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add to Queue' })).toBeDisabled();
   });
 
   it('should show message when no presets available', async () => {
-    const user = userEvent.setup();
-    const deviations = [createMockPublishedDeviation('1')];
+    await openPresetDialog([]);
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      expect(screen.getByText('No price presets available')).toBeInTheDocument();
-      expect(
-        screen.getByText('Create a price preset first in the Price Presets page')
-      ).toBeInTheDocument();
-    });
+    expect(screen.getByText('No price presets available')).toBeInTheDocument();
+    expect(
+      screen.getByText('Create a price preset first in the Price Presets page')
+    ).toBeInTheDocument();
   });
 
-  it('should display external links for deviations with URLs', () => {
-    const deviations = [createMockPublishedDeviation('1')];
-
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
+  it('should display external links for deviations with URLs', async () => {
+    await renderPublished();
 
     const link = screen.getByRole('link');
     expect(link).toHaveAttribute('href', 'https://deviantart.com/deviation/1');
@@ -558,77 +181,19 @@ describe('Published', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
 
-  it('should format published date correctly', () => {
+  it('should format published date correctly', async () => {
     const publishedDate = new Date('2025-01-15T10:00:00Z');
-    const deviations = [
+    await renderPublished([
       createMockPublishedDeviation('1', { publishedAt: publishedDate.toISOString() }),
-    ];
+    ]);
 
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [mockPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
+    const expected = publishedDate.toLocaleString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
     });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    // Check that the date is formatted and displayed
-    expect(screen.getByText(/1\/15\/2025/)).toBeInTheDocument();
-  });
-
-  it('should pre-select default preset when opening dialog', async () => {
-    const user = userEvent.setup();
-    const defaultPreset = { ...mockPreset, isDefault: true };
-    const deviations = [createMockPublishedDeviation('1')];
-
-    vi.mocked(useQuery).mockImplementation((options: any) => {
-      if (options.queryKey[0] === 'deviations') {
-        return {
-          data: { deviations, total: 1 },
-          isLoading: false,
-          isError: false,
-          error: null,
-        } as any;
-      }
-      return {
-        data: { presets: [defaultPreset] },
-        isLoading: false,
-        isError: false,
-        error: null,
-      } as any;
-    });
-
-    vi.mocked(useMutation).mockReturnValue({
-      mutate: vi.fn(),
-      isPending: false,
-    } as any);
-
-    render(<Published />);
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    await user.click(checkboxes[1]);
-
-    const setExclusiveButton = screen.getByText(/Set as Exclusive \(1\)/);
-    await user.click(setExclusiveButton);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Standard - \$50.00 \(Default\)/)).toBeInTheDocument();
-    });
+    expect(screen.getByText(expected)).toBeInTheDocument();
   });
 });
