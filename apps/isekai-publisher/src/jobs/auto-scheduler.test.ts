@@ -2396,9 +2396,13 @@ describe('auto-scheduler', () => {
       await runAutoSchedulerManually();
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to schedule draft'),
+        expect.stringContaining('Failed to queue draft draft-1'),
         expect.any(Error)
       );
+      // Past-due recovery will publish it, so it counts toward the run and the daily quota.
+      expect(mockPrismaAutomationExecutionLogCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ scheduledCount: 1 }),
+      });
     });
   });
 
@@ -2512,11 +2516,12 @@ describe('auto-scheduler', () => {
       mockPrismaDeviationFindMany.mockResolvedValue(
         ['draft-1', 'draft-2', 'draft-3', 'draft-4'].map(mockDraft)
       );
-      mockScheduleDeviation.mockRejectedValue(new Error('Queue error'));
+      mockPrismaDeviationUpdateMany.mockRejectedValue(new Error('Database error'));
 
       await run(automation);
 
-      expect(mockScheduleDeviation).toHaveBeenCalledTimes(2);
+      expect(mockPrismaDeviationUpdateMany).toHaveBeenCalledTimes(2);
+      expect(mockScheduleDeviation).not.toHaveBeenCalled();
     });
 
     it('creates no subscription job for a draft lost to someone else', async () => {
