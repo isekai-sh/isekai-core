@@ -18,7 +18,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
-import { cancelUpload, closeUpload, retryFailed, type Upload } from './upload-queue';
+import { cancelUpload, closeUpload, retryFailed, type Upload } from './uploads';
 
 /**
  * How far the uploads are. Below the bars of the pages, which make room for it with
@@ -65,11 +65,7 @@ export function UploadBar({ uploads }: { uploads: Upload[] }) {
           {going.length > 0
             ? `Adding ${added} of ${files.length}`
             : `${added} of ${files.length} added`}
-          {failed.length > 0 && (
-            <span className="text-amber-300">
-              . {failed.length} {failed.length === 1 ? 'was' : 'were'} not
-            </span>
-          )}
+          {failed.length > 0 && <span className="text-amber-300">. {failed.length} failed</span>}
         </p>
         {going.length > 0 && (
           <Progress

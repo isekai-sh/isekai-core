@@ -28,7 +28,7 @@ import { errorText } from '@/lib/request';
 import { useAccount } from '@/stores/session';
 import { useAddImages } from './add-images';
 import { AddWindow } from './AddWindow';
-import { closeUpload, isUploading, useUploads, type Upload } from './upload-queue';
+import { closeUpload, isUploading, useUploads, type Upload } from './uploads';
 import { UploadBar } from './UploadBar';
 
 const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;

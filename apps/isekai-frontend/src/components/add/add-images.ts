@@ -16,7 +16,7 @@
  */
 
 import { create } from 'zustand';
-import { chooseFiles } from './upload-queue';
+import { chooseFiles } from './uploads';
 
 interface AddImages {
   isOpen: boolean;

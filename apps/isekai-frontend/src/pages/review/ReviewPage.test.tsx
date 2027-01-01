@@ -139,6 +139,11 @@ describe('Review, grid', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Keep all/ }));
     await wait(100);
     expect(states('ready')).toHaveLength(24);
+    // But whoever marks something has seen them
+    fireEvent.click(tiles()[0]);
+    fireEvent.click(screen.getByRole('button', { name: /^Keep 23/ }));
+    await wait(100);
+    expect(states('ready')).toHaveLength(47);
   });
 
   it('skips a set and offers it again at the end', async () => {
@@ -208,6 +213,19 @@ describe('Review, grid', () => {
       'true'
     );
     expect(writes()).toEqual([]);
+  });
+});
+
+describe('the place on the page', () => {
+  it('is the top again when other images are shown, and stays while marking', async () => {
+    await openReview(60);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: -900 } as any);
+    fireEvent.click(tiles()[3]);
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Keep 23/ }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
   });
 });
 

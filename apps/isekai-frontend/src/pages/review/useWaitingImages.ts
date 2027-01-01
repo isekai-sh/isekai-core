@@ -28,7 +28,7 @@ import {
   refreshQueue,
   type Queue,
   type QueueKind,
-} from './review-queue';
+} from './waiting-images';
 
 const PAGE_SIZE = 48;
 
@@ -38,9 +38,9 @@ const PAGE_SIZE = 48;
  *
  * @param wanted ids on the screen, which are checked too if they are older than that page
  */
-export function useReviewQueue(kind: QueueKind, wanted: () => string[]) {
+export function useWaitingImages(kind: QueueKind, wanted: () => string[]) {
   const client = useQueryClient();
-  const queryKey = [...postKeys.all, 'review-queue', kind];
+  const queryKey = [...postKeys.all, 'to-judge', kind];
   const taken = useRef(new Map<string, PostRow>());
   const now = () => client.getQueryData<Queue>(queryKey);
 
@@ -151,4 +151,4 @@ export function useReviewQueue(kind: QueueKind, wanted: () => string[]) {
   };
 }
 
-export type ReviewQueue = ReturnType<typeof useReviewQueue>;
+export type WaitingImages = ReturnType<typeof useWaitingImages>;

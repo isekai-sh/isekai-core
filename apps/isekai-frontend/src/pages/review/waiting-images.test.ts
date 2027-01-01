@@ -17,7 +17,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { aPost, inMinutes } from '@/fixtures/rows';
-import { addRows, olderThanPage, refreshQueue, type Queue } from './review-queue';
+import { addRows, olderThanPage, refreshQueue, type Queue } from './waiting-images';
 
 /** Number 100 is newer than number 1. */
 const image = (number: number, changes = {}) =>

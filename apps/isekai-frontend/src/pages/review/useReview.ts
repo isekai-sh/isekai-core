@@ -21,7 +21,7 @@ import type { BatchResult, KeepResult, KeptBefore, PostRow, RefusedPost } from '
 import { posts } from '@/lib/api/posts';
 import { refreshPosts } from '@/lib/query-keys';
 import { errorText } from '@/lib/request';
-import { belongs, type QueueKind } from './review-queue';
+import { belongs, type QueueKind } from './waiting-images';
 import {
   arrived,
   asGrid,
@@ -36,7 +36,7 @@ import {
   waiting,
   type ReviewSet,
 } from './review-set';
-import { useReviewQueue } from './useReviewQueue';
+import { useWaitingImages } from './useWaitingImages';
 
 /** A second press within this time was meant for the images before. */
 const SET_GUARD_MS = 700;
@@ -82,7 +82,7 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
   const client = useQueryClient();
   const [set, setSet] = useState<ReviewSet>(EMPTY_SET);
   const current = useRef(set);
-  const queue = useReviewQueue(kind, () => current.current.ids);
+  const queue = useWaitingImages(kind, () => current.current.ids);
   const { queue: loaded, now, loadMore, isLoadingMore, loadMoreError } = queue;
 
   const busy = useRef(false);
@@ -102,6 +102,8 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
       if (after === before) return;
       const known = new Set(before.ids);
       if (after.ids.some((id) => !known.has(id))) shownAt.current.set = Date.now();
+      // Whoever moves or marks is looking at this set
+      else if (after.marked !== before.marked || after.isTouched) shownAt.current.set = 0;
       if (after.focus !== before.focus) shownAt.current.focus = Date.now();
       current.current = after;
       setSet(after);

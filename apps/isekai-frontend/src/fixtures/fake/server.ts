@@ -67,8 +67,8 @@ export class FakeError extends Error {
 }
 export const notFound = () => new FakeError(404, 'This was not found. It may have been deleted.');
 
-/** Like the real API, these work without the header. */
-const WITHOUT_ACCOUNT = /^\/(auth|config)\//;
+/** Like the real API and the storage, these work without the header. */
+const WITHOUT_ACCOUNT = /^\/(auth|config|fake)\//;
 
 const routes = Object.entries({
   ...sessionRoutes,

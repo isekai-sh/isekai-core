@@ -32,7 +32,7 @@ import { signInToFakeApi } from '@/test-helpers/fake-api';
 import { useAddImages } from './add-images';
 import { AddImagesButton } from './AddImagesButton';
 import { AddImagesHost } from './AddImagesHost';
-import { cancelUpload, closeUpload, discardChosen, useUploads } from './upload-queue';
+import { cancelUpload, closeUpload, discardChosen, useUploads } from './uploads';
 
 vi.mock('@/components/shared/notify', () => ({ notify: vi.fn() }));
 
@@ -206,6 +206,7 @@ describe('adding', () => {
     const { choose, user, data, creates, sent } = setUp();
     await choose([image(`${'long '.repeat(20)}.png`), image('Fox.jpeg', 'image/jpeg')]);
     await user.type(screen.getByRole('textbox', { name: 'Add a tag' }), 'forest{Enter}');
+    await user.click(screen.getByRole('button', { name: 'Add a description' }));
     await user.type(screen.getByRole('textbox', { name: 'Description' }), 'Hello');
     await user.click(screen.getByRole('button', { name: 'Add 2 images' }));
 
@@ -277,7 +278,7 @@ describe('adding', () => {
     const { choose, user } = setUp();
     await choose(images(2));
     await user.click(screen.getByRole('radio', { name: 'Schedule...' }));
-    await user.click(screen.getByRole('button', { name: 'Add 2 images' }));
+    await user.click(screen.getByRole('button', { name: 'Add 2 images, then schedule' }));
     expect(
       await screen.findByRole('dialog', { name: 'Schedule 2 posts for mira' })
     ).toBeInTheDocument();
@@ -287,7 +288,7 @@ describe('adding', () => {
     const { choose, user, data } = setUp();
     await choose(images(2));
     await user.click(screen.getByRole('radio', { name: 'Publish now' }));
-    await user.click(screen.getByRole('button', { name: 'Add 2 images' }));
+    await user.click(screen.getByRole('button', { name: 'Add 2 images, then publish' }));
     const question = await screen.findByRole('alertdialog', { name: 'Publish 2 posts now?' });
     expect(data.posts.map(({ state }) => state)).toEqual(['ready', 'ready']);
     await user.click(within(question).getByRole('button', { name: 'Publish to mira' }));

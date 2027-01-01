@@ -16,7 +16,7 @@
  */
 
 import type { PostRow } from '@isekai/shared/api';
-import { dateOf, type QueueKind } from './review-queue';
+import { dateOf, type QueueKind } from './waiting-images';
 
 export const SET_SIZE = 24;
 

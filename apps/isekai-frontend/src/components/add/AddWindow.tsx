@@ -45,7 +45,7 @@ import {
   type Destination,
   type Plan,
   type UploadFile,
-} from './upload-queue';
+} from './uploads';
 
 const images = (count: number) => (count === 1 ? '1 image' : `${count} images`);
 
@@ -71,6 +71,7 @@ export function AddWindow({ onClose }: { onClose(): void }) {
     then: 'ready',
   });
   const [sameTitle, setSameTitle] = useState('');
+  const [isDescribing, setDescribing] = useState(false);
   const change = (changes: Partial<Plan>) => setPlan((before) => ({ ...before, ...changes }));
 
   const files = chosen?.files ?? [];
@@ -194,15 +195,17 @@ export function AddWindow({ onClose }: { onClose(): void }) {
 
           {files.length > 0 && (
             <>
-              <Field label="Tags">
-                <TagField value={plan.tags} onChange={(tags) => change({ tags })} suggestSaved />
-              </Field>
-              <Field label="Folder">
-                <FolderField
-                  value={plan.folderIds}
-                  onChange={(folderIds) => change({ folderIds })}
-                />
-              </Field>
+              <div className="grid gap-5 sm:grid-cols-2">
+                <Field label="Tags">
+                  <TagField value={plan.tags} onChange={(tags) => change({ tags })} suggestSaved />
+                </Field>
+                <Field label="Folder">
+                  <FolderField
+                    value={plan.folderIds}
+                    onChange={(folderIds) => change({ folderIds })}
+                  />
+                </Field>
+              </div>
               <Field label="Title">
                 <RadioGroup
                   aria-label="Title"
@@ -210,7 +213,7 @@ export function AddWindow({ onClose }: { onClose(): void }) {
                   onValueChange={(type) =>
                     change({ title: type === 'same' ? { type, text: '' } : { type: 'name' } })
                   }
-                  className="gap-0"
+                  className="gap-x-5 gap-y-0 sm:grid-cols-2"
                 >
                   <Choice value="name" label="The file name" />
                   <Choice
@@ -229,31 +232,40 @@ export function AddWindow({ onClose }: { onClose(): void }) {
                     maxLength={50}
                     value={sameTitle}
                     onChange={(event) => setSameTitle(event.target.value)}
-                    className="sm:max-w-sm"
                   />
                 )}
+                {files.length > 1 && (
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm lg:min-h-8">
+                    <Checkbox
+                      checked={plan.isOnePost}
+                      onCheckedChange={(checked) => change({ isOnePost: checked === true })}
+                    />
+                    All in one post
+                  </label>
+                )}
               </Field>
-              {files.length > 1 && (
-                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm lg:min-h-0">
-                  <Checkbox
-                    checked={plan.isOnePost}
-                    onCheckedChange={(checked) => change({ isOnePost: checked === true })}
+              {isDescribing ? (
+                <Field label="Description">
+                  <DescriptionField
+                    value={plan.description}
+                    onChange={(description) => change({ description })}
                   />
-                  All in one post
-                </label>
+                </Field>
+              ) : (
+                <Button
+                  variant="outline"
+                  className="h-11 lg:h-9"
+                  onClick={() => setDescribing(true)}
+                >
+                  Add a description
+                </Button>
               )}
-              <Field label="Description">
-                <DescriptionField
-                  value={plan.description}
-                  onChange={(description) => change({ description })}
-                />
-              </Field>
               <Field label="Then">
                 <RadioGroup
                   aria-label="Then"
                   value={plan.then}
                   onValueChange={(then) => change({ then: then as Destination })}
-                  className="gap-x-4 gap-y-0 sm:grid-cols-2"
+                  className="gap-x-5 gap-y-0 sm:grid-cols-2"
                 >
                   {destinations.map(([value, label]) => (
                     <Choice
@@ -306,6 +318,8 @@ export function AddWindow({ onClose }: { onClose(): void }) {
             {files.length > 0 && (
               <Button className="h-11 lg:h-9" disabled={needsTitle} onClick={add}>
                 Add {what}
+                {plan.then === 'schedule' && ', then schedule'}
+                {plan.then === 'publish' && ', then publish'}
               </Button>
             )}
           </div>

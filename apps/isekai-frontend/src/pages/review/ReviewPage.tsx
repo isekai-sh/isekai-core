@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Undo2 } from 'lucide-react';
-import { AddImagesButton } from '@/components/add/AddImagesButton';
+import { useAddImages } from '@/components/add/add-images';
 import { ErrorState } from '@/components/ErrorState';
 import { TagField } from '@/components/fields/TagField';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -34,7 +34,7 @@ import { useAccount } from '@/stores/session';
 import { Key } from './Key';
 import { KeysWindow } from './KeysWindow';
 import { LookCloser } from './LookCloser';
-import type { QueueKind } from './review-queue';
+import type { QueueKind } from './waiting-images';
 import { pageKey, TILE } from './review-keys';
 import { extendMark, focusOn, goOn, neighbour, toggleMark } from './review-set';
 import { ReviewGrid } from './ReviewGrid';
@@ -181,6 +181,18 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
       ?.focus();
   }, [set.focus, view, isLooking]);
 
+  // Other images start at the top, wherever the button was
+  const top = useRef<HTMLDivElement>(null);
+  const before = useRef<{ ids: string[]; focus: string | null }>({ ids: [], focus: null });
+  useLayoutEffect(() => {
+    const { ids, focus } = before.current;
+    before.current = { ids: set.ids, focus: set.focus };
+    const isOther = view === 'one' ? focus !== set.focus : !set.ids.some((id) => ids.includes(id));
+    if (isOther && (top.current?.getBoundingClientRect().top ?? 0) < 0) {
+      top.current?.scrollIntoView();
+    }
+  }, [set.ids, set.focus, view]);
+
   // --- New images move to the front while nobody is doing anything
   const lastInput = useRef(Date.now());
   useEffect(() => {
@@ -253,7 +265,25 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
     { label: 'Keys', onClick: () => setShowingKeys(true) },
   ];
   const title = kind === 'review' ? 'Review' : 'Not looked at yet';
-  const header = <PageHeader title={title} count={queue?.total} more={more} />;
+  const header = (
+    <PageHeader
+      title={title}
+      count={queue?.total || undefined}
+      // Up here it moves no image
+      action={
+        fresh.length > 0 && (
+          <Button
+            variant="secondary"
+            className="-my-1 h-11 lg:my-0 lg:h-9"
+            onClick={() => review.showNew(false)}
+          >
+            {fresh.length} new, show {fresh.length === 1 ? 'it' : 'them'}
+          </Button>
+        )
+      }
+      more={more}
+    />
+  );
 
   if (!queue) {
     return (
@@ -277,7 +307,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
   const shownIds = new Set(set.ids);
   return (
     // Room for the bar at the bottom
-    <div className={cn(!isEmpty && 'pb-20 lg:pb-0')}>
+    <div ref={top} className={cn('scroll-mt-4', !isEmpty && 'pb-20 lg:pb-0')}>
       {header}
       {kind === 'unchecked' && (
         <p className="-mt-2 mb-3 text-sm text-muted-foreground">
@@ -285,14 +315,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
           out. Keep marks them as looked at.
         </p>
       )}
-      <Controls
-        view={view}
-        onView={showView}
-        tags={storedTags}
-        onTags={setTags}
-        review={review}
-        isEmpty={isEmpty}
-      />
+      {!isEmpty && <Controls view={view} onView={showView} tags={storedTags} onTags={setTags} />}
       <RefusedList
         // The tiles that stayed say it themselves
         refused={review.refused.filter(({ id }) => !shownIds.has(id))}
@@ -303,16 +326,16 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
           New images could not be checked. This is tried again by itself.
         </p>
       )}
-      {fresh.length > 0 && (
-        <div className="mb-3 flex justify-center">
-          <Button variant="secondary" className="h-11 lg:h-9" onClick={() => review.showNew(false)}>
-            {fresh.length} new, show {fresh.length === 1 ? 'it' : 'them'}
-          </Button>
-        </div>
-      )}
-
       {isEmpty ? (
-        <Nothing kind={kind} review={review} />
+        <>
+          <Nothing kind={kind} review={review} />
+          <div className="flex items-center justify-center gap-3">
+            <p aria-live="polite" className="text-sm text-muted-foreground">
+              {review.message}
+            </p>
+            <UndoButton review={review} isShort={false} />
+          </div>
+        </>
       ) : view === 'grid' ? (
         <ReviewGrid
           ref={grid}
@@ -373,80 +396,78 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
   }
 }
 
-/** How to look, what to tag, and what just happened. */
+/** How to look, and what to tag */
 function Controls({
   view,
   onView,
   tags,
   onTags,
-  review,
-  isEmpty,
 }: {
   view: View;
   onView(view: View): void;
   tags: string[];
   onTags(tags: string[]): void;
-  review: Review;
-  isEmpty: boolean;
 }) {
   const [isTagging, setTagging] = useState(false);
-  const label = 'Tag what I keep';
   return (
-    <div className="mb-3 space-y-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div role="group" aria-label="View" className="flex rounded-md border border-input p-0.5">
-          {(['grid', 'one'] as const).map((one) => (
-            <button
-              key={one}
-              type="button"
-              aria-pressed={view === one}
-              onClick={() => onView(one)}
-              className={cn(
-                'h-10 rounded px-3 text-sm font-medium text-muted-foreground lg:h-8',
-                view === one && 'bg-secondary text-foreground'
-              )}
-            >
-              {one === 'grid' ? 'Grid' : 'One by one'}
-            </button>
-          ))}
-        </div>
-        <Button
-          variant="outline"
-          className="h-11 font-medium lg:hidden"
-          aria-expanded={isTagging}
-          onClick={() => setTagging(!isTagging)}
-        >
-          {tags.length > 0 ? `Tags: ${tags.length}` : 'Tags'}
-        </Button>
-        <div
-          className={cn(
-            'order-last w-full flex-wrap items-center gap-2 lg:order-none lg:flex lg:w-auto',
-            isTagging ? 'flex' : 'hidden'
-          )}
-        >
-          <span className="text-sm text-muted-foreground">{label}:</span>
-          <TagField value={tags} onChange={onTags} suggestSaved />
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <p
-            aria-live="polite"
-            className={cn('text-sm text-muted-foreground', !isEmpty && 'sr-only sm:not-sr-only')}
+    <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div role="group" aria-label="View" className="flex rounded-md border border-input p-0.5">
+        {(['grid', 'one'] as const).map((one) => (
+          <button
+            key={one}
+            type="button"
+            aria-pressed={view === one}
+            onClick={() => onView(one)}
+            className={cn(
+              'h-10 rounded px-3 text-sm font-medium text-muted-foreground lg:h-8',
+              view === one && 'bg-secondary text-foreground'
+            )}
           >
-            {review.message}
-          </p>
-          {review.canUndo && (
-            <Button
-              variant="outline"
-              className="h-11 lg:h-9"
-              disabled={review.isBusy}
-              onClick={() => void review.undo()}
-            >
-              <Undo2 /> Undo <Key>Z</Key>
-            </Button>
-          )}
-        </div>
+            {one === 'grid' ? 'Grid' : 'One by one'}
+          </button>
+        ))}
+      </div>
+      <Button
+        variant="outline"
+        className="h-11 font-medium lg:hidden"
+        aria-expanded={isTagging}
+        onClick={() => setTagging(!isTagging)}
+      >
+        {tags.length > 0 ? `Tagging: ${tags.length}` : 'Tag what I keep'}
+      </Button>
+      <div
+        className={cn(
+          'w-full flex-wrap items-center gap-2 lg:flex lg:w-auto',
+          isTagging ? 'flex' : 'hidden'
+        )}
+      >
+        <span className="hidden text-sm text-muted-foreground lg:inline">Tag what I keep:</span>
+        <TagField value={tags} onChange={onTags} suggestSaved />
       </div>
     </div>
+  );
+}
+
+/** Takes back the last decision. Without its word on a phone, where it has little room. */
+function UndoButton({
+  review,
+  isShort = true,
+  className,
+}: {
+  review: Review;
+  isShort?: boolean;
+  className?: string;
+}) {
+  if (!review.canUndo) return null;
+  return (
+    <Button
+      variant="outline"
+      aria-label="Undo"
+      className={cn('h-11 px-3 lg:h-9', className)}
+      onClick={() => void review.undo()}
+    >
+      <Undo2 /> <span className={cn(isShort && 'hidden sm:inline')}>Undo</span> <Key>Z</Key>
+    </Button>
   );
 }
 
@@ -477,19 +498,30 @@ function SetActions({ review }: { review: Review }) {
         : `Keep ${kept}, reject ${marked}`;
   return (
     <>
-      <p className="mr-auto text-sm text-muted-foreground" aria-live="polite">
-        {marked > 0 ? (
-          `${marked} marked`
-        ) : (
-          <>
-            <span className="lg:hidden">Tap what to reject</span>
-            <span className="hidden lg:inline">
-              Click what you do not want, then keep the rest. <Key>X</Key> marks, <Key>Space</Key>{' '}
-              looks closer.
-            </span>
-          </>
-        )}
-      </p>
+      <div className="mr-auto min-w-0">
+        <p
+          aria-live="polite"
+          className={cn(
+            'text-sm text-muted-foreground',
+            review.canUndo && 'sr-only sm:not-sr-only'
+          )}
+        >
+          {marked > 0 && review.refused.length === 0 ? (
+            `${marked} marked`
+          ) : review.message ? (
+            review.message
+          ) : (
+            <>
+              <span className="lg:hidden">Tap what to reject</span>
+              <span className="hidden lg:inline">
+                Click what you do not want, then keep the rest. <Key>X</Key> marks, <Key>Space</Key>{' '}
+                looks closer.
+              </span>
+            </>
+          )}
+        </p>
+      </div>
+      <UndoButton review={review} />
       <Button variant="outline" className="h-11 lg:h-9" onClick={() => review.skip(set.ids)}>
         Skip these
       </Button>
@@ -510,28 +542,38 @@ function OneActions({
   onReject(): void;
 }) {
   const { set } = review;
-  const size = 'h-12 flex-1 px-2 lg:h-10 lg:max-w-48';
+  const size = 'h-12 flex-1 px-2 lg:h-10 lg:w-32 lg:flex-none';
   return (
-    <div className="flex w-full justify-center gap-2">
-      <Button variant="outline" className={size} onClick={onReject}>
-        Reject <Key>X</Key>
-      </Button>
-      <Button
-        variant="outline"
-        className={size}
-        onClick={() => set.focus && review.skip([set.focus])}
-      >
-        Skip <Key>S</Key>
-      </Button>
-      <Button className={size} onClick={onKeep}>
-        Keep <Key>K</Key>
-      </Button>
+    <div className="flex w-full items-center justify-center gap-2 lg:grid lg:grid-cols-[1fr_auto_1fr]">
+      <p aria-live="polite" className="sr-only text-sm text-muted-foreground lg:not-sr-only">
+        {review.message}
+      </p>
+      <div className="contents lg:flex lg:gap-2">
+        <Button variant="outline" className={size} onClick={onReject}>
+          Reject <Key>X</Key>
+        </Button>
+        <Button
+          variant="outline"
+          className={size}
+          onClick={() => set.focus && review.skip([set.focus])}
+        >
+          Skip <Key>S</Key>
+        </Button>
+        <Button className={size} onClick={onKeep}>
+          Keep <Key>K</Key>
+        </Button>
+      </div>
+      <UndoButton
+        review={review}
+        className="order-first h-12 lg:order-none lg:h-10 lg:justify-self-end"
+      />
     </div>
   );
 }
 
 function Nothing({ kind, review }: { kind: QueueKind; review: Review }) {
   const { queue, set, isLoadingMore, loadMoreError, loadMore } = review;
+  const open = useAddImages((state) => state.open);
   if (loadMoreError) {
     return (
       <ErrorState
@@ -567,7 +609,7 @@ function Nothing({ kind, review }: { kind: QueueKind; review: Review }) {
     <EmptyState
       title="Nothing to review."
       text="New images from ComfyUI and uploads appear here by themselves."
-      action={<AddImagesButton />}
+      action={<Button onClick={() => open()}>Add images</Button>}
     />
   );
 }
