@@ -13,8 +13,11 @@ const ToastViewport = React.forwardRef<
   <ToastPrimitives.Viewport
     ref={ref}
     className={cn(
-      // The newest is at the bottom, above the bar of a narrow screen
-      'pointer-events-none fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-[100] flex flex-col gap-2 p-4 sm:left-auto sm:w-[420px] lg:bottom-0',
+      // The newest is at the bottom, above the bar of a narrow screen and that of an upload
+      'pointer-events-none fixed inset-x-0 bottom-[calc(4rem+var(--upload-bar,0px)+env(safe-area-inset-bottom))] z-[100] flex flex-col gap-2 p-4 sm:left-auto sm:w-[420px] lg:bottom-[var(--upload-bar,0px)]',
+      // And never on the buttons of a selection, of Review or of the post panel
+      'lg:[body:has([data-bottom-bar])_&]:bottom-[calc(4rem+var(--upload-bar,0px))]',
+      'max-lg:[body:has([data-bottom-bar=page])_&]:bottom-[calc(10.5rem+var(--upload-bar,0px)+env(safe-area-inset-bottom))]',
       className
     )}
     {...props}

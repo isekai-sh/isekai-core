@@ -50,7 +50,8 @@ export function SelectionBar({ count, total, onSelectAll, onClear, actions }: Se
     <div
       role="toolbar"
       aria-label="Selection"
-      className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 mt-4 rounded-lg border border-input bg-popover p-2 lg:bottom-4"
+      data-bottom-bar="page"
+      className="sticky bottom-[calc(4.5rem+var(--upload-bar,0px)+env(safe-area-inset-bottom))] z-30 mt-4 rounded-lg border border-input bg-popover p-2 lg:bottom-[calc(1rem+var(--upload-bar,0px))]"
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-1 items-center gap-2">
