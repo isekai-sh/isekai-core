@@ -109,7 +109,7 @@ describe('addresses', () => {
     ['/@mira/posts/trash', '/@mira/posts/trash', 'Posts'],
     ['/@mira/automation', '/@mira/automations', 'Automations'],
     ['/@mira/automation/a1', '/@mira/automations/a1', 'Automation'],
-    ['/@mira/automations/new', '/@mira/automations/new', 'Automation'],
+    ['/@mira/automations/new', '/@mira/automations/new', 'New automation'],
     ['/@mira/subscription-queue', '/@mira/automations/history', 'History'],
     ['/@mira/exclusives-queue', '/@mira/sales', 'Sales'],
     ['/@mira/sale-queue', '/@mira/sales', 'Sales'],
