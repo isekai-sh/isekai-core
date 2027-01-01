@@ -16,6 +16,7 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import { WAITS_FOR_HELPER } from '../subscriptions/jobs.js';
 import { MAY_BE_LIVE_MESSAGE } from './file-state.js';
 
 /**
@@ -32,11 +33,16 @@ const UNSCHEDULED = {
   scheduledByAgentKeyId: null,
 } as const;
 
-/** Omit `errorMessage` to keep the saved one; pass null to clear it. */
+/**
+ * Omit `errorMessage` to keep the saved one; pass null to clear it. What a draft was scheduled for
+ * before does not count any more, so `stashOnly` goes: otherwise the next publish would only
+ * upload a private copy.
+ */
 export function returnToDraft(errorMessage?: string | null) {
   return {
     status: 'draft' as const,
     ...UNSCHEDULED,
+    stashOnly: false,
     ...(errorMessage === undefined ? {} : { errorMessage }),
   };
 }
@@ -48,9 +54,10 @@ export function markFailed(errorMessage: string, failedAt = new Date()) {
 
 /**
  * End a post that will not be retried, with the reason. Shared by the publisher and
- * the recovery jobs, so every way of giving up leaves the same state: a post that should
- * have been published waits as failed. A draft that only went to Sta.sh was never meant to
- * be published by itself, so it is a draft again, with the reason on its subscription row.
+ * the recovery jobs, so every way of giving up leaves the same state: the post waits as failed,
+ * where no automation takes it again. If it was only to get a private copy it keeps
+ * `stashOnly`, so a retry uploads it again and does not show it to everyone. The reason is also
+ * on its job for subscribers and on the run that took it.
  *
  * @returns false if the post is no longer on its way out, for example cancelled
  */
@@ -62,8 +69,7 @@ export async function stopPublishing(
   const stopped = await prisma.deviation.updateMany({
     where: { id: post.id, status: { in: ['scheduled', 'uploading', 'publishing'] } },
     data: {
-      ...(post.stashOnly ? returnToDraft(errorMessage) : markFailed(errorMessage)),
-      stashOnly: false,
+      ...markFailed(errorMessage),
       // A lock left by a dead worker would block the artist's next try
       executionLockId: null,
       executionLockedAt: null,
@@ -76,6 +82,17 @@ export async function stopPublishing(
     await prisma.subscriptionQueue.updateMany({
       where: { deviationId: post.id, status: 'pending' },
       data: { status: 'failed', errorMessage, completedAt: new Date() },
+    });
+    // The run took the image, but nothing will go out. Only this is a better reason than waiting
+    await prisma.automationExecutionLog.updateMany({
+      where: {
+        posts: { some: { id: post.id } },
+        OR: [{ reasonCode: null }, { reasonCode: { in: WAITS_FOR_HELPER } }],
+      },
+      data: {
+        reasonCode: 'upload_failed',
+        errorMessage: `A private upload to DeviantArt failed: ${errorMessage}`,
+      },
     });
   }
   return true;

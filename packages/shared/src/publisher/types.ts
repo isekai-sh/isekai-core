@@ -91,6 +91,7 @@ export interface PublishJobResult {
   alreadyPublished?: boolean;
   alreadyRunning?: boolean; // Lock was already held by another worker
   noLongerScheduled?: boolean; // Cancelled, trashed or deleted since the job was queued
+  isPaused?: boolean; // The account is paused, so the post stays scheduled
   results?: PublishResult[];
 }
 
