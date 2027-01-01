@@ -34,7 +34,12 @@ export const useSentPosts = create<Record<string, SentPost>>(() => ({}));
 const isUnderWay = ({ state }: PostRow) =>
   state === 'sending' || state === 'scheduled' || state === 'waiting_helper';
 
+/** Most posts are live within seconds. Somebody who pressed Publish waits for that. */
+const CLOSE_LOOK_MS = 2_000;
+const CLOSE_LOOK_FOR_MS = 60_000;
+
 const watching = new WeakSet<QueryClient>();
+let timer: ReturnType<typeof setTimeout> | undefined;
 let isChecking = false;
 
 function forget(ids: string[]): void {
@@ -106,6 +111,15 @@ async function check(client: QueryClient): Promise<void> {
   }
 }
 
+function lookClosely(client: QueryClient, until = Date.now() + CLOSE_LOOK_FOR_MS): void {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    await check(client);
+    const isWaiting = Object.keys(useSentPosts.getState()).length > 0;
+    if (isWaiting && Date.now() < until) lookClosely(client, until);
+  }, CLOSE_LOOK_MS);
+}
+
 /** Says when these posts are live or have failed, also if another page is open by then. */
 export function watchSent(client: QueryClient, sent: PostRow[], before: PostRow[]): void {
   const problems = new Map(before.map(({ id, problem }) => [id, problem]));
@@ -116,9 +130,10 @@ export function watchSent(client: QueryClient, sent: PostRow[], before: PostRow[
         .map((post) => [post.id, { post, problem: problems.get(post.id) ?? null }])
     )
   );
+  lookClosely(client);
   if (watching.has(client)) return;
   watching.add(client);
-  // The counts are read every 10 seconds, so this needs no clock of its own
+  // Later with the counts, which are read every 10 seconds
   client.getQueryCache().subscribe(({ type, query, ...event }) => {
     if (type !== 'updated' || query.queryKey.join() !== postKeys.counts.join()) return;
     const { action } = event as { action?: { type: string } };

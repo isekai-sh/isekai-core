@@ -233,7 +233,16 @@ function UncertainFile({
         >
           Publish again
         </Button>
-        {isPaused && <span className="text-sm text-muted-foreground">Posting is paused</span>}
+        {(isPaused || !url.trim()) && (
+          <span className="text-sm text-muted-foreground">
+            {[
+              !url.trim() && 'If it is live, enter its link first.',
+              isPaused && 'Posting is paused.',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          </span>
+        )}
       </div>
     </form>
   );
