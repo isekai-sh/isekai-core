@@ -55,6 +55,14 @@ describe('Home', () => {
     expect(await block(/^Went out in the last 24 hours: \d+$/)).toBeInTheDocument();
   });
 
+  it('says at the top what goes out next, above a long list of problems', async () => {
+    open();
+    const next = await screen.findByText('Next to go out:');
+    const needs = await block('Needs you');
+    expect(next.compareDocumentPosition(needs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(next.parentElement).toHaveTextContent(/\d\d:\d\d, \S/);
+  });
+
   it('says so when nothing needs you', async () => {
     open({ needsYou: [] });
     const needs = await block('Needs you');
