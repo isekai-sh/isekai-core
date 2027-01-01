@@ -16,7 +16,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { parseBoolean } from './env.js';
+import { parseBoolean, serverTimeZone } from './env.js';
 
 describe('parseBoolean', () => {
   it.each(['true', 'TRUE', ' True ', '1', ' 1 '])('reads %j as true', (raw) => {
@@ -33,5 +33,20 @@ describe('parseBoolean', () => {
 
   it.each(['yes', 'no', 'off', '2', 'false # note'])('refuses %j and names the setting', (raw) => {
     expect(() => parseBoolean('FLAG', raw)).toThrow('FLAG must be true, false, 1 or 0');
+  });
+});
+
+describe('serverTimeZone', () => {
+  it('is UTC by default', () => {
+    expect(serverTimeZone('')).toBe('UTC');
+    expect(serverTimeZone('  ')).toBe('UTC');
+  });
+
+  it('accepts a zone name and refuses anything else, naming the setting', () => {
+    expect(serverTimeZone(' Asia/Jakarta ')).toBe('Asia/Jakarta');
+    expect(() => serverTimeZone('Asia/Jakata')).toThrow(
+      'TZ must be a timezone name such as Asia/Jakarta or UTC (got "Asia/Jakata")'
+    );
+    expect(() => serverTimeZone('+07:00')).toThrow('TZ must be a timezone name');
   });
 });

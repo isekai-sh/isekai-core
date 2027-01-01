@@ -572,6 +572,12 @@ export interface DashboardOverviewResponse {
 export * from './publisher/index.js';
 
 // ============================================
+// Automations Module
+// ============================================
+
+export * from './automations/index.js';
+
+// ============================================
 // Storage Module
 // ============================================
 

@@ -8,15 +8,14 @@
 --
 -- * Dropping generation_runs.workflow does not return disk space. Run
 --   VACUUM FULL generation_runs afterwards; it cannot run in a transaction.
--- * Existing accounts keep their timezone, and timezone_confirmed_at stays empty.
+-- * Schedules run in the timezone of the server, set with TZ. users.timezone is no
+--   longer read. The hours on the rules stay as typed.
 -- * updated_at is left alone on repaired rows, so old failures do not show up as
 --   new ones.
 -- ---------------------------------------------------------------------------
 -- New types, columns and tables
 -- ---------------------------------------------------------------------------
 CREATE TYPE "FilePublishState" AS ENUM ('pending', 'started', 'published', 'unknown', 'failed');
-
-ALTER TABLE "users" ADD COLUMN "timezone_confirmed_at" TIMESTAMP(3);
 
 ALTER TABLE "deviations"
   ADD COLUMN "trashed_from" "DeviationStatus",
@@ -41,12 +40,18 @@ ALTER TABLE "generation_recipes"
   ADD COLUMN "paused_at" TIMESTAMP(3),
   ADD COLUMN "pause_reason" TEXT,
   ADD COLUMN "consecutive_failures" INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN "next_attempt_at" TIMESTAMP(3);
+  ADD COLUMN "next_attempt_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_timezone" TEXT;
 
 ALTER TABLE "generation_runs" ADD COLUMN "attempt" INTEGER NOT NULL DEFAULT 1;
 
 -- Empty means "calculate from now", so this release triggers no catch-up runs.
-ALTER TABLE "automation_schedule_rules" ADD COLUMN "next_run_at" TIMESTAMP(3);
+ALTER TABLE "automation_schedule_rules"
+  ADD COLUMN "next_run_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_timezone" TEXT;
+
+ALTER TABLE "automation_schedule_occurrences" ADD COLUMN "timezone" TEXT;
 
 ALTER TABLE "automation_execution_logs" ADD COLUMN "rule_id" TEXT;
 
