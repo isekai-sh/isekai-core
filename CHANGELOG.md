@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - ComfyUI uploads are limited per API key (1,000 per 15 minutes, set with `COMFYUI_UPLOAD_RATE_LIMIT`) instead of 100 per IP address. Requests with a bad key are limited per IP. A refused request gets 429 with `Retry-After` and a JSON message.
+- A thumbnail interrupted by a crash is generated on a later pass instead of staying missing for up to 24 hours.
 - Invalid input now returns 400 with a message naming the field, and a list of fields, instead of "Something went wrong".
 
 ### Changed

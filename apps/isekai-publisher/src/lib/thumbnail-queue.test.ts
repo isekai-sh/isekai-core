@@ -32,6 +32,14 @@ describe('thumbnail queue', () => {
     );
   });
 
+  it('removes a retained completed job so the file can run again', async () => {
+    getState.mockResolvedValue('completed');
+    getJob.mockResolvedValue({ getState, remove });
+    await enqueueThumbnail('file-123');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(add).toHaveBeenCalledOnce();
+  });
+
   it('removes an exhausted retained failure before re-enqueueing', async () => {
     getState.mockResolvedValue('failed');
     getJob.mockResolvedValue({ getState, remove });

@@ -29,7 +29,9 @@ export function thumbnailJobId(deviationFileId: string, version = THUMBNAIL_VERS
 export async function enqueueThumbnail(deviationFileId: string, targetVersion = THUMBNAIL_VERSION) {
   const jobId = thumbnailJobId(deviationFileId, targetVersion);
   const existing = await thumbnailQueue.getJob(jobId);
-  if (existing && (await existing.getState()) === 'failed') {
+  // A finished job keeps its id, and BullMQ ignores an add with a known id. Drop it so the file
+  // can run again, for example after a run that was skipped while another worker held its lease.
+  if (existing && ['completed', 'failed'].includes(await existing.getState())) {
     await existing.remove();
   }
   await thumbnailQueue.add('generate-v1', { deviationFileId, targetVersion }, { jobId });
