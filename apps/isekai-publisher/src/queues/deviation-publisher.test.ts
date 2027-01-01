@@ -516,37 +516,23 @@ describe('deviation-publisher', () => {
       expect(delay).toBe(0);
     });
 
-    it('should skip if job already exists in waiting state', async () => {
-      const { scheduleDeviation } = await import('./deviation-publisher.js');
+    it.each(['waiting', 'delayed', 'prioritized'])(
+      'replaces a %s job, which would publish at its old time',
+      async (state) => {
+        const { scheduleDeviation } = await import('./deviation-publisher.js');
+        const remove = vi.fn();
+        mockQueueGetJob.mockResolvedValue({
+          id: 'job-existing',
+          getState: vi.fn().mockResolvedValue(state),
+          remove,
+        });
 
-      const mockExistingJob = {
-        id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('waiting'),
-      };
+        await scheduleDeviation('dev-123', 'user-123', new Date(Date.now() + 60000), 'single');
 
-      mockQueueGetJob.mockResolvedValue(mockExistingJob);
-
-      const publishAt = new Date(Date.now() + 60000);
-      await scheduleDeviation('dev-123', 'user-123', publishAt, 'single');
-
-      expect(mockQueueAdd).not.toHaveBeenCalled();
-    });
-
-    it('should skip if job already exists in delayed state', async () => {
-      const { scheduleDeviation } = await import('./deviation-publisher.js');
-
-      const mockExistingJob = {
-        id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('delayed'),
-      };
-
-      mockQueueGetJob.mockResolvedValue(mockExistingJob);
-
-      const publishAt = new Date(Date.now() + 60000);
-      await scheduleDeviation('dev-123', 'user-123', publishAt, 'single');
-
-      expect(mockQueueAdd).not.toHaveBeenCalled();
-    });
+        expect(remove).toHaveBeenCalledOnce();
+        expect(mockQueueAdd).toHaveBeenCalledOnce();
+      }
+    );
 
     it('should skip if job already exists in active state', async () => {
       const { scheduleDeviation } = await import('./deviation-publisher.js');
@@ -651,12 +637,12 @@ describe('deviation-publisher', () => {
       expect(addCall[2].delay).toBeUndefined();
     });
 
-    it('should skip if job already exists', async () => {
+    it('should skip if the job is already running', async () => {
       const { publishDeviationNow } = await import('./deviation-publisher.js');
 
       const mockExistingJob = {
         id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('waiting'),
+        getState: vi.fn().mockResolvedValue('active'),
       };
 
       mockQueueGetJob.mockResolvedValue(mockExistingJob);
@@ -665,6 +651,24 @@ describe('deviation-publisher', () => {
 
       expect(mockQueueAdd).not.toHaveBeenCalled();
     });
+
+    it.each(['waiting', 'delayed', 'prioritized'])(
+      'replaces a %s job, which would publish at its old time',
+      async (state) => {
+        const { publishDeviationNow } = await import('./deviation-publisher.js');
+        const remove = vi.fn();
+        mockQueueGetJob.mockResolvedValue({
+          id: 'job-existing',
+          getState: vi.fn().mockResolvedValue(state),
+          remove,
+        });
+
+        await publishDeviationNow('dev-123', 'user-123', 'single');
+
+        expect(remove).toHaveBeenCalledOnce();
+        expect(mockQueueAdd).toHaveBeenCalledOnce();
+      }
+    );
 
     it('should remove and re-queue if job exists in failed state', async () => {
       const { publishDeviationNow } = await import('./deviation-publisher.js');

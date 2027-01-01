@@ -198,6 +198,25 @@ setInterval(
   5 * 60 * 1000
 );
 
+/**
+ * Remove the post's previous job. A job still waiting from an earlier schedule must
+ * not be kept, because it would publish at the old time.
+ *
+ * @returns false if that job is running now, so no new one may be added
+ */
+async function clearPreviousJob(jobId: string): Promise<boolean> {
+  const existingJob = await deviationPublisherQueue.getJob(jobId);
+  if (!existingJob) return true;
+
+  if ((await existingJob.getState()) === 'active') {
+    console.log(`[Deviation Publisher] Job ${jobId} is already running, skipping`);
+    return false;
+  }
+
+  await existingJob.remove();
+  return true;
+}
+
 // Helper function to schedule a deviation with jitter
 export async function scheduleDeviation(
   deviationId: string,
@@ -207,19 +226,7 @@ export async function scheduleDeviation(
 ) {
   const jobId = `deviation-${deviationId}`;
 
-  // Check if job already exists (de-duplication)
-  const existingJob = await deviationPublisherQueue.getJob(jobId);
-  if (existingJob) {
-    const state = await existingJob.getState();
-    if (state === 'waiting' || state === 'delayed' || state === 'active') {
-      console.log(
-        `[Deviation Publisher] Job ${jobId} already exists with state ${state}, skipping`
-      );
-      return;
-    }
-    // Remove if completed/failed to allow re-queueing
-    await existingJob.remove();
-  }
+  if (!(await clearPreviousJob(jobId))) return;
 
   const delay = actualPublishAt.getTime() - Date.now();
 
@@ -249,19 +256,7 @@ export async function publishDeviationNow(
 ) {
   const jobId = `deviation-${deviationId}`;
 
-  // Check if job already exists (de-duplication)
-  const existingJob = await deviationPublisherQueue.getJob(jobId);
-  if (existingJob) {
-    const state = await existingJob.getState();
-    if (state === 'waiting' || state === 'delayed' || state === 'active') {
-      console.log(
-        `[Deviation Publisher] Job ${jobId} already exists with state ${state}, skipping`
-      );
-      return;
-    }
-    // Remove if completed/failed to allow re-queueing
-    await existingJob.remove();
-  }
+  if (!(await clearPreviousJob(jobId))) return;
 
   // All jobs have equal priority (open-source version - no tier system)
   const priority = 5;
