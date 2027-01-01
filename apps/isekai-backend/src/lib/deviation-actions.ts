@@ -33,6 +33,7 @@ import {
   publishDeviationNow,
   scheduleDeviation,
 } from '../queues/deviation-publisher.js';
+import { afterCommit } from './after-commit.js';
 import { serializeDeviationFiles } from './deviation-files.js';
 
 /**
@@ -67,14 +68,20 @@ export function parseScheduleDate(scheduledAt: unknown): Date {
   return date;
 }
 
+/** For an action by an agent: the key it used. A person's action clears it from the post. */
+export interface ActedBy {
+  agentKeyId?: string;
+}
+
 /** Schedule fields with a random delay of 0-5 minutes, and all tries available. */
-function scheduleFields(scheduledAt: Date) {
+function scheduleFields(scheduledAt: Date, { agentKeyId = null }: ActedBy) {
   const jitterSeconds = Math.floor(Math.random() * 301);
   return {
     scheduledAt,
     jitterSeconds,
     actualPublishAt: new Date(scheduledAt.getTime() + jitterSeconds * 1000),
     retryCount: 0,
+    scheduledByAgentKeyId: agentKeyId,
   };
 }
 
@@ -98,9 +105,10 @@ export function serializeDeviation(deviation: Deviation, files: DeviationWithFil
 async function updateUnlessChanged(
   deviation: DeviationWithFiles,
   data: Prisma.DeviationUncheckedUpdateManyInput,
-  condition: Prisma.DeviationWhereInput = {}
+  condition: Prisma.DeviationWhereInput = {},
+  db: Prisma.TransactionClient = prisma
 ): Promise<Deviation> {
-  const updated = await prisma.deviation.updateMany({
+  const updated = await db.deviation.updateMany({
     where: {
       id: deviation.id,
       userId: deviation.userId,
@@ -114,7 +122,7 @@ async function updateUnlessChanged(
   if (updated.count === 0) {
     throw new AppError(409, 'This post changed or started publishing. Refresh and try again.');
   }
-  return prisma.deviation.findUniqueOrThrow({ where: { id: deviation.id } });
+  return db.deviation.findUniqueOrThrow({ where: { id: deviation.id } });
 }
 
 function assertScheduled(deviation: DeviationWithFiles, action: string) {
@@ -157,6 +165,7 @@ function stateAfterQueueError(previous: DeviationWithFiles, action: string, erro
       scheduledAt: previous.scheduledAt,
       actualPublishAt: previous.actualPublishAt,
       jitterSeconds: previous.jitterSeconds,
+      scheduledByAgentKeyId: previous.scheduledByAgentKeyId,
       errorMessage,
     };
   }
@@ -168,14 +177,18 @@ function queueError(error: unknown, message: string): AppError {
   return isRedisUnavailable(error) ? new ServiceUnavailableError() : new AppError(500, message);
 }
 
-export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: Date) {
+export async function schedulePost(
+  deviation: DeviationWithFiles,
+  scheduledAt: Date,
+  by: ActedBy = {}
+) {
   if (deviation.status !== 'draft' && deviation.status !== 'failed') {
     throw new AppError(400, 'Only drafts and failed deviations can be scheduled');
   }
   assertNotMaybeLive(deviation);
   assertHasFiles(deviation);
 
-  const fields = scheduleFields(scheduledAt);
+  const fields = scheduleFields(scheduledAt, by);
   const updated = await updateUnlessChanged(
     deviation,
     { status: 'scheduled', ...fields },
@@ -201,7 +214,20 @@ export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: D
   return serializeDeviation(updated, deviation.files);
 }
 
-export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt: Date) {
+/** Somebody else changed the post after its job was removed. If it is still scheduled, queue it. */
+async function restoreJob(id: string): Promise<void> {
+  await afterCommit('queue a post again that could not be moved', async () => {
+    const post = await prisma.deviation.findFirst({ where: { id, status: 'scheduled' } });
+    if (!post?.actualPublishAt) return;
+    await scheduleDeviation(post.id, post.userId, post.actualPublishAt, post.uploadMode);
+  });
+}
+
+export async function reschedulePost(
+  deviation: DeviationWithFiles,
+  scheduledAt: Date,
+  by: ActedBy = {}
+) {
   assertScheduled(deviation, 'rescheduled');
   assertNotMaybeLive(deviation);
 
@@ -215,8 +241,19 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
     throw new AppError(409, 'This post could not be moved, it may be publishing. Try again.');
   }
 
-  const fields = scheduleFields(scheduledAt);
-  const updated = await updateUnlessChanged(deviation, fields, NO_FILE_MAY_BE_LIVE);
+  const fields = scheduleFields(scheduledAt, by);
+  let updated: Deviation;
+  try {
+    // Of two moves at once one wins, and the job has its time
+    updated = await updateUnlessChanged(deviation, fields, {
+      ...NO_FILE_MAY_BE_LIVE,
+      scheduledAt: deviation.scheduledAt,
+      actualPublishAt: deviation.actualPublishAt,
+    });
+  } catch (error) {
+    await restoreJob(deviation.id);
+    throw error;
+  }
 
   try {
     await scheduleDeviation(
@@ -270,7 +307,8 @@ export async function returnPostToDraft(deviation: DeviationWithFiles) {
   return serializeDeviation(updated, deviation.files);
 }
 
-export async function publishPostNow(deviation: DeviationWithFiles) {
+/** Refuse a post that cannot be published right now. */
+export function assertPublishable(deviation: DeviationWithFiles) {
   if (deviation.status === 'scheduled' && deviation.executionLockId) {
     throw new AppError(409, 'This deviation is currently being published. Please wait.');
   }
@@ -279,8 +317,18 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
   }
   assertNotMaybeLive(deviation);
   assertHasFiles(deviation);
+}
 
-  // Dated now, so past-due recovery finds the post if its job is lost.
+/**
+ * The saved half of publishing now. The caller queues the job afterwards, with
+ * `publishDeviationNow`. The post is dated now, so past-due recovery finds it if its job is lost.
+ */
+export async function claimForPublishing(
+  db: Prisma.TransactionClient,
+  deviation: DeviationWithFiles,
+  { agentKeyId = null }: ActedBy = {}
+): Promise<void> {
+  assertPublishable(deviation);
   const now = new Date();
   await updateUnlessChanged(
     deviation,
@@ -290,9 +338,15 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
       actualPublishAt: now,
       jitterSeconds: 0,
       retryCount: 0,
+      scheduledByAgentKeyId: agentKeyId,
     },
-    NO_FILE_MAY_BE_LIVE
+    NO_FILE_MAY_BE_LIVE,
+    db
   );
+}
+
+export async function publishPostNow(deviation: DeviationWithFiles) {
+  await claimForPublishing(prisma, deviation);
 
   try {
     await publishDeviationNow(deviation.id, deviation.userId, deviation.uploadMode);
