@@ -580,7 +580,7 @@ await prisma.deviation.findMany({
 {
   "status": "scheduled",
   "matureLevel": "moderate",
-  "draftSelectionMethod": "random",
+  "takes": "random",
   "type": "fixed_time"
 }
 ```

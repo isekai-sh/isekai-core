@@ -28,97 +28,19 @@
 
 ## 1. Auto-Scheduler
 
-**File:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
-**Schedule:** Every minute (`* * * * *`)
-**Purpose:** Execute automation workflows - select drafts and schedule them
+**File:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`, every minute.
 
-**See:** `.context/features/automation.md` for complete workflow details
+Ends pauses that are over and interrupted runs, plans rules that have no next run, runs what is due
+(claimed first, so a planned time runs at most once) and what "Run now" asked for. Images and their
+order come from `packages/shared/src/automations/select-images.ts`, which the forecast uses too.
+Every planned time writes a row of history with what was taken and why not more. See
+`.context/features/automation.md`.
 
-**High-Level Flow:**
-
-```
-1. Plan the next run of rules that have none in the server's timezone
-2. Find enabled automations with a rule whose nextRunAt has come
-3. For each automation:
-   a. Acquire the execution lock (a lock older than 5 minutes has expired)
-   b. For each due rule, claim the run: move nextRunAt on, store the occurrence, create the log
-   c. Select drafts based on strategy (random, fifo, lifo)
-   d. Apply default values (tags, description, etc.)
-   e. Calculate the publish time with jitter
-   f. Update deviations → scheduled status, and count them on the log
-   g. Queue for publishing (deviation-publisher)
-   h. Optionally add to sale queue
-   i. Release the execution lock
-```
-
-**Draft Selection Strategies:**
-
-```typescript
-// Random
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  take: count * 2, // Get more, then shuffle
-});
-const selected = shuffleArray(drafts).slice(0, count);
-
-// FIFO (First In First Out)
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  orderBy: { createdAt: 'asc' },
-  take: count,
-});
-
-// LIFO (Last In First Out)
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  orderBy: { createdAt: 'desc' },
-  take: count,
-});
-```
-
-**Apply Default Values:**
-
-```typescript
-for (const deviation of selectedDrafts) {
-  for (const defaultValue of automation.defaultValues) {
-    const currentValue = deviation[defaultValue.fieldName];
-
-    // Only apply if empty (or always if applyIfEmpty = false)
-    if (defaultValue.applyIfEmpty && currentValue != null) {
-      continue;
-    }
-
-    deviation[defaultValue.fieldName] = defaultValue.value;
-  }
-}
-```
-
-**Calculate Schedule Time with Jitter:**
-
-```typescript
-// Base schedule time: when the run was claimed
-const scheduleTime = new Date();
-
-// Add jitter (random offset)
-const jitterRange = automation.jitterMaxSeconds - automation.jitterMinSeconds;
-const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * jitterRange);
-
-const actualPublishAt = new Date(scheduleTime.getTime() + jitterSeconds * 1000);
-
-await prisma.deviation.update({
-  where: { id: deviation.id },
-  data: {
-    status: 'scheduled',
-    scheduledAt: scheduleTime,
-    jitterSeconds,
-    actualPublishAt,
-    automationId: automation.id,
-  },
-});
-```
-
-**Error Handling:** The log entry exists from the claim on, with the text of an interrupted run. The end
-of the run replaces it with the error, or with nothing.
+Other jobs of the publisher: `pause-resume.ts` (also every minute, so a long run does not delay the
+end of a pause), `past-due-recovery.ts`, `stuck-job-recovery.ts` (both skip paused accounts),
+`trash-sweeper.ts`, `storage-deletions.ts`, `generation-scheduler.ts`, `generation-history.ts`
+(failed runs without a result go after 30 days), `agent-request-expiry.ts` and
+`agent-activity-cleanup.ts` (90 days).
 
 ---
 

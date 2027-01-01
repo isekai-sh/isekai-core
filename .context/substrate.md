@@ -16,9 +16,10 @@ Isekai Core is an **open-source DeviantArt automation platform** (AGPL-3.0) that
 
 - DeviantArt OAuth authentication and seamless posting
 - Scheduled publishing with automation workflows
-- Draft management and content organization
+- Review and organization of posts, for several accounts at once
 - ComfyUI integration for AI artwork generation (via [Isekai Comfy Node](https://github.com/isekai-sh/isekai-comfy-node))
-- Cloud storage with Cloudflare R2
+- S3-compatible storage (MinIO by default)
+- AI agents over MCP (`docs/mcp.md`)
 - Gallery synchronization and content browsing
 - Exclusives/sales management with price presets
 
@@ -114,15 +115,16 @@ isekai-core/
 
 The automation workflow system (`features/automation.md`) enables intelligent scheduling with:
 
-- Schedule rules (day of week, time ranges, jitter)
-- Default values (tags, description, mature level, etc.)
-- Draft selection strategies (oldest first, random, specific folder)
+- Times of the day or every few hours, on chosen weekdays
+- Values to fill in when missing or always set
+- Oldest, newest or random, from one shared pool of Ready images
+- A forecast and a history of every run
 - Execution locking to prevent conflicts
 - Sale queue integration for exclusives
 
 ### Publishing Flow
 
-Deviations move through lifecycle states: `review` → `draft` → `scheduled` → `uploading` → `publishing` → `published` / `failed`
+Deviations move through lifecycle states: `review` → `draft` (Ready) → `scheduled` → `uploading` → `publishing` → `published` / `failed`
 
 ### Reliability Features
 

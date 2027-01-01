@@ -197,18 +197,11 @@ Schedule every N minutes.
 
 Example: Every 4 hours, schedule 2 deviations.
 
-### 3. Daily Quota
+### Daily numbers
 
-Maximum posts per day (enforced by auto-scheduler).
-
-```json
-{
-  "type": "daily_quota",
-  "dailyQuota": 5
-}
-```
-
-Auto-scheduler checks how many deviations scheduled today before adding more.
+There is no `daily_quota` rule any more: the release migration turns each into `fixed_time` rules
+spread over the day. The column `daily_quota` stays filled on those, which marks their times as
+server time.
 
 **Next run:**
 `nextRunAt` is the next planned run. See `.context/features/automation.md`, "Execution Flow".

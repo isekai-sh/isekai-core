@@ -1,57 +1,36 @@
-# Subscription workflows
+# Subscriber automations
 
-Subscription automations prepare Core drafts in DeviantArt Sta.sh and hand off
-browser-only tier selection and submission to the Isekai Chrome extension.
+An automation whose audience is subscriber tiers prepares private copies in DeviantArt Sta.sh. The
+Isekai Chrome extension (the "browser helper") picks the tiers and submits them on the website.
 
-## Configuration and lifecycle
+## Lifecycle
 
-- Choose the subscription workflow kind and the exact primary tier name.
-- Additional tier names form an exact audience, not an inherited tier hierarchy.
-- New workflows default to dry run. The extension verifies the account, draft,
-  and selected tier set, then stops before saving changes.
-- Live automations first validate unverified items through the same dry-run
-  path. Successful dry-run completion queues the corresponding live job only
-  while the matching live automation remains enabled.
-- Sta.sh preparation retains the local item as a draft with `stashedAt` and
-  `stashItemId`. It does not count as public publishing or remove originals.
-- An edit after staging marks the Sta.sh copy as outdated and resets its dry run.
-  The publisher overwrites the same item about two minutes after the last edit;
-  until then no browser can claim the draft.
-- Drafts with a file that is or may be live on DeviantArt are never offered.
-- A live completion requires the exact selected tier set and browser evidence
-  that submission completed and the draft left Sta.sh.
-- Unsafe browser mappings move to `needs_attention` instead of blind retries.
+- The exact primary tier name and any additional ones form the audience, not a tier hierarchy.
+- Every job is first checked by the helper: account, image and tier set, without saving. Only after
+  that check passes is the job that submits queued, while the automation is still on. There is no
+  practice mode to configure; the migration switched automations that were still in one off.
+- Sta.sh preparation leaves the post Ready with `stashedAt` and `stashItemId`.
+- An edit after that marks the private copy outdated and resets its check. The publisher
+  overwrites the same item about two minutes after the last edit.
+- Posts with a file that is or may be live are never offered.
+- A completion needs the exact tier set and the helper's evidence that the item left Sta.sh. The
+  app says "sent to subscribers"; nothing confirms that the tier has it.
+- A failed or unclear job shows on Failed with its reason and does not stop the next image.
+  `POST /api/posts/:id/retry-subscriber` tries it again.
 
-The Subscription Queue page supports manual fills, recent results, and retries.
-Fixed-time rules accept an item count; occurrence records prevent repeated
-scheduling within the same matching time window.
+Runs and their reasons are in History. The server saves when the helper last asked
+(`users.helper_last_seen_at`), and the app warns when jobs wait and it is silent. A paused account
+gives the helper no subscriber jobs; sales go on.
 
-## API and compatibility
+## Helper API
 
-All `/api/subscription-queue` routes are account-scoped and protected by the
-existing hybrid authentication middleware. List requests accept `page`, `limit`,
-and `status`. Browser clients claim with `/next`, renew with `/:id/heartbeat`,
-and report `/:id/complete` or `/:id/fail` using their client ID. Manual actions
-use `/fill` and `/:id/retry`.
-
-Multi-tier jobs require the `subscription_multi_tier_v1` client capability.
-Older clients are not offered multi-tier jobs. Apply the additive schema
-migrations and update Core before using the subscription-capable extension.
-Existing singleton targets are preserved by the multi-tier migration.
+`/api/subscription-queue` (list, `/next`, `/:id/heartbeat`, `/:id/complete`, `/:id/fail`) takes the
+upload key of the account, or the session. Its formats are what the installed extension uses, so
+change them only together with it. Multi-tier jobs need the `subscription_multi_tier_v1` client
+capability. There is no `/fill` or `/:id/retry`: use Run now and `retry-subscriber`.
 
 ## Account health
 
-API and publisher processes share a version-guarded OAuth refresh lease.
-Provider-confirmed invalid refresh credentials require reconnecting; transient
-network failures and application-credential errors are kept distinct.
-Scheduled items are preserved during reconnect incidents. The UI displays a
-reconnect banner, and administrators can inspect token-free account health in
-Settings. No access or refresh tokens are returned by the health endpoint.
-
-## Validation
-
-Tests cover concurrent token refresh, credential preservation, exact tier sets,
-account-scoped job claims and completion, stale failure reports, dry-run
-promotion, fixed-time occurrence claims, and UTF-8-safe Sta.sh title matching.
-Live browser selectors still depend on DeviantArt's current UI; a dry run is
-not a substitute for reviewing a changed provider interface.
+API and publisher share a version-guarded OAuth refresh lease. A confirmed invalid refresh token
+asks for a reconnect; network and application-credential errors are kept apart. While an account
+needs a reconnect, automations skip their times and posts wait.

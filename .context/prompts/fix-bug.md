@@ -18,7 +18,7 @@
 
 ```
 Steps to Reproduce:
-1. Navigate to /automation
+1. Navigate to /automations
 2. Click "Create Automation"
 3. Add schedule rule with time range 23:00-01:00
 4. Save automation
