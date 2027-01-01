@@ -42,6 +42,10 @@
 | express-rate-limit   | ^8.2.1  | Request rate limiting          |
 | zod                  | ^3.23.8 | Runtime input validation       |
 
+**MCP endpoint** (`src/mcp`): `@modelcontextprotocol/server` 2.6.0, `/express` 2.0.3 and `/node` 2.1.3, and
+`/client` 2.6.0 for tests. The SDK needs zod 4, which is installed as `zod4`. ESLint allows `zod4` only in
+`src/mcp` and `zod` only outside of it, because a schema of one does not work in the other.
+
 **Why Express:**
 
 - Mature, stable ecosystem (13+ years)
