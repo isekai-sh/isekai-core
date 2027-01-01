@@ -199,8 +199,9 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       const imageMetadata = await sharp(file.buffer).metadata();
       width = imageMetadata.width || null;
       height = imageMetadata.height || null;
-    } catch (error) {
-      console.error('Failed to extract image metadata:', error);
+    } catch {
+      // An automation would otherwise send it, and DeviantArt would refuse it
+      throw new AppError(400, 'This image is damaged or of an unknown kind, so it was not added.');
     }
   }
 

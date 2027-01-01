@@ -127,15 +127,24 @@ describe('errorHandler', () => {
       });
     });
 
-    it('should log the error', () => {
-      const req = createMockRequest();
-      const res = createMockResponse();
-      const next = createMockNext();
-      const error = new AppError(400, 'Bad request');
+    it('logs a fault in full, and an answer that was meant in one line', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const log = (error: AppError) =>
+        errorHandler(
+          error,
+          createMockRequest() as any,
+          createMockResponse() as any,
+          createMockNext()
+        );
 
-      errorHandler(error, req as any, res as any, next);
+      log(new AppError(400, 'Bad request'));
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('400 Bad request'));
 
-      expect(consoleErrorSpy).toHaveBeenCalledWith('Error:', error);
+      const fault = new AppError(500, 'Broken');
+      log(fault);
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Error:', fault);
+      warn.mockRestore();
     });
 
     it('should handle different status codes', () => {

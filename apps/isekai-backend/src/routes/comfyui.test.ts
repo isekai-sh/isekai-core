@@ -530,7 +530,7 @@ describe('comfyui routes', () => {
       });
     });
 
-    it('should handle sharp metadata extraction failure gracefully', async () => {
+    it('refuses an image that cannot be opened, before it is stored', async () => {
       const req = createMockRequest({
         user: mockUser,
         file: {
@@ -541,40 +541,19 @@ describe('comfyui routes', () => {
         },
         body: {},
       });
-      const res = createMockResponse();
-
       (validateFileType as any).mockReturnValue(true);
       (validateFileSize as any).mockReturnValue(true);
-      (generateStorageKey as any).mockReturnValue('deviations/user-123/test---abc123.jpg');
-      (uploadToStorage as any).mockResolvedValue(undefined);
-      (getPublicUrl as any).mockReturnValue(
-        'https://cdn.example.com/deviations/user-123/test---abc123.jpg'
-      );
-
-      const mockSharpInstance = {
+      (sharp as any).mockReturnValue({
         metadata: vi.fn().mockRejectedValue(new Error('Invalid image')),
-      };
-      (sharp as any).mockReturnValue(mockSharpInstance);
+      });
+      (uploadToStorage as any).mockClear();
 
-      (prisma.deviation.create as any).mockResolvedValue(mockDeviation);
-      (prisma.deviationFile.create as any).mockResolvedValue(mockDeviationFile);
-
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      await callUploadRoute(req, res);
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Failed to extract image metadata:',
-        expect.any(Error)
-      );
-      expect(prisma.deviationFile.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          width: null,
-          height: null,
-        }),
+      await expect(callUploadRoute(req, createMockResponse())).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining('damaged'),
       });
 
-      consoleErrorSpy.mockRestore();
+      expect(uploadToStorage).not.toHaveBeenCalled();
     });
 
     it('should skip metadata extraction for video files', async () => {

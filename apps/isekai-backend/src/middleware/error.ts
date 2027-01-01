@@ -74,14 +74,17 @@ export class ServiceUnavailableError extends AppError {
 
 export function errorHandler(
   error: Error,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): unknown {
   // The connection logs an outage itself, once instead of for every request
   const isOutage = isRedisUnavailable(error) || reportDatabaseOutage(error);
   const err = isOutage ? new ServiceUnavailableError() : error;
-  if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
+  if (err instanceof AppError && err.statusCode < 500) {
+    // An answer that was meant, such as 401 on the login page. Its details can hold a whole post.
+    console.warn(`${req.method} ${req.path}: ${err.statusCode} ${err.message}`);
+  } else if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
 
   // Too late for an answer, for example when the session could not be saved after it
   if (res.headersSent) {
