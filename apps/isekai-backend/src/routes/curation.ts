@@ -14,15 +14,13 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { THUMBNAIL_VERSION } from '@isekai/shared/storage';
 import { prisma } from '../db/index.js';
-import { env } from '../lib/env.js';
 import { serializeDeviationFiles } from '../lib/deviation-files.js';
+import { keepDrafts, moveToTrash, restoreFromTrash } from '../lib/curation-actions.js';
 import { curationScopeFilter, type CurationScope } from '../lib/curation-status.js';
 import { AppError } from '../middleware/error.js';
 
 const router = Router();
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const listQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -162,13 +160,8 @@ router.post('/:id/keep', async (req, res) => {
     throw new AppError(409, 'Only drafts can be curated');
   }
 
-  const now = new Date();
-  const result = await prisma.deviation.updateMany({
-    where: { id, userId, status: 'draft', scheduledAt: null, executionLockId: null },
-    data: { curationStatus: 'curated', curatedAt: now, updatedAt: now },
-  });
-
-  if (result.count === 0) {
+  const kept = await keepDrafts({ userId, postIds: [id] });
+  if (kept.length === 0) {
     throw new AppError(409, 'This draft is already being scheduled');
   }
 
@@ -214,49 +207,10 @@ router.post('/:id/discard', async (req, res) => {
     throw new AppError(409, 'Only drafts can be discarded');
   }
 
-  const now = new Date();
-  const purgeAfter = new Date(now.getTime() + env.DRAFT_TRASH_RETENTION_DAYS * DAY_MS);
-  const result = await prisma.$transaction(async (tx) => {
-    const discarded = await tx.deviation.updateMany({
-      // This condition deliberately mirrors scheduler eligibility. Whichever action
-      // wins first makes the other action fail without touching execution locks.
-      where: {
-        id,
-        userId,
-        status: 'draft',
-        scheduledAt: null,
-        executionLockId: null,
-      },
-      data: {
-        status: 'trashed',
-        discardedAt: now,
-        purgeAfter,
-        purgeStartedAt: null,
-        updatedAt: now,
-      },
-    });
-
-    if (discarded.count > 0) {
-      // Stop pending work and revoke an active media lease in the same transaction.
-      // Ready thumbnails stay ready and are available if the user restores the draft.
-      await tx.deviationFile.updateMany({
-        where: {
-          deviationId: id,
-          thumbnailStatus: { in: ['pending', 'processing', 'failed'] },
-        },
-        data: {
-          thumbnailStatus: 'skipped',
-          thumbnailLeaseId: null,
-          thumbnailLeaseExpiresAt: null,
-          thumbnailUpdatedAt: now,
-        },
-      });
-    }
-
-    return discarded;
-  });
-
-  if (result.count === 0) {
+  const moved = await prisma.$transaction((tx) =>
+    moveToTrash(tx, { userId, postIds: [id], from: 'draft' })
+  );
+  if (moved.length === 0) {
     throw new AppError(409, 'This draft is already being scheduled');
   }
 
@@ -276,40 +230,10 @@ router.post('/:id/restore', async (req, res) => {
     throw new AppError(409, 'This draft is already being permanently deleted');
   }
 
-  const now = new Date();
-  const result = await prisma.$transaction(async (tx) => {
-    const restored = await tx.deviation.updateMany({
-      where: { id, userId, status: 'trashed', purgeStartedAt: null },
-      data: {
-        status: 'draft',
-        discardedAt: null,
-        purgeAfter: null,
-        purgeStartedAt: null,
-        updatedAt: now,
-      },
-    });
-
-    if (restored.count > 0) {
-      // The thumbnail reconciler will safely requeue image work stopped by discard.
-      await tx.deviationFile.updateMany({
-        where: {
-          deviationId: id,
-          mimeType: { startsWith: 'image/' },
-          thumbnailStatus: 'skipped',
-          thumbnailVersion: { lt: THUMBNAIL_VERSION },
-        },
-        data: {
-          thumbnailStatus: 'pending',
-          thumbnailUpdatedAt: now,
-          thumbnailNextAttemptAt: null,
-        },
-      });
-    }
-
-    return restored;
-  });
-
-  if (result.count === 0) {
+  const restored = await prisma.$transaction((tx) =>
+    restoreFromTrash(tx, { userId, postIds: [id] })
+  );
+  if (restored.length === 0) {
     throw new AppError(409, 'This draft is already being permanently deleted');
   }
 
