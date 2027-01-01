@@ -12,7 +12,7 @@ $$;
 -- Null and an empty list mean every day, and so stay as they are
 CREATE FUNCTION pg_temp.move_days(days jsonb, moved int) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE
-    WHEN jsonb_typeof(days) = 'array' AND jsonb_array_length(days) > 0 THEN (
+    WHEN jsonb_typeof(days) = 'array' AND days <> '[]' THEN (
       SELECT jsonb_agg(names[(array_position(names, day) - 1 + moved + 7) % 7 + 1] ORDER BY n)
       FROM jsonb_array_elements_text(days) WITH ORDINALITY AS d(day, n),
         (SELECT ARRAY['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] AS names) week

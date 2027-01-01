@@ -41,6 +41,8 @@ INSERT INTO automation_schedule_rules (id, automation_id, type, time_of_day, int
   ('r-practice', 'practice', 'fixed_time', '11:30', NULL, 5, NULL, '["friday"]', 0, true),
   ('r-off', 'off', 'fixed_time', '9:05', NULL, 1, NULL, '[]', 0, true),
   ('r-hours', 'off', 'fixed_interval', NULL, 120, 1, NULL, '["monday"]', 1, true),
+  -- The old version stored "every day" also as a JSON null, which is no list
+  ('r-hourly', 'off', 'fixed_interval', NULL, 60, 1, NULL, 'null', 2, true),
   ('r-daily', 'daily', 'daily_quota', NULL, NULL, NULL, 3, NULL, 0, true),
   ('r-many', 'daily', 'daily_quota', NULL, NULL, NULL, 50, '["sunday"]', 1, false);
 INSERT INTO automation_default_values (id, automation_id, field_name, value, apply_if_empty) VALUES

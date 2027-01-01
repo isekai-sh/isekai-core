@@ -173,7 +173,8 @@ SELECT
   ) AS clock_changes,
   EXISTS (
     SELECT 1 FROM automation_schedule_rules WHERE type = 'fixed_interval'
-      AND jsonb_typeof(days_of_week) = 'array' AND jsonb_array_length(days_of_week) BETWEEN 1 AND 6
+      -- A plain AND may look at the length of something that is no list
+      AND CASE WHEN jsonb_typeof(days_of_week) = 'array' THEN jsonb_array_length(days_of_week) END BETWEEN 1 AND 6
   ) AS interval_days,
   EXISTS (SELECT 1 FROM automation_schedule_rules WHERE next_run_at IS NOT NULL) AS has_run
 \gset
