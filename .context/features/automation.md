@@ -19,13 +19,13 @@ The **Automation Workflow System** allows users to create workflows that automat
 **Architecture:**
 
 ```
-Auto-Scheduler Job (every 5 min)
+Auto-Scheduler Job (every minute)
     ↓
 Find Enabled Automations
     ↓
 For Each Automation:
   1. Acquire Execution Lock
-  2. Evaluate Schedule Rules → Should trigger?
+  2. Claim Each Rule Whose Next Run Has Come
   3. Select Drafts (random/fifo/lifo)
   4. Apply Default Values
   5. Calculate Jitter & Schedule Time
@@ -81,15 +81,15 @@ A workflow consists of:
 
 Three rule types determine **when** the automation triggers:
 
-| Rule Type        | Description            | Trigger Logic                                            |
-| ---------------- | ---------------------- | -------------------------------------------------------- |
-| `fixed_time`     | Specific time each day | Triggers at timeOfDay (with 7-min window)                |
-| `fixed_interval` | Every N minutes        | Triggers if intervalMinutes elapsed since last execution |
-| `daily_quota`    | Max posts per day      | Triggers if scheduled count < dailyQuota today           |
+| Rule Type        | Description            | Trigger Logic                                       |
+| ---------------- | ---------------------- | --------------------------------------------------- |
+| `fixed_time`     | Specific time each day | Triggers at timeOfDay                               |
+| `fixed_interval` | Every N minutes        | Triggers intervalMinutes after its last planned run |
+| `daily_quota`    | Max posts per day      | Triggers if scheduled count < dailyQuota today      |
 
 **All rules support:**
 
-- `daysOfWeek` filter - Optional array like `["monday", "friday"]` (uses user's timezone)
+- `daysOfWeek` filter - Optional array like `["monday", "friday"]` (in the server's timezone). Empty or `null` means every day
 - `enabled` flag - Can disable without deleting
 - `priority` - Higher priority rules execute first
 
@@ -150,212 +150,51 @@ function isEmpty(value: any): boolean {
 
 ### Step 1: Auto-Scheduler Cron Job
 
-**Schedule:** Every 5 minutes (`*/5 * * * *`)
+Runs every minute (`* * * * *`), and once 30 seconds after the publisher starts.
 
-```typescript
-cron.schedule('*/5 * * * *', async () => {
-  await runAutoScheduler();
-});
-```
+### Step 2: Plan the Next Run of Each Rule
 
-**Startup Behavior:**
+Every rule stores its next run in `nextRunAt`, and in `nextRunTimezone` the timezone that it was
+calculated in. The calculation is in `packages/shared/src/schedule.ts` and is the same for the API,
+the publisher, generators and the texts in the app.
 
-- Also runs once 30 seconds after server start
-- Ensures automations aren't delayed by up to 5 minutes on deploy
+- `timeOfDay`, `daysOfWeek` and "per day" are in the **server's timezone**, set with `TZ`.
+  `User.timezone` is not used.
+- A rule without a next run in the current timezone gets one in the next scan. That is how an upgrade
+  and a change of `TZ` work: the hours on the rules stay, and the first run is always in the future.
+  A fixed time that has already run on a date does not run on that date again.
+- Creating a rule, changing its schedule and switching it or its automation on also plan it, from now.
 
-### Step 2: Find Enabled Automations
+### Step 3: Lock the Automation
 
-```typescript
-const automations = await prisma.automation.findMany({
-  where: { enabled: true },
-  include: {
-    user: { select: { id: true, timezone: true } },
-    scheduleRules: {
-      where: { enabled: true },
-      orderBy: { priority: 'asc' },
-    },
-    defaultValues: true,
-    saleQueuePreset: true,
-  },
-});
-```
+`isExecuting` and `lastExecutionLock` keep runs of one automation from overlapping. A lock older than
+5 minutes belongs to a crashed run: the scheduler takes it over, and the API allows edits and deletes
+(`notRunning` and `isRunning` in `packages/shared/src/automations/next-runs.ts`).
 
-**Key:** Only enabled automations with enabled rules are processed.
+### Step 4: Claim the Due Runs
 
-### Step 3: Acquire Execution Lock
+A rule is due when `nextRunAt` has come. `planRun()` decides what to do:
 
-**Purpose:** Prevent concurrent execution of the same automation.
+- After downtime only the latest missed run counts, and only if it was due on the same day (or at most
+  10 minutes ago, for a run just before midnight). An older one is logged as skipped.
+- The next run follows from the planned time, not from when the scan ran.
 
-```typescript
-const lockTimeout = 5 * 60 * 1000; // 5 minutes
-const lockCutoff = new Date(Date.now() - lockTimeout);
+`claimRun()` then does all of this in one transaction: it moves `nextRunAt` on if nobody else has,
+checks the daily quota, stores an `AutomationScheduleOccurrence` (unique for rule and time) and creates
+the log entry. So a planned time runs **at most once**, also with several publishers or a restart in the
+middle. A run that dies keeps the message "This run was interrupted before it finished" and is not
+repeated.
 
-const lockAcquired = await prisma.automation.updateMany({
-  where: {
-    id: automation.id,
-    OR: [
-      { isExecuting: false },
-      { lastExecutionLock: null },
-      { lastExecutionLock: { lt: lockCutoff } }, // Expired lock
-    ],
-  },
-  data: {
-    isExecuting: true,
-    lastExecutionLock: new Date(),
-  },
-});
+### Step 5: Number of Posts
 
-if (lockAcquired.count === 0) {
-  console.log('Automation already executing, skipping');
-  return;
-}
-```
+| Rule             | Runs                                                        | Posts per run           |
+| ---------------- | ----------------------------------------------------------- | ----------------------- |
+| `fixed_time`     | at `timeOfDay`                                              | `deviationsPerInterval` |
+| `fixed_interval` | every `intervalMinutes`, first one interval after the start | `deviationsPerInterval` |
+| `daily_quota`    | every 5 minutes from midnight until `dailyQuota` is reached | 1                       |
 
-**Lock Release:**
-
-```typescript
-finally {
-  await prisma.automation.update({
-    where: { id: automation.id },
-    data: { isExecuting: false, lastExecutionLock: null },
-  });
-}
-```
-
-**Why Simpler Lock?**
-
-- Unlike deviation execution locks (UUID + optimistic locking), automation locks are simpler
-- Only one cron job runs globally, less concurrency risk
-- Stale lock detection (5-minute timeout) handles crashes
-
-### Step 4: Evaluate Schedule Rules
-
-**Timezone-Aware Evaluation:**
-
-All time/day calculations use **user's timezone** from `User.timezone` field.
-
-```typescript
-// Get current time in user's timezone
-const nowInUserTz = dateFnsTz.toZonedTime(new Date(), userTimezone);
-const currentTime = `${nowInUserTz.getHours().toString().padStart(2, '0')}:${nowInUserTz.getMinutes().toString().padStart(2, '0')}`;
-const currentDay = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][
-  nowInUserTz.getDay()
-];
-```
-
-**Rule Evaluation:**
-
-#### Fixed Time Rule
-
-```typescript
-if (rule.type === 'fixed_time') {
-  // Check day of week filter
-  if (rule.daysOfWeek) {
-    const daysArray = rule.daysOfWeek as string[];
-    if (!daysArray.includes(currentDay)) {
-      continue; // Not the right day
-    }
-  }
-
-  // Check if current time matches timeOfDay (7-minute window)
-  if (rule.timeOfDay && isTimeMatch(currentTime, rule.timeOfDay)) {
-    triggeredRules.push(rule);
-  }
-}
-
-function isTimeMatch(currentTime: string, targetTime: string): boolean {
-  const currentTotalMinutes = parseTime(currentTime);
-  const targetTotalMinutes = parseTime(targetTime);
-
-  const minutesSinceTarget = currentTotalMinutes - targetTotalMinutes;
-
-  // Trigger if target time passed within last 7 minutes
-  // (Cron runs every 5 min, 7-min window accounts for delays)
-  return minutesSinceTarget >= 0 && minutesSinceTarget < 7;
-}
-```
-
-**Example:** If rule has `timeOfDay: "14:00"` and cron runs at 14:03, it triggers (within 7-min window).
-
-#### Fixed Interval Rule
-
-```typescript
-if (rule.type === 'fixed_interval') {
-  const lastExecution = await getLastExecutionForRule(automationId, 'fixed_interval');
-
-  if (!lastExecution || hasIntervalElapsed(lastExecution, rule.intervalMinutes!)) {
-    triggeredRules.push(rule);
-  }
-}
-
-function hasIntervalElapsed(lastExecution: Date, intervalMinutes: number): boolean {
-  const elapsedMinutes = (Date.now() - lastExecution.getTime()) / (1000 * 60);
-  return elapsedMinutes >= intervalMinutes;
-}
-```
-
-**Example:** If rule has `intervalMinutes: 240` (4 hours) and last execution was 250 minutes ago, it triggers.
-
-#### Daily Quota Rule
-
-```typescript
-if (rule.type === 'daily_quota') {
-  if (await shouldScheduleForDailyQuota(automationId, rule.dailyQuota!, userTimezone)) {
-    triggeredRules.push(rule);
-  }
-}
-
-async function shouldScheduleForDailyQuota(
-  automationId: string,
-  dailyQuota: number,
-  userTimezone: string
-): Promise<boolean> {
-  // Get start of today in user's timezone
-  const nowInUserTz = dateFnsTz.toZonedTime(new Date(), userTimezone);
-  const todayInUserTz = new Date(nowInUserTz);
-  todayInUserTz.setHours(0, 0, 0, 0);
-
-  // Convert to UTC for database query
-  const todayUtc = dateFnsTz.fromZonedTime(todayInUserTz, userTimezone);
-
-  // Count scheduled today
-  const scheduledToday = await prisma.automationExecutionLog.aggregate({
-    where: {
-      automationId,
-      triggeredByRuleType: 'daily_quota',
-      executedAt: { gte: todayUtc },
-    },
-    _sum: { scheduledCount: true },
-  });
-
-  const totalScheduledToday = scheduledToday._sum.scheduledCount || 0;
-  return totalScheduledToday < dailyQuota;
-}
-```
-
-**Example:** If rule has `dailyQuota: 5` and 3 deviations scheduled today, it triggers (3 < 5).
-
-### Step 5: Calculate Schedule Count
-
-```typescript
-function calculateScheduleCount(rules: AutomationScheduleRule[]): number {
-  let count = 0;
-
-  for (const rule of rules) {
-    if (rule.type === 'fixed_time') {
-      count += 1; // 1 per trigger
-    } else if (rule.type === 'fixed_interval') {
-      count += rule.deviationsPerInterval || 1;
-    } else if (rule.type === 'daily_quota') {
-      count += 1; // 1 at a time to spread throughout day
-    }
-  }
-
-  return count;
-}
-```
-
-**Note:** If multiple rules trigger simultaneously, counts are summed.
+Each rule runs and is logged by itself (`AutomationExecutionLog.ruleId`), and a quota only counts the
+posts of its own rule.
 
 ### Step 6: Select Drafts
 
@@ -630,7 +469,7 @@ if (automation.isExecuting) {
 
 - At 2:00pm (±10 min jitter), schedules 1 random draft (Monday-Friday)
 - At 8:00pm (±10 min jitter), schedules 1 random draft (Monday-Friday)
-- User's timezone used for "2pm" and "8pm"
+- "2pm" and "8pm" are in the server's timezone (`TZ`)
 
 ### Example 2: Fixed Interval with Quotas
 
@@ -717,7 +556,7 @@ if (automation.isExecuting) {
   - Has `addWatermark: true` (forced)
   - Has `allowFreeDownload: false` (forced)
   - Added to sale queue with random price $30-$100
-- User's timezone determines "per day"
+- "Per day" is a day in the server's timezone (`TZ`)
 
 ---
 
@@ -729,7 +568,7 @@ if (automation.isExecuting) {
 
 **Why?** If auto-scheduler crashes mid-execution, lock will be released after 5 minutes on next run.
 
-**Trade-off:** If execution takes >5 minutes, duplicate run risk (rare, only with 1000+ drafts).
+A planned time still runs only once: each run is claimed by itself (see Step 4).
 
 ### Draft Selection Pool Size
 
@@ -764,7 +603,7 @@ CREATE INDEX idx_automation_logs_automation_executed ON automation_execution_log
 - N queries: Process each automation (N = automation count)
 - Per automation: ~5-10 queries (evaluate rules, select drafts, schedule, log)
 
-**Typical Load:** 10 users × 2 automations = 20 processed/5min = ~100 queries/5min (low)
+Automations without a due rule are not loaded, so most scans take two queries.
 
 ---
 
@@ -777,7 +616,7 @@ CREATE INDEX idx_automation_logs_automation_executed ON automation_execution_log
 1. Is automation enabled? (`enabled: true`)
 2. Are schedule rules enabled? (`scheduleRules[].enabled: true`)
 3. Are there available drafts? (status='draft', has files, scheduledAt=null)
-4. Is rule condition met? (time window, interval elapsed, quota not exceeded)
+4. When is the next run? (`nextRunAt` of the rule, in UTC)
 5. Is automation execution locked? (check `isExecuting`, `lastExecutionLock`)
 
 **Debug:**
@@ -806,20 +645,10 @@ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }];
 
 ### "Daily quota not working"
 
-**Cause:** User timezone mismatch.
+**Cause:** The day starts at midnight in the server's timezone, which is UTC unless `TZ` is set.
 
-**Check:**
-
-```typescript
-const user = await prisma.user.findUnique({
-  where: { id: userId },
-  select: { timezone: true },
-});
-
-// If timezone is UTC but user is in PST, "today" is wrong
-```
-
-**Fix:** Ensure `User.timezone` is set correctly (e.g., "America/Los_Angeles").
+**Fix:** Set `TZ`, for example `America/Los_Angeles`, for the backend, the publisher and the media
+worker, and restart them.
 
 ### "Jitter too predictable"
 

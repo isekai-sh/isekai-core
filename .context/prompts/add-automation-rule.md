@@ -94,39 +94,11 @@ const scheduleRuleSchema = z
 
 **File:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
 
-```typescript
-async function evaluateScheduleRules(
-  automation: Automation,
-  rules: AutomationScheduleRule[],
-  userTimezone: string
-): Promise<boolean> {
-  for (const rule of rules) {
-    // ... existing rule evaluations ...
-
-    // NEW: Weekly quota rule
-    if (rule.type === "weekly_quota") {
-      const startOfWeek = dateFnsTz.startOfWeek(new Date(), {
-        weekStartsOn: 0, // Sunday
-        timeZone: userTimezone,
-      });
-
-      const postsThisWeek = await prisma.automation ExecutionLog.count({
-        where: {
-          automationId: automation.id,
-          executedAt: { gte: startOfWeek },
-        },
-      });
-
-      if (postsThisWeek >= rule.maxPostsPerWeek!) {
-        console.log(`Weekly quota reached: ${postsThisWeek}/${rule.maxPostsPerWeek}`);
-        return false; // Don't schedule
-      }
-    }
-  }
-
-  return true; // All rules passed
-}
-```
+- `runAfter()` in `packages/shared/src/schedule.ts` returns the next run of a rule. Add the new type
+  there, and to `postsPerRun()` and `describeSchedule()`.
+- A limit that depends on past runs belongs in `claimRun()` in
+  `apps/isekai-publisher/src/jobs/auto-scheduler.ts`, as the daily quota does, counting logs by
+  `ruleId`.
 
 ---
 
@@ -221,7 +193,7 @@ describe('Weekly Quota Rule', () => {
 **Evaluation:**
 
 - Counts posts in current week (Sunday to Saturday)
-- Timezone-aware (uses user's timezone)
+- Timezone-aware (uses the server's timezone)
 - Allows scheduling if count < maxPostsPerWeek
 
 **Example:**
@@ -259,8 +231,8 @@ describe('Weekly Quota Rule', () => {
 ## Common Pitfalls
 
 1. **Timezone Issues**
-   - ❌ Use `new Date()` (server timezone)
-   - ✅ Use `dateFnsTz.toZonedTime()` (user timezone)
+   - ❌ Use `getHours()`, `setHours()` and the like
+   - ✅ Use `toZoned()` and `fromZoned()` from `@isekai/shared/schedule` with `serverTimeZone()`
 
 2. **Missing Validation**
    - ❌ Allow rule without required parameters

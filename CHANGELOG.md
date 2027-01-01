@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Automations say when they post, such as "Every Friday at 11:00 WIB: 5 posts", with their next run. "Up next" on the Automations page lists the coming runs of all automations and whether there are enough drafts.
+- `TZ` sets the timezone of the whole app. Every time is shown and entered in it, with its name, in any browser.
+
 ### Fixed
 
+- Automations run at their planned times: also close to midnight, every hour on the hour, and once per planned time even with several publishers or a restart in the middle. After downtime, only the latest run missed that day is made up for.
+- Rules that run at the same moment are logged separately, and a daily quota only counts the posts of its own rule.
+- Clearing the weekdays of a rule now means every day. Before, such a rule kept its old weekdays or never ran.
+- The Scheduled page shows when a post is really sent, with its random delay.
+- An automation whose run crashed can be edited and deleted after 5 minutes.
 - ComfyUI uploads are limited per API key (1,000 per 15 minutes, set with `COMFYUI_UPLOAD_RATE_LIMIT`) instead of 100 per IP address. Requests with a bad key are limited per IP. A refused request gets 429 with `Retry-After` and a JSON message.
 - A thumbnail interrupted by a crash is generated on a later pass instead of staying missing for up to 24 hours.
 - Gallery requests keep DeviantArt's reason when its error is not JSON, instead of failing with a 500.
@@ -21,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Set `TZ` before upgrading**, for example `TZ=Asia/Jakarta`, unless you want UTC. Rules keep their hours: one at 11:00 ran at 11:00 UTC and now runs at 11:00 in that timezone. Nothing runs at once after the upgrade, and automations stay on. If you use your own compose file, pass `TZ` to the backend, the publisher and the media worker.
+- A new rule that runs every few hours first runs after one interval, not at once.
 - **Check your settings before upgrading.** On/off settings set to `false` or `0` now really mean off. The clearest differences: `TEAM_INVITES_ENABLED=false` no longer allows anyone to join, `WHITELABEL_ENABLED=false` no longer turns whitelabeling on, and `HEALTH_CHECK_ENABLED=false` now turns the publisher's health server off, so a health check that depends on it will fail.
 - Sessions are in Redis unless `SESSION_STORE=postgres` is set. Without the setting, the store used to depend on what answered at startup.
 - `/api/health` only says that the API answers, without Redis and cache details. The new `/api/ready` checks PostgreSQL and Redis, and the publisher's `/ready` now checks PostgreSQL too. The compose files use them for their health checks.

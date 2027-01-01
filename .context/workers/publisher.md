@@ -44,7 +44,7 @@ Main Process (apps/isekai-publisher/src/index.ts)
 │   └─ r2-cleanup (concurrency: 2, planned)
 │
 ├─ Background Jobs (node-cron)
-│   ├─ auto-scheduler (every 5 minutes)
+│   ├─ auto-scheduler (every minute)
 │   ├─ stuck-job-recovery (every 5 minutes)
 │   ├─ past-due-recovery (every 10 minutes)
 │   └─ lock-cleanup (every 30 minutes)
@@ -194,53 +194,15 @@ refresh tokens that expire within 60 days.
 
 ### 1. Auto-Scheduler
 
-**Schedule:** Every 5 minutes
+**Schedule:** Every minute
 **Location:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
 
 **Purpose:** Execute automation workflows - select drafts and schedule them
 
 **See:** `.context/features/automation.md` for detailed workflow
 
-**Brief Flow:**
-
-```
-1. Find enabled automations
-2. For each automation:
-   a. Acquire execution lock
-   b. Check schedule rules (should run now?)
-   c. Select drafts based on strategy (random, fifo, lifo)
-   d. Apply default values (tags, description, etc.)
-   e. Calculate schedule time + jitter
-   f. Update deviations → scheduled status
-   g. Optionally add to sale queue
-   h. Release execution lock
-   i. Log execution
-```
-
-**Execution Lock:**
-
-```typescript
-// Prevent concurrent automation runs
-if (automation.isExecuting) {
-  console.log('Automation already executing, skipping');
-  return;
-}
-
-await prisma.automation.update({
-  where: { id: automation.id },
-  data: { isExecuting: true, lastExecutionLock: new Date() },
-});
-
-try {
-  // Execute automation logic
-  await scheduleDeviations(automation);
-} finally {
-  await prisma.automation.update({
-    where: { id: automation.id },
-    data: { isExecuting: false },
-  });
-}
-```
+Each rule stores its next run. A run is claimed in one transaction before drafts are taken, so a planned
+time runs at most once, also with several publishers.
 
 ### 2. Stuck Job Recovery
 

@@ -143,7 +143,7 @@ model User {
   refreshTokenExpiredEmailSent Boolean   @default(false)
   lastRefreshTokenRefresh      DateTime?
 
-  // User preferences
+  // Not used any more: the server has one timezone, set with TZ
   timezone                     String    @default("UTC")
 
   createdAt                    DateTime  @default(now())
@@ -355,7 +355,7 @@ model AutomationScheduleRule {
 
   type String  // "fixed_time", "fixed_interval", "daily_quota"
 
-  // Fixed time (e.g., "14:00", "09:30" in user's timezone)
+  // Fixed time (e.g., "14:00", "09:30" in the server's timezone)
   timeOfDay String?
 
   // Fixed interval (e.g., every 4 hours)
@@ -366,10 +366,13 @@ model AutomationScheduleRule {
   dailyQuota Int?
 
   // Day filter (JSON: ["monday", "friday"])
-  daysOfWeek Json?
+  daysOfWeek Json?  // null: every day
 
   priority Int     @default(0)
   enabled  Boolean @default(true)
+
+  nextRunAt       DateTime?
+  nextRunTimezone String?    // The timezone nextRunAt was calculated in. Another one: calculate again
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
