@@ -96,7 +96,7 @@ router.post('/', async (req, res) => {
 
   // Verify price preset belongs to user
   const preset = await prisma.pricePreset.findFirst({
-    where: { id: pricePresetId, userId: user.id },
+    where: { id: pricePresetId, userId: user.id, archivedAt: null },
   });
 
   if (!preset) {

@@ -103,7 +103,7 @@ describe('price-presets routes', () => {
       await callRoute('GET', '/', req, res);
 
       expect(prisma.pricePreset.findMany).toHaveBeenCalledWith({
-        where: { userId: 'user-123' },
+        where: { userId: 'user-123', archivedAt: null },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
       });
 
@@ -165,7 +165,7 @@ describe('price-presets routes', () => {
       await callRoute('GET', '/:id', req, res);
 
       expect(prisma.pricePreset.findFirst).toHaveBeenCalledWith({
-        where: { id: 'preset-123', userId: 'user-123' },
+        where: { id: 'preset-123', userId: 'user-123', archivedAt: null },
       });
 
       expect(res.json).toHaveBeenCalledWith(mockPreset);

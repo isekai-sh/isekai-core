@@ -224,7 +224,11 @@ describe('sale-queue routes', () => {
       await callRoute('POST', '/', req, res);
 
       expect(prisma.pricePreset.findFirst).toHaveBeenCalledWith({
-        where: { id: '00000000-0000-0000-0000-000000000001', userId: 'user-123' },
+        where: {
+          id: '00000000-0000-0000-0000-000000000001',
+          userId: 'user-123',
+          archivedAt: null,
+        },
       });
       expect(prisma.deviation.findMany).toHaveBeenCalledWith({
         where: {
