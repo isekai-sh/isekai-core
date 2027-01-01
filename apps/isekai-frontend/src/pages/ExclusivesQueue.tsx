@@ -298,7 +298,7 @@ export function ExclusivesQueue() {
                           </Badge>
                         </TableCell>
                         <TableCell className="font-mono text-sm">
-                          {formatPrice(item.pricePreset.price, item.pricePreset.currency)}
+                          {formatPrice(item.price, item.pricePreset.currency)}
                         </TableCell>
                         <TableCell>
                           <span className="text-sm text-muted-foreground truncate block max-w-[140px]">

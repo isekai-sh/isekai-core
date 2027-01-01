@@ -49,6 +49,7 @@ describe('ExclusivesQueue', () => {
         title: `Queue Item ${id}`,
         deviationUrl: `https://deviantart.com/deviation/${id}`,
       },
+      price: 5000,
       pricePreset: { name: 'Standard', price: 5000, currency: 'USD' },
       ...overrides,
     }) as unknown as SaleQueueItem;
@@ -84,6 +85,17 @@ describe('ExclusivesQueue', () => {
     render(<ExclusivesQueue />);
 
     expect(await screen.findByText('No items in queue')).toBeInTheDocument();
+  });
+
+  it("should show the item's own price, not the preset's", async () => {
+    await renderQueue([
+      createMockQueueItem('1', 'pending', {
+        price: 4200,
+        pricePreset: { name: 'Random', price: 0, currency: 'USD' },
+      } as Partial<SaleQueueItem>),
+    ]);
+
+    expect(screen.getByText('$42.00')).toBeInTheDocument();
   });
 
   it('should render queue items with status badges', async () => {

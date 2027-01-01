@@ -143,6 +143,12 @@ describe('Published', () => {
     expect(screen.getByRole('combobox')).toHaveTextContent('Standard - $50.00 (Default)');
   });
 
+  it('should show the range of a range preset', async () => {
+    await openPresetDialog([{ ...mockPreset, price: 0, minPrice: 3000, maxPrice: 10000 }]);
+
+    expect(screen.getByRole('combobox')).toHaveTextContent('Standard - $30.00 to $100.00');
+  });
+
   it('should add the selection to the queue', async () => {
     vi.mocked(saleQueue.addToQueue).mockResolvedValue({ created: 1, skipped: 0 } as any);
     const user = await openPresetDialog();

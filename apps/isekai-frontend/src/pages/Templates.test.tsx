@@ -87,6 +87,39 @@ describe('Templates: price presets', () => {
     expect(screen.getByText('Default')).toBeInTheDocument();
   });
 
+  it('should save a range preset changed to fixed', async () => {
+    vi.mocked(pricePresets.update).mockResolvedValue({} as any);
+    const user = await renderPresets([
+      createMockPreset('1', { price: 0, minPrice: 3000, maxPrice: 10000 }),
+    ]);
+
+    await user.click(document.querySelector<HTMLElement>('button:has(.lucide-pencil)')!);
+    await user.click(screen.getByRole('radio', { name: 'Fixed Price' }));
+    await user.click(screen.getByRole('button', { name: 'Update Preset' }));
+
+    await waitFor(() => expect(pricePresets.update).toHaveBeenCalled());
+    const [, data] = vi.mocked(pricePresets.update).mock.calls[0];
+    expect(JSON.parse(JSON.stringify(data))).toMatchObject({
+      price: 5000,
+      minPrice: null,
+      maxPrice: null,
+    });
+  });
+
+  it('should keep the typed price and format it on blur', async () => {
+    const user = await renderPresets([]);
+    await user.click(screen.getByRole('button', { name: 'Create Preset' }));
+    const input = screen.getByLabelText('Price (USD)');
+
+    await user.clear(input);
+    await user.type(input, '25');
+    expect(input).toHaveDisplayValue('25');
+    await user.tab();
+
+    // user-event keeps showing what was typed into a number input, so read the attribute
+    expect(input).toHaveAttribute('value', '25.00');
+  });
+
   it('should confirm before deleting a preset', async () => {
     vi.mocked(pricePresets.delete).mockResolvedValue({} as any);
     const user = await renderPresets([createMockPreset('1')]);
