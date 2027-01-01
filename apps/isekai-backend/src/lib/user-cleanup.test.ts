@@ -58,12 +58,27 @@ import { countMayBeLivePosts, removeMember } from './user-cleanup.js';
 describe('removing a member', () => {
   const { prisma } = mocks;
   const member = { id: 'm1', daUserId: 'da-1' };
-  const sessions = [
-    { id: 's1', userId: 'u1' },
-    { id: 's2', userId: 'u2' },
-  ];
+  const addedAt = new Date().toISOString();
+  const sessions: Record<string, object> = {
+    old: { userId: 'u1' },
+    alone: { accounts: [{ userId: 'u1', addedAt }] },
+    shared: {
+      accounts: [
+        { userId: 'u1', addedAt },
+        { userId: 'u2', addedAt },
+      ],
+    },
+    other: { accounts: [{ userId: 'u2', addedAt }] },
+  };
   const sessionStore = {
-    all: vi.fn((done) => done(null, sessions)),
+    all: vi.fn((done) =>
+      done(
+        null,
+        Object.entries(sessions).map(([id, session]) => ({ id, ...session }))
+      )
+    ),
+    get: vi.fn((id, done) => done(null, structuredClone(sessions[id]))),
+    set: vi.fn((_id, _session, done) => done()),
     destroy: vi.fn((_id, done) => done()),
   };
   const remove = (isWarned = false) =>
@@ -86,7 +101,7 @@ describe('removing a member', () => {
     prisma.instanceUser.deleteMany.mockResolvedValue({ count: 1 });
   });
 
-  it('cancels jobs by post and run, and ends only the sessions of that member', async () => {
+  it('cancels jobs by post and run, and signs only that member out of every session', async () => {
     expect(await remove()).toEqual({
       userId: 'u1',
       jobsCancelled: 2,
@@ -95,7 +110,10 @@ describe('removing a member', () => {
     });
     expect(mocks.cancelPost).toHaveBeenCalledWith('p1');
     expect(mocks.cancelRun).toHaveBeenCalledWith('r1');
-    expect(sessionStore.destroy.mock.calls.map(([id]) => id)).toEqual(['s1']);
+    expect(sessionStore.destroy.mock.calls.map(([id]) => id)).toEqual(['old', 'alone']);
+    expect(sessionStore.set.mock.calls.map(([id, session]) => [id, session])).toEqual([
+      ['shared', { accounts: [{ userId: 'u2', addedAt }] }],
+    ]);
   });
 
   it('is done even if Redis is down afterwards', async () => {

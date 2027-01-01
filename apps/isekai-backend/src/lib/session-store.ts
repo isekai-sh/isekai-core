@@ -83,12 +83,16 @@ function createPostgresStore(): session.Store {
   return store;
 }
 
-/** End all sessions of a user, in whichever store is in use. */
-export async function endUserSessions(store: session.Store, userId: string): Promise<void> {
+/** The ids of all sessions in which an account is signed in, in whichever store is in use. */
+export async function sessionIdsOf(store: session.Store, userId: string): Promise<string[]> {
   const pool = postgresPools.get(store);
   if (pool) {
-    await pool.query(`DELETE FROM "session" WHERE "sess"->>'userId' = $1`, [userId]);
-    return;
+    const { rows } = await pool.query<{ sid: string }>(
+      `SELECT "sid" FROM "session"
+       WHERE ("sess"->'accounts')::jsonb @> $1::jsonb OR "sess"->>'userId' = $2`,
+      [JSON.stringify([{ userId }]), userId]
+    );
+    return rows.map(({ sid }) => sid);
   }
   if (!store.all) throw new Error('This session store cannot list its sessions');
 
@@ -97,11 +101,12 @@ export async function endUserSessions(store: session.Store, userId: string): Pro
       store.all!((error, found) => (error ? reject(error) : resolve((found ?? []) as never)));
     }
   );
-  for (const { id } of sessions.filter((entry) => entry.userId === userId)) {
-    await new Promise<void>((resolve, reject) => {
-      store.destroy(id, (error) => (error ? reject(error) : resolve()));
-    });
-  }
+  return sessions
+    .filter(
+      (entry) =>
+        entry.userId === userId || entry.accounts?.some((account) => account.userId === userId)
+    )
+    .map(({ id }) => id);
 }
 
 /** Close the connections of a store made by `createSessionStore`. */

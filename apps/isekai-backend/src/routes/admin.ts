@@ -134,7 +134,7 @@ router.delete('/team/:id', async (req, res) => {
     logger.info('Team member removed', {
       instanceUserId: req.params.id,
       daUsername: instanceUser.daUsername,
-      removedBy: req.session.userId,
+      removedBy: req.user!.id,
       cleanup,
     });
 
@@ -235,7 +235,7 @@ router.patch('/settings', async (req, res) => {
 
     logger.info('Instance settings updated', {
       teamInvitesEnabled: settings.teamInvitesEnabled,
-      updatedBy: req.session.userId,
+      updatedBy: req.user!.id,
     });
 
     res.json({

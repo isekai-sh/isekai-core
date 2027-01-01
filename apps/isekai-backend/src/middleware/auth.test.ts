@@ -15,330 +15,84 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createMockNext,
   createMockRequest,
   createMockResponse,
-  createMockNext,
 } from '../test-helpers/express-mock.js';
 
-// Mock the prisma module
-vi.mock('../db/index.js', () => {
-  return {
-    prisma: {
-      user: {
-        findUnique: vi.fn(),
-      },
-    },
-  };
-});
+const db = vi.hoisted(() => ({
+  user: { findUnique: vi.fn() },
+  instanceUser: { findUnique: vi.fn() },
+}));
+vi.mock('../db/index.js', () => ({ prisma: db }));
 
-import { authMiddleware } from './auth.js';
+import { authMiddleware, requireAdmin } from './auth.js';
 import { errorHandler } from './error.js';
-import { prisma } from '../db/index.js';
+
+// Which account a request works for is tested with the whole API in accounts.test.ts
+const mira = { id: 'mira', deviantartId: 'da-mira' };
+const request = () =>
+  createMockRequest({
+    headers: { 'x-isekai-account': 'mira' },
+    session: { accounts: [{ userId: 'mira', addedAt: new Date().toISOString() }] } as any,
+  });
+
+beforeEach(() => vi.clearAllMocks());
 
 describe('authMiddleware', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  it('sets the user of the named account', async () => {
+    db.user.findUnique.mockResolvedValue(mira);
+    const req = request();
+    const next = createMockNext();
+    await authMiddleware(req as any, createMockResponse() as any, next);
+    expect(req.user).toEqual(mira);
+    expect(next).toHaveBeenCalledWith();
   });
 
-  describe('session validation', () => {
-    it('should return 401 when session has no userId', async () => {
-      const req = createMockRequest({
-        session: {} as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
+  it.each([
+    ["Can't reach database server at postgres:5432", 503],
+    ['Something else', 500],
+  ])('answers "%s" with a %i, and never as if signed out', async (message, status) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = Object.assign(new Error(message), { name: 'PrismaClientKnownRequestError' });
+    db.user.findUnique.mockRejectedValue(failure);
+    const req = request();
+    const res = Object.assign(createMockResponse(), { set: vi.fn() });
+    const next = createMockNext();
+    await authMiddleware(req as any, res as any, next);
+    expect(next).toHaveBeenCalledWith(failure);
+    expect(req.user).toBeUndefined();
 
-      await authMiddleware(req as any, res as any, next);
+    errorHandler(failure, req as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(status);
+    vi.restoreAllMocks();
+  });
+});
 
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Unauthorized',
-        message: 'Please log in',
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
+describe('requireAdmin', () => {
+  const check = async (user: unknown) => {
+    const next = createMockNext();
+    await requireAdmin({ user } as any, createMockResponse() as any, next);
+    return vi.mocked(next).mock.calls[0][0] as unknown as Error | undefined;
+  };
+
+  it('asks the database every time, for the account of the request', async () => {
+    db.instanceUser.findUnique.mockResolvedValueOnce({ role: 'admin' });
+    expect(await check(mira)).toBeUndefined();
+    expect(db.instanceUser.findUnique.mock.calls[0][0].where).toEqual({ daUserId: 'da-mira' });
+
+    for (const member of [{ role: 'member' }, null]) {
+      db.instanceUser.findUnique.mockResolvedValueOnce(member);
+      expect(await check(mira)).toMatchObject({ statusCode: 403 });
+    }
+    expect(await check(undefined)).toMatchObject({ statusCode: 403 });
   });
 
-  describe('user lookup', () => {
-    it('should look up user when userId is in session', async () => {
-      const mockUser = {
-        id: 'user-123',
-        email: 'test@example.com',
-        deviantartUserId: 'da-123',
-        displayName: 'Test User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(prisma.user.findUnique).toHaveBeenCalledWith({
-        where: { id: 'user-123' },
-      });
-    });
-
-    it('should attach user to request and call next on success', async () => {
-      const mockUser = {
-        id: 'user-123',
-        email: 'test@example.com',
-        deviantartUserId: 'da-123',
-        displayName: 'Test User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(req.user).toEqual(mockUser);
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it('should return 401 when user not found', async () => {
-      const destroySpy = vi.fn((callback) => callback());
-      const req = createMockRequest({
-        session: {
-          userId: 'non-existent-user',
-          destroy: destroySpy,
-        } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(null);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(destroySpy).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Unauthorized',
-        message: 'User not found',
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
-    it('should destroy session when user not found', async () => {
-      const destroySpy = vi.fn((callback) => callback());
-      const req = createMockRequest({
-        session: {
-          userId: 'deleted-user',
-          destroy: destroySpy,
-        } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(null);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(destroySpy).toHaveBeenCalledWith(expect.any(Function));
-    });
-  });
-
-  describe('error handling', () => {
-    it('should return 500 on database error', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      const dbError = new Error('Database connection failed');
-      (prisma.user.findUnique as any).mockRejectedValue(dbError);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Internal Server Error',
-      });
-      expect(next).not.toHaveBeenCalled();
-
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('leaves an outage of the database to the error handler, which answers 503', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const outage = Object.assign(new Error("Can't reach database server at postgres:5432"), {
-        name: 'PrismaClientKnownRequestError',
-      });
-      (prisma.user.findUnique as any).mockRejectedValue(outage);
-
-      for (let i = 0; i < 3; i++) {
-        const req = createMockRequest({ session: { userId: 'user-123' } as any });
-        const res = Object.assign(createMockResponse(), { set: vi.fn() });
-        const next = createMockNext();
-        await authMiddleware(req as any, res as any, next);
-        expect(next).toHaveBeenCalledWith(outage);
-        expect(res.status).not.toHaveBeenCalled();
-
-        errorHandler(outage, req as any, res as any, next);
-        expect(res.status).toHaveBeenCalledWith(503);
-        expect(res.set).toHaveBeenCalledWith('Retry-After', '10');
-      }
-      // One line for the outage instead of a stack trace for each request
-      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
-
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should log database errors', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      const dbError = new Error('Connection timeout');
-      (prisma.user.findUnique as any).mockRejectedValue(dbError);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith('Auth middleware error:', dbError);
-
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should handle unexpected errors gracefully', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockRejectedValue('String error');
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-
-      consoleErrorSpy.mockRestore();
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle empty userId string', async () => {
-      const req = createMockRequest({
-        session: { userId: '' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(prisma.user.findUnique).not.toHaveBeenCalled();
-    });
-
-    it('should handle null userId', async () => {
-      const req = createMockRequest({
-        session: { userId: null } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(401);
-    });
-
-    it('should handle different user IDs', async () => {
-      const userIds = ['user-1', 'user-2', 'user-3'];
-
-      for (const userId of userIds) {
-        vi.clearAllMocks();
-
-        const mockUser = {
-          id: userId,
-          email: `${userId}@example.com`,
-          deviantartUserId: `da-${userId}`,
-          displayName: `User ${userId}`,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-
-        const req = createMockRequest({
-          session: { userId } as any,
-        });
-        const res = createMockResponse();
-        const next = createMockNext();
-
-        (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-        await authMiddleware(req as any, res as any, next);
-
-        expect(prisma.user.findUnique).toHaveBeenCalledWith({
-          where: { id: userId },
-        });
-        expect(req.user?.id).toBe(userId);
-      }
-    });
-  });
-
-  describe('request flow', () => {
-    it('should not modify request when authentication fails', async () => {
-      const req = createMockRequest({
-        session: {} as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(req.user).toBeUndefined();
-    });
-
-    it('should preserve existing request properties', async () => {
-      const mockUser = {
-        id: 'user-123',
-        email: 'test@example.com',
-        deviantartUserId: 'da-123',
-        displayName: 'Test User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-        headers: { 'x-custom': 'value' },
-        query: { test: '1' },
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await authMiddleware(req as any, res as any, next);
-
-      expect(req.headers).toEqual({ 'x-custom': 'value' });
-      expect(req.query).toEqual({ test: '1' });
-      expect(req.user).toEqual(mockUser);
-    });
+  it('lets nobody in when the database cannot be asked', async () => {
+    const failure = new Error('down');
+    db.instanceUser.findUnique.mockRejectedValueOnce(failure);
+    expect(await check(mira)).toBe(failure);
   });
 });

@@ -18,6 +18,7 @@ import { adminRouter } from './admin.js';
 import { prisma } from '../db/index.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
+import { logger } from '../lib/logger.js';
 import { countMayBeLivePosts, removeMember } from '../lib/user-cleanup.js';
 
 vi.mock('../db/index.js', () => ({
@@ -136,7 +137,11 @@ describe('removing a team member', () => {
   async function remove(query: object = {}) {
     const layer = adminRouter.stack.find((entry) => entry.route?.path === '/team/:id');
     const res = createMockResponse();
-    const req = createMockRequest({ params: { id: 'm1' }, query, session: {} } as never);
+    const req = createMockRequest({
+      params: { id: 'm1' },
+      query,
+      user: { id: 'u-admin' },
+    } as never);
     await layer!.route.stack[0].handle(req, res);
     return res;
   }
@@ -148,6 +153,10 @@ describe('removing a team member', () => {
     expect(removeMember).toHaveBeenCalledWith(member, expect.objectContaining({ isWarned: false }));
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ success: true, cleanup: counts })
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      'Team member removed',
+      expect.objectContaining({ removedBy: 'u-admin' })
     );
   });
 

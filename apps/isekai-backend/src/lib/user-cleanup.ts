@@ -28,7 +28,7 @@ import { afterCommit } from './after-commit.js';
 import { CACHE_PREFIX, CACHE_VERSION, CacheNamespace } from './cache-keys.js';
 import { logger } from './logger.js';
 import { RedisClientManager } from './redis-client.js';
-import { endUserSessions } from './session-store.js';
+import { removeFromAllSessions } from './session-accounts.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -223,8 +223,8 @@ export async function removeMember(
       if (await cancelGenerationRun(id).catch(() => false)) jobsCancelled++;
     }
   });
-  await afterCommit('end the sessions of a removed member', async () => {
-    if (sessionStore) await endUserSessions(sessionStore, userId);
+  await afterCommit('sign out a removed member everywhere', async () => {
+    if (sessionStore) await removeFromAllSessions(sessionStore, userId);
   });
   const cacheKeysDeleted =
     (await afterCommit('clear the cache of a removed member', () => clearUserRedisCache(userId))) ??
