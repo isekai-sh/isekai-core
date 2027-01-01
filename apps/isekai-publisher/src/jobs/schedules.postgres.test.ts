@@ -20,7 +20,8 @@
  * Needs an empty, migrated database:
  *   INTEGRATION_DATABASE_URL=postgresql://... pnpm --filter isekai-publisher exec vitest run schedules
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startFakeComfy } from '../../../../packages/shared/src/test-helpers/fake-comfy.js';
 
 const databaseUrl = vi.hoisted(() => {
   const url = process.env.INTEGRATION_DATABASE_URL;
@@ -402,10 +403,14 @@ describe.skipIf(!databaseUrl)('schedules', () => {
   describe('a scheduled generator', () => {
     const runs = () => prisma.generationRun.count();
     const check = () => generators.runGenerationScheduler();
+    let comfy: Awaited<ReturnType<typeof startFakeComfy>>;
 
+    afterEach(() => comfy.close());
     beforeEach(async () => {
+      // Nothing is created while the server does not answer
+      comfy = await startFakeComfy();
       await prisma.comfyConnection.create({
-        data: { id: 'comfy', userId: 'artist', name: 'Comfy', baseUrl: 'http://comfy.test' },
+        data: { id: 'comfy', userId: 'artist', name: 'Comfy', baseUrl: comfy.url },
       });
       await prisma.generationRecipe.create({
         data: {
