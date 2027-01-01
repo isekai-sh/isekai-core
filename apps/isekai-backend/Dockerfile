@@ -56,6 +56,8 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.title="Isekai Backend" \
       org.opencontainers.image.description="Isekai backend API service" \
       org.opencontainers.image.licenses="AGPL-3.0"
+# /health reports them
+ENV BUILD_VERSION="${VERSION}" BUILD_COMMIT="${VCS_REF}"
 
 RUN corepack enable && corepack prepare pnpm@9 --activate
 
@@ -82,12 +84,6 @@ RUN pnpm install --frozen-lockfile --prod
 # Copy built backend artifacts
 COPY --from=builder /app/apps/isekai-backend/dist ./apps/isekai-backend/dist
 
-# Copy startup script
-COPY apps/isekai-backend/start.sh ./apps/isekai-backend/start.sh
-
-# Make startup script executable
-RUN chmod +x ./apps/isekai-backend/start.sh
-
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001
@@ -101,4 +97,6 @@ EXPOSE 4000
 
 WORKDIR /app/apps/isekai-backend
 
-CMD ["./start.sh"]
+# Starts the API only. The migrate service in the compose files runs the migrations first, from
+# /app/packages/shared in this image.
+CMD ["node", "dist/index.js"]

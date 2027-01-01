@@ -16,10 +16,23 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const read = (path: string) =>
   readFileSync(new URL(`../../../../${path}`, import.meta.url), 'utf8');
+
+/** Each service in a compose file, as text. */
+function servicesOf(path: string): Map<string, string> {
+  const block = read(path)
+    .split(/^services:$/m)[1]
+    .split(/^(?=[a-z]+:$)/m)[0];
+  return new Map(
+    block
+      .split(/^ {2}(?=[a-z-]+:$)/m)
+      .slice(1)
+      .map((section) => [section.slice(0, section.indexOf(':')), section])
+  );
+}
 
 /** The seconds a service gives its running work, from the call in its source. */
 function limitOf(source: string): number {
@@ -37,12 +50,57 @@ it.each([
   ['docker-compose.prod.yml', ['backend', 'publisher', 'media-worker']],
 ] as const)('gives the services in %s time to stop and asks if they are ready', (path, names) => {
   for (const name of names) {
-    const service = read(path)
-      .split(/^ {2}(?=[a-z-]+:$)/m)
-      .find((section) => section.startsWith(`${name}:`))!;
+    const service = servicesOf(path).get(name)!;
     const grace = Number(/stop_grace_period: (\d+)s/.exec(service)?.[1]);
     // 5 more seconds for a forced stop, and some for the exit
     expect(grace, name).toBeGreaterThanOrEqual(limits[name] + 10);
     expect(service, name).toMatch(/localhost:\d+(\/api)?\/ready/);
   }
+});
+
+describe.each(['docker-compose.yml', 'docker-compose.prod.yml'])('%s', (path) => {
+  const services = servicesOf(path);
+  const dataServices = ['postgres', 'redis', 'minio', 'minio-init'];
+  const apps = [...services.keys()].filter((name) => ![...dataServices, 'migrate'].includes(name));
+
+  it('starts the applications only after the migrations', () => {
+    expect(apps).toEqual(expect.arrayContaining(['backend', 'publisher', 'frontend']));
+    expect(services.get('migrate')).toContain("'migrate', 'deploy'");
+    for (const name of apps) {
+      expect(services.get(name), name).toMatch(
+        /migrate:\n {8}condition: service_completed_successfully/
+      );
+      expect(services.get(name), name).not.toContain("deploy'");
+    }
+  });
+
+  it('rotates the log of every service', () => {
+    expect(read(path)).toMatch(/max-size: 50m\n {4}max-file: '5'/);
+    for (const [name, service] of services) expect(service, name).toContain('logging: *logging');
+  });
+
+  it('never lets Redis drop jobs and sessions', () => {
+    expect(services.get('redis')).toContain('--maxmemory-policy noeviction');
+  });
+
+  it('opens only what browsers need to other machines', () => {
+    const open = [...services.values()]
+      .flatMap((service) => service.match(/^ {6}- '[^']*:\d+'/gm) ?? [])
+      .filter((port) => !port.includes('_BIND:-127.0.0.1}:'))
+      .map((port) => /(\d+)'$/.exec(port)![1]);
+    expect(open.sort()).toEqual(['4000', '80', '9000']);
+  });
+
+  it('gives one TZ to everything that runs our code', () => {
+    for (const name of ['migrate', ...apps.filter((app) => app !== 'frontend')]) {
+      expect(services.get(name), name).toContain('TZ: ${TZ:-UTC}');
+    }
+  });
+});
+
+it('runs all services of a release from one version without a default', () => {
+  const images = ['migrate', 'backend', 'publisher', 'media-worker', 'frontend'].map(
+    (name) => /image: (.*)/.exec(servicesOf('docker-compose.prod.yml').get(name)!)![1]
+  );
+  for (const image of images) expect(image).toMatch(/isekai-[a-z]+:\$\{ISEKAI_VERSION:\?[^}]+\}$/);
 });
