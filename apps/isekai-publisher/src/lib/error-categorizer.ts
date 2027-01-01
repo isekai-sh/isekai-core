@@ -42,6 +42,30 @@ export interface CategorizedError {
 }
 
 /**
+ * Waits between tries when DeviantArt or the network is down: 38 minutes in total,
+ * at least 30 after jitter, because shorter outages used to cost real posts.
+ */
+export const OUTAGE_BACKOFF_MS = [1, 2, 5, 10, 20].map((minutes) => minutes * 60_000);
+
+/** Codes of a request that got no answer, from Node, undici and the token manager. */
+const NETWORK_ERROR_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'TOKEN_REFRESH_BUSY',
+  'TOKEN_REFRESH_NETWORK_ERROR',
+]);
+
+/**
  * Error Categorizer
  *
  * Analyzes errors and provides intelligent retry strategies
@@ -115,8 +139,13 @@ export class ErrorCategorizer {
       return ErrorCategory.VALIDATION_ERROR;
     }
 
-    if (status >= 500 && status <= 504) {
+    if (status >= 500 && status < 600) {
       return ErrorCategory.SERVER_ERROR;
+    }
+
+    // A failed fetch is a TypeError whose reason is only in its cause
+    if (NETWORK_ERROR_CODES.has(error.code) || NETWORK_ERROR_CODES.has(error.cause?.code)) {
+      return ErrorCategory.NETWORK_ERROR;
     }
 
     // Check error message patterns
@@ -147,10 +176,7 @@ export class ErrorCategorizer {
       message.includes('econnreset') ||
       message.includes('econnrefused') ||
       message.includes('network') ||
-      error.code === 'ETIMEDOUT' ||
-      error.code === 'ECONNRESET' ||
-      error.code === 'ECONNREFUSED' ||
-      error.code === 'ENETUNREACH'
+      message.includes('fetch failed')
     ) {
       return ErrorCategory.NETWORK_ERROR;
     }
@@ -181,6 +207,8 @@ export class ErrorCategorizer {
    */
   private static getRetryStrategy(category: ErrorCategory): RetryStrategy {
     switch (category) {
+      // Never reaches these numbers in the publisher: a rate limit delays the job
+      // for as long as the rate limiter says and uses no attempt.
       case ErrorCategory.RATE_LIMIT:
         return {
           shouldRetry: true,
@@ -216,16 +244,16 @@ export class ErrorCategorizer {
       case ErrorCategory.NETWORK_ERROR:
         return {
           shouldRetry: true,
-          maxAttempts: 5,
-          backoffMs: [2000, 4000, 8000, 16000, 32000],
+          maxAttempts: OUTAGE_BACKOFF_MS.length + 1,
+          backoffMs: OUTAGE_BACKOFF_MS,
           requiresTokenRefresh: false,
         };
 
       case ErrorCategory.SERVER_ERROR:
         return {
           shouldRetry: true,
-          maxAttempts: 5,
-          backoffMs: [3000, 6000, 12000, 24000, 48000],
+          maxAttempts: OUTAGE_BACKOFF_MS.length + 1,
+          backoffMs: OUTAGE_BACKOFF_MS,
           requiresTokenRefresh: false,
         };
 

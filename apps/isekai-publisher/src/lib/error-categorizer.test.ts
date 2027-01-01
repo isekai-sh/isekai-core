@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { ErrorCategorizer, ErrorCategory } from './error-categorizer';
+import { ErrorCategorizer, ErrorCategory, OUTAGE_BACKOFF_MS } from './error-categorizer';
 
 describe('ErrorCategorizer', () => {
   describe('instance categorize method', () => {
@@ -286,6 +286,29 @@ describe('ErrorCategorizer', () => {
       expect(result.category).toBe(ErrorCategory.UNKNOWN);
     });
 
+    it('recognises requests that got no answer', () => {
+      const categoryOf = (error: unknown) => ErrorCategorizer.categorize(error).category;
+      const fetchFailed = (code?: string) =>
+        new TypeError('fetch failed', code ? { cause: Object.assign(new Error(), { code }) } : {});
+
+      for (const error of [
+        fetchFailed(),
+        fetchFailed('EHOSTUNREACH'),
+        new Error('Request did not work', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }),
+        { code: 'EHOSTUNREACH', message: 'x' },
+        { code: 'ENOTFOUND', message: 'x' },
+        // From the token manager. This text would count as an expired token.
+        { code: 'TOKEN_REFRESH_NETWORK_ERROR', message: 'Token request failed: invalid response' },
+        { code: 'TOKEN_REFRESH_BUSY', message: 'Another request is refreshing this account' },
+      ]) {
+        expect(categoryOf(error)).toBe(ErrorCategory.NETWORK_ERROR);
+      }
+      expect(categoryOf({ status: 503, code: 'TOKEN_REFRESH_FAILED' })).toBe(
+        ErrorCategory.SERVER_ERROR
+      );
+      expect(categoryOf({ status: 522, message: 'x' })).toBe(ErrorCategory.SERVER_ERROR);
+    });
+
     it('should categorize error without message as UNKNOWN', () => {
       const error = { status: 999 };
       const result = ErrorCategorizer.categorize(error);
@@ -375,14 +398,19 @@ describe('ErrorCategorizer', () => {
       });
     });
 
+    it('waits at least 30 minutes for an outage to end, even with the shortest jitter', () => {
+      const shortest = OUTAGE_BACKOFF_MS.reduce((total, delay) => total + delay * 0.8, 0);
+      expect(shortest).toBeGreaterThanOrEqual(30 * 60_000);
+    });
+
     it('should return correct strategy for NETWORK_ERROR', () => {
       const error = { code: 'ETIMEDOUT' };
       const result = ErrorCategorizer.categorize(error);
 
       expect(result.retryStrategy).toEqual({
         shouldRetry: true,
-        maxAttempts: 5,
-        backoffMs: [2000, 4000, 8000, 16000, 32000],
+        maxAttempts: 6,
+        backoffMs: OUTAGE_BACKOFF_MS,
         requiresTokenRefresh: false,
       });
     });
@@ -393,8 +421,8 @@ describe('ErrorCategorizer', () => {
 
       expect(result.retryStrategy).toEqual({
         shouldRetry: true,
-        maxAttempts: 5,
-        backoffMs: [3000, 6000, 12000, 24000, 48000],
+        maxAttempts: 6,
+        backoffMs: OUTAGE_BACKOFF_MS,
         requiresTokenRefresh: false,
       });
     });
@@ -491,14 +519,14 @@ describe('ErrorCategorizer', () => {
       const error = { status: 500 };
       const categorized = ErrorCategorizer.categorize(error);
 
-      expect(ErrorCategorizer.shouldRetry(categorized, 5)).toBe(false);
+      expect(ErrorCategorizer.shouldRetry(categorized, 6)).toBe(false);
     });
 
     it('should return false when attempt exceeds maxAttempts', () => {
       const error = { status: 500 };
       const categorized = ErrorCategorizer.categorize(error);
 
-      expect(ErrorCategorizer.shouldRetry(categorized, 6)).toBe(false);
+      expect(ErrorCategorizer.shouldRetry(categorized, 7)).toBe(false);
       expect(ErrorCategorizer.shouldRetry(categorized, 10)).toBe(false);
     });
   });
@@ -508,23 +536,23 @@ describe('ErrorCategorizer', () => {
       const error = { status: 500 };
       const categorized = ErrorCategorizer.categorize(error);
 
-      expect(ErrorCategorizer.getBackoffDelay(categorized, 0)).toBe(3000);
+      expect(ErrorCategorizer.getBackoffDelay(categorized, 0)).toBe(60_000);
     });
 
     it('should return correct delay for middle attempts', () => {
       const error = { status: 500 };
       const categorized = ErrorCategorizer.categorize(error);
 
-      expect(ErrorCategorizer.getBackoffDelay(categorized, 1)).toBe(6000);
-      expect(ErrorCategorizer.getBackoffDelay(categorized, 2)).toBe(12000);
+      expect(ErrorCategorizer.getBackoffDelay(categorized, 1)).toBe(120_000);
+      expect(ErrorCategorizer.getBackoffDelay(categorized, 2)).toBe(300_000);
     });
 
     it('should return last delay when attempt exceeds backoff array', () => {
       const error = { status: 500 };
       const categorized = ErrorCategorizer.categorize(error);
 
-      expect(ErrorCategorizer.getBackoffDelay(categorized, 5)).toBe(48000);
-      expect(ErrorCategorizer.getBackoffDelay(categorized, 10)).toBe(48000);
+      expect(ErrorCategorizer.getBackoffDelay(categorized, 5)).toBe(1_200_000);
+      expect(ErrorCategorizer.getBackoffDelay(categorized, 10)).toBe(1_200_000);
     });
 
     it('should return default 60s when backoff array is empty', () => {
