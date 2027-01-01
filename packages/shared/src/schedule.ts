@@ -32,20 +32,17 @@ export const WEEKDAYS = [
 ] as const;
 
 export interface ScheduleRule {
-  /** fixed_time, fixed_interval or daily_quota */
+  /** fixed_time or fixed_interval */
   type: string;
   timeOfDay?: string | null;
   intervalMinutes?: number | null;
   deviationsPerInterval?: number | null;
-  dailyQuota?: number | null;
   /** Weekday names. Empty or missing means every day. */
   daysOfWeek?: unknown;
 }
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-/** A daily quota goes out one post at a time, this far apart, from midnight on. */
-export const QUOTA_STEP_MINUTES = 5;
 /** A run this late is an ordinary delay, also when midnight has passed since. */
 const ON_TIME_MS = 10 * MINUTE;
 
@@ -117,8 +114,11 @@ function clockKey(date: Date, timeZone: string): string {
   return [year, month, day, hour, minute].join('-');
 }
 
-const dayKey = (date: Date, timeZone: string) =>
-  clockKey(date, timeZone).split('-').slice(0, 3).join('-');
+/** True if both are on the same day in the zone. */
+export function isSameDay(a: Date, b: Date, timeZone: string): boolean {
+  const dayOf = (date: Date) => clockKey(date, timeZone).split('-').slice(0, 3).join('-');
+  return dayOf(a) === dayOf(b);
+}
 
 function weekdaysOf(rule: ScheduleRule): readonly string[] {
   return Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length > 0 ? rule.daysOfWeek : WEEKDAYS;
@@ -144,7 +144,6 @@ function fixedTimeOn(rule: ScheduleRule, date: Date, days: number, timeZone: str
 }
 
 function stepMs(rule: ScheduleRule): number | null {
-  if (rule.type === 'daily_quota') return QUOTA_STEP_MINUTES * MINUTE;
   if (rule.type === 'fixed_interval' && rule.intervalMinutes) return rule.intervalMinutes * MINUTE;
   return null;
 }
@@ -170,11 +169,6 @@ export function runAfter(rule: ScheduleRule, date: Date, timeZone: string): Date
   }
   const step = stepMs(rule);
   return step ? onAllowedDay(rule, new Date(date.getTime() + step), timeZone) : null;
-}
-
-/** The next start of a day on which the rule runs, for a daily quota that has been reached. */
-export function nextDayOf(rule: ScheduleRule, date: Date, timeZone: string): Date | null {
-  return onAllowedDay(rule, startOfDay(date, timeZone, 1), timeZone);
 }
 
 export interface LastRun {
@@ -203,15 +197,6 @@ export function firstRun(
     return isRepeated ? runAfter(rule, next, timeZone) : next;
   }
 
-  if (
-    rule.type === 'daily_quota' &&
-    last &&
-    last.timeZone !== timeZone &&
-    dayKey(last.at, last.timeZone) === dayKey(now, timeZone)
-  ) {
-    return nextDayOf(rule, now, timeZone);
-  }
-
   const step = stepMs(rule);
   if (!step) return null;
   const minute = (time: number) => Math.ceil(time / MINUTE) * MINUTE;
@@ -221,9 +206,11 @@ export function firstRun(
 }
 
 export interface PlannedRun {
-  /** The latest planned time that has passed. Earlier ones were missed and are dropped. */
+  /** The latest planned time that has passed */
   slot: Date;
-  /** False if it was missed too long ago: on an earlier day, beyond an ordinary delay */
+  /** The planned times before it, which were missed */
+  missed: Date[];
+  /** False if `slot` was missed too: it was on an earlier day, beyond an ordinary delay */
   isDue: boolean;
   next: Date | null;
 }
@@ -235,27 +222,21 @@ export function planRun(
   now: Date,
   timeZone: string
 ): PlannedRun {
+  const missed: Date[] = [];
   let slot = planned;
-  let next: Date | null;
-  const step = stepMs(rule);
-  if (step) {
-    const steps = Math.floor((now.getTime() - planned.getTime()) / step);
-    slot = new Date(planned.getTime() + steps * step);
+  let next = runAfter(rule, slot, timeZone);
+  while (next && next <= now) {
+    missed.push(slot);
+    slot = next;
     next = runAfter(rule, slot, timeZone);
-  } else {
-    for (let days = 0; days <= 7; days++) {
-      const time = fixedTimeOn(rule, now, -days, timeZone);
-      if (time && time <= now) {
-        if (time > planned) slot = time;
-        break;
-      }
-    }
-    next = runAfter(rule, now, timeZone);
   }
-  const isRecent =
-    now.getTime() - slot.getTime() <= ON_TIME_MS ||
-    dayKey(slot, timeZone) === dayKey(now, timeZone);
-  return { slot, isDue: isRecent && runsOnDayOf(rule, slot, timeZone), next };
+  const isDue = isOnTime(slot, now) || isSameDay(slot, now, timeZone);
+  return { slot, missed, isDue, next };
+}
+
+/** True if a run that starts `now` is as good as on time. */
+export function isOnTime(planned: Date, now: Date): boolean {
+  return now.getTime() - planned.getTime() <= ON_TIME_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -358,41 +339,10 @@ export function describeSchedule(rule: ScheduleRule, timeZone: string, now = new
     const text = `Every ${describeInterval(rule.intervalMinutes ?? 0)}`;
     return days === 'day' ? text : `${text}, only on ${describeDays(rule, 's')} (${zone})`;
   }
-  return `Every ${days} from 00:00 ${zone}, ${QUOTA_STEP_MINUTES} minutes apart`;
+  return `Every ${days}`;
 }
 
-/** How many posts one run takes. A daily quota takes them one by one. */
+/** How many posts one run takes. */
 export function postsPerRun(rule: ScheduleRule): number {
-  return rule.type === 'daily_quota' ? 1 : rule.deviationsPerInterval || 1;
-}
-
-export interface DescribedAutomation {
-  kind?: string | null;
-  stashOnlyByDefault?: boolean | null;
-  subscriptionDryRun?: boolean | null;
-  subscriptionTierName?: string | null;
-}
-
-/** What an automation does with that many drafts: "5 posts", "1 draft to Sta.sh" */
-export function describePosts(automation: DescribedAutomation, count: number): string {
-  if (automation.kind === 'subscription') {
-    const tier = automation.subscriptionTierName ?? 'subscriber';
-    return automation.subscriptionDryRun === false
-      ? `${plural(count, 'post')} for the ${tier} tier`
-      : `${plural(count, 'draft')} checked for the ${tier} tier (dry run)`;
-  }
-  return automation.stashOnlyByDefault
-    ? `${plural(count, 'draft')} to Sta.sh`
-    : plural(count, 'post');
-}
-
-/** One sentence for one rule: "Every Friday at 11:00 WIB: 5 posts" */
-export function describeRule(
-  rule: ScheduleRule,
-  automation: DescribedAutomation,
-  timeZone: string,
-  now = new Date()
-): string {
-  const count = rule.type === 'daily_quota' ? (rule.dailyQuota ?? 0) : postsPerRun(rule);
-  return `${describeSchedule(rule, timeZone, now)}: ${describePosts(automation, count)}`;
+  return rule.deviationsPerInterval || 1;
 }

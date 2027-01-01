@@ -15,5 +15,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-export * from './eligible-drafts.js';
+export * from './explain.js';
+export * from './forecast.js';
 export * from './next-runs.js';
+export * from './runs.js';
+export * from './select-images.js';
+// Jobs of the browser helper
+export * from '../subscriptions/helper.js';
+export * from '../subscriptions/jobs.js';

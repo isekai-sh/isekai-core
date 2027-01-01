@@ -47,6 +47,9 @@ const mocks = vi.hoisted(() => {
     },
     storage: { head: vi.fn(), download: vi.fn() },
     token: vi.fn(async () => 'token'),
+    needsYou: vi.fn(),
+    getPause: vi.fn(async (): Promise<any> => null),
+    nextComingItems: vi.fn(async (): Promise<any> => ({ items: [], lasts: null })),
     limiter: vi.fn((_req: unknown, _res: unknown, next: () => void) => next()),
   };
 });
@@ -56,6 +59,12 @@ vi.mock('../queues/deviation-publisher.js', () => ({}));
 vi.mock('../queues/thumbnails.js', () => ({}));
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.token }));
+vi.mock('../lib/needs-you.js', () => ({ needsYou: mocks.needsYou }));
+vi.mock('../lib/pause.js', () => ({ getPause: mocks.getPause }));
+vi.mock('../lib/forecast.js', () => ({ nextComingItems: mocks.nextComingItems }));
+vi.mock('../lib/helper-state.js', () => ({
+  getHelperState: async () => ({ state: 'silent', lastSeenAt: '2026-12-25T04:00:00Z' }),
+}));
 vi.mock('../lib/upload-service.js', () => ({
   getStorageService: () => mocks.storage,
   getPublicUrl: (key: string) => key,
@@ -184,7 +193,13 @@ describe('MCP endpoint', () => {
         name: 'Daily',
         enabled: true,
         user,
-        scheduleRules: [{ enabled: true, nextRunAt: new Date(at.getTime() + hour * 3_600_000) }],
+        scheduleRules: [
+          {
+            enabled: true,
+            nextRunAt: new Date(at.getTime() + hour * 3_600_000),
+            nextRunTimezone: 'Asia/Jakarta',
+          },
+        ],
       }))
     );
     expect(await call('get_overview')).toMatchObject({
@@ -200,6 +215,126 @@ describe('MCP endpoint', () => {
         ],
       },
     });
+  });
+
+  it('tells of each account what its owner sees on Home', async () => {
+    mocks.prisma.user.findMany.mockResolvedValue([{ id: 'u1', username: 'artist' }]);
+    mocks.getPause.mockResolvedValueOnce({
+      since: '2027-01-01T00:00:00Z',
+      until: null,
+      waiting: 3,
+      firstAt: '2027-01-01T11:05:00Z',
+      lastAt: '2027-01-01T12:05:00Z',
+    });
+    const row = { id: 'p1', title: 'Title' };
+    const automation = { id: 'a1', name: 'Friday' };
+    mocks.nextComingItems.mockResolvedValueOnce({
+      items: [
+        { type: 'post', at: '2027-01-02T03:00:00Z', post: row },
+        {
+          type: 'run',
+          at: '2027-01-08T04:00:00Z',
+          lateByUpTo: 0,
+          automation,
+          audience: { tiers: ['Tall'] },
+          wanted: 5,
+          available: 0,
+          takes: 'oldest',
+          likely: [],
+          blocked: { reason: 'no_images', text: 'No Ready images are left.', fix: 'add_images' },
+        },
+      ],
+      lasts: { left: 9, perDay: 3, until: null },
+    });
+    mocks.needsYou.mockResolvedValueOnce({
+      items: [
+        { type: 'reconnect' },
+        { type: 'may_be_live', post: row },
+        { type: 'request', request: { id: 'r1', posts: [row], expiresAt: '2027-01-02T00:00:00Z' } },
+        { type: 'failed', group: 'g', text: 'No answer', fix: 'retry', ids: ['p1'], sample: [row] },
+        { type: 'automation', ...automation, block: { text: 'No Ready images are left.' } },
+        { type: 'sales_failed', count: 2 },
+        { type: 'generator_paused', id: 'g1', name: 'G', reason: 'Too many failed' },
+        { type: 'comfy_silent', id: 'g1', name: 'G', since: '2027-01-01T00:00:00Z' },
+        { type: 'review', count: 4 },
+      ],
+      isComplete: false,
+    });
+    const { accounts } = await call('get_overview');
+    expect(accounts).toEqual([
+      {
+        account_id: 'u1',
+        account: 'artist',
+        needs_you: {
+          count: 9,
+          causes: [
+            { type: 'reconnect' },
+            { type: 'may_be_live', post_id: 'p1' },
+            {
+              type: 'request',
+              request_id: 'r1',
+              post_ids: ['p1'],
+              expires_at: '2027-01-02T07:00:00+07:00',
+            },
+            { type: 'failed', problem: 'No answer', fix: 'retry', count: 1, post_ids: ['p1'] },
+            {
+              type: 'automation',
+              automation_id: 'a1',
+              name: 'Friday',
+              problem: 'No Ready images are left.',
+            },
+            { type: 'sales_failed', count: 2 },
+            { type: 'generator_paused', generator_id: 'g1', name: 'G', problem: 'Too many failed' },
+            {
+              type: 'comfy_silent',
+              generator_id: 'g1',
+              name: 'G',
+              since: '2027-01-01T07:00:00+07:00',
+            },
+            { type: 'review', count: 4 },
+          ],
+        },
+        posting: {
+          paused: true,
+          since: '2027-01-01T07:00:00+07:00',
+          until: 'a person resumes it',
+          posts_waiting: 3,
+          first_post_after_it: '2027-01-01T18:05:00+07:00',
+          last_post_after_it: '2027-01-01T19:05:00+07:00',
+        },
+        browser_helper: { state: 'silent', last_seen: '2026-12-25T11:00:00+07:00' },
+        coming_up: [
+          { at: '2027-01-02T10:00:00+07:00', post_id: 'p1', title: 'Title' },
+          {
+            at: '2027-01-08T11:00:00+07:00',
+            automation_id: 'a1',
+            automation: 'Friday',
+            subscriber_tiers: ['Tall'],
+            posts_wanted: 5,
+            posts_it_will_find: 0,
+            will_not_post_because: 'No Ready images are left.',
+          },
+        ],
+        ready_images_last: { left: 9, used_per_day: 3, until: 'more than 60 days' },
+        could_not_load: ['a part of needs_you'],
+      },
+    ]);
+  });
+
+  it('names what it could not load', async () => {
+    mocks.prisma.user.findMany.mockResolvedValue([{ id: 'u1', username: 'artist' }]);
+    mocks.needsYou.mockRejectedValueOnce(new Error('No answer'));
+    const { accounts } = await call('get_overview');
+    expect(accounts).toEqual([
+      {
+        account_id: 'u1',
+        account: 'artist',
+        posting: { paused: false },
+        browser_helper: expect.any(Object),
+        coming_up: [],
+        could_not_load: ['needs_you'],
+      },
+    ]);
   });
 
   it('finds and shows posts', async () => {
@@ -382,8 +517,15 @@ describe('times', () => {
     const rule = (hour: number, enabled = true) => ({
       enabled,
       nextRunAt: new Date(Date.UTC(2027, 0, 1, hour)),
+      nextRunTimezone: 'Asia/Jakarta',
     });
-    const scheduleRules = [rule(5), rule(3), rule(1, false), { enabled: true, nextRunAt: null }];
+    const scheduleRules = [
+      rule(5),
+      rule(3),
+      rule(1, false),
+      { ...rule(1), nextRunAt: null },
+      { ...rule(2), nextRunTimezone: 'UTC' }, // Planned again once the publisher has seen it
+    ];
     expect(nextRunOf({ enabled: true, scheduleRules })).toEqual(rule(3).nextRunAt);
     expect(nextRunOf({ enabled: false, scheduleRules })).toBeNull();
     expect(nextRunOf({ enabled: true, scheduleRules: [] })).toBeNull();

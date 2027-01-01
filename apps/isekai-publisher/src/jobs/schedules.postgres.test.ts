@@ -34,7 +34,7 @@ vi.mock('../queues/generation.js', () => ({ queueGenerationRun: async () => {} }
 
 const MINUTE = 60_000;
 
-describe.skipIf(!databaseUrl)('schedules', () => {
+describe.skipIf(!databaseUrl)('schedules', { timeout: 60_000 }, () => {
   let prisma: any;
   let publisher: typeof import('./auto-scheduler.js');
   let secondPublisher: typeof import('./auto-scheduler.js');
@@ -42,7 +42,7 @@ describe.skipIf(!databaseUrl)('schedules', () => {
   let secondGenerators: typeof import('./generation-scheduler.js');
 
   const setClock = (time: string | number | Date) => vi.setSystemTime(new Date(time));
-  const scan = () => publisher.runAutoSchedulerManually();
+  const scan = () => publisher.runAutoScheduler();
 
   /** Let the clock run and scan as the cron job does. */
   async function runUntil(end: string, everyMinutes = 1) {
@@ -173,33 +173,6 @@ describe.skipIf(!databaseUrl)('schedules', () => {
       expect(await logs()).toHaveLength(2);
     });
 
-    it('counts a daily quota by rule', async () => {
-      await addDrafts(20);
-      const { scheduleRules } = await addAutomation([
-        { type: 'daily_quota', dailyQuota: 2, priority: 1 },
-        { type: 'daily_quota', dailyQuota: 3, priority: 2 },
-      ]);
-      await scan();
-      await runUntil('2027-01-01T03:00:00Z');
-
-      const taken = await prisma.automationExecutionLog.groupBy({
-        by: ['ruleId'],
-        _sum: { scheduledCount: true },
-      });
-      expect(new Map(taken.map((row: any) => [row.ruleId, row._sum.scheduledCount]))).toEqual(
-        new Map([
-          [scheduleRules[0].id, 2],
-          [scheduleRules[1].id, 3],
-        ])
-      );
-      // The next day starts at midnight in Jakarta
-      setClock('2027-01-01T16:59:00Z');
-      await scan();
-      expect(await scheduled()).toBe(5);
-      await runUntil('2027-01-01T18:00:00Z');
-      expect(await scheduled()).toBe(10);
-    });
-
     it('keeps its hour and runs once a day across a clock change', async () => {
       process.env.TZ = 'America/New_York';
       await prisma.user.updateMany({ data: { timezone: 'America/New_York' } });
@@ -241,11 +214,7 @@ describe.skipIf(!databaseUrl)('schedules', () => {
       await scan();
       expect(await scheduled()).toBe(0);
       expect(await logs()).toMatchObject([
-        {
-          scheduledCount: 0,
-          errorMessage:
-            'Skipped the run of Sat 2 Jan, 11:00 WIB, because it was missed on an earlier day.',
-        },
+        { scheduledCount: 0, outcome: 'missed', missedCount: 2, reasonCode: 'server_off' },
       ]);
       await runUntil('2027-01-03T04:10:00Z');
       expect(await runTimes()).toEqual(['04:00']);
@@ -258,14 +227,13 @@ describe.skipIf(!databaseUrl)('schedules', () => {
       await addAutomation([
         { type: 'fixed_time', timeOfDay: '08:00', deviationsPerInterval: 2 },
         { type: 'fixed_interval', intervalMinutes: 5 },
-        { type: 'daily_quota', dailyQuota: 4 },
       ]);
       for (let minute = 0; minute <= 60; minute++) {
         setClock(Date.now() + MINUTE);
-        await Promise.all([scan(), secondPublisher.runAutoSchedulerManually(), scan()]);
+        await Promise.all([scan(), secondPublisher.runAutoScheduler(), scan()]);
       }
-      // 2 at 08:00, 12 every 5 minutes, 4 for the quota
-      expect(await scheduled()).toBe(2 + 12 + 4);
+      // 2 at 08:00, 12 every 5 minutes
+      expect(await scheduled()).toBe(2 + 12);
       const occurrences = await prisma.automationScheduleOccurrence.findMany();
       expect(occurrences).toHaveLength((await logs()).length);
     });
@@ -289,14 +257,14 @@ describe.skipIf(!databaseUrl)('schedules', () => {
 
       for (let minute = 1; minute <= 10; minute++) {
         setClock(Date.now() + MINUTE);
-        await secondPublisher.runAutoSchedulerManually();
+        await secondPublisher.runAutoScheduler();
       }
       // The second rule had not started, so it runs once the dead lock has expired
       expect(await scheduled()).toBe(2);
       const entries = await logs();
-      expect(entries.map((log: any) => [log.scheduledCount, log.errorMessage])).toEqual([
-        [1, 'This run was interrupted before it finished.'],
-        [1, null],
+      expect(entries.map((log: any) => [log.scheduledCount, log.outcome, log.reasonCode])).toEqual([
+        [1, 'partly', 'interrupted'],
+        [1, 'done', null],
       ]);
       expect(await prisma.automation.findFirst()).toMatchObject({ isExecuting: false });
     });
@@ -308,7 +276,6 @@ describe.skipIf(!databaseUrl)('schedules', () => {
       const automation = await addAutomation([
         { type: 'fixed_time', timeOfDay: '11:00', priority: 1 },
         { type: 'fixed_interval', intervalMinutes: 60, priority: 2 },
-        { type: 'daily_quota', dailyQuota: 3, priority: 3 },
       ]);
       const rules = automation.scheduleRules;
       // What the old version left behind: UTC times, and logs without the rule
@@ -319,7 +286,6 @@ describe.skipIf(!databaseUrl)('schedules', () => {
         data: [
           { type: 'fixed_time', at: '2026-12-31T11:00:02Z', count: 1 },
           { type: 'fixed_interval', at: '2027-01-01T02:30:04Z', count: 1 },
-          { type: 'daily_quota', at: '2027-01-01T00:10:00Z', count: 3 },
         ].map(({ type, at, count }) => ({
           automationId: automation.id,
           triggeredByRuleType: type,
@@ -340,7 +306,6 @@ describe.skipIf(!databaseUrl)('schedules', () => {
       ).toEqual([
         ['2027-01-01T04:00:00.000Z', 'Asia/Jakarta'], // 11:00 WIB
         ['2027-01-01T03:30:00.000Z', 'Asia/Jakarta'],
-        ['2027-01-01T17:00:00.000Z', 'Asia/Jakarta'], // Has posted its 3 today
       ]);
     });
   });

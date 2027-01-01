@@ -15,7 +15,29 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { notBuiltRouter } from '../lib/not-built.js';
+import { Router } from 'express';
+import { z } from 'zod';
+import { pausePosting, previewPause, resumePosting } from '../lib/pause.js';
 
 /** The contract is in packages/shared/src/api/coming-up.ts. */
-export const pauseRouter = notBuiltRouter('Pause');
+const router = Router();
+
+const timeSchema = z.string().datetime({ offset: true, message: 'Use a full date and time.' });
+const toDate = (text: string | null) => (text ? new Date(text) : null);
+
+/** Without `until`: what resuming right now would do. */
+router.get('/', async (req, res) => {
+  const { until = null } = z.object({ until: timeSchema.optional() }).parse(req.query);
+  res.json(await previewPause(req.user!.id, toDate(until)));
+});
+
+router.put('/', async (req, res) => {
+  const { until } = z.object({ until: timeSchema.nullable() }).parse(req.body);
+  res.json(await pausePosting(req.user!.id, toDate(until)));
+});
+
+router.delete('/', async (req, res) => {
+  res.json(await resumePosting(req.user!.id));
+});
+
+export { router as pauseRouter };

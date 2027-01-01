@@ -16,22 +16,13 @@
  */
 
 /** Whether the browser helper of an account is running. */
+import { helperState } from '@isekai/shared';
 import type { HelperState } from '@isekai/shared/api';
 import { prisma } from '../db/index.js';
-import { notBuilt } from './not-built.js';
 
-const MINUTE = 60_000;
-const CONNECTED_MS = 15 * MINUTE;
-const AWAY_MS = 24 * 60 * MINUTE;
+export { helperState };
 
-export function helperState(lastSeenAt: Date | null, now = new Date()): HelperState {
-  if (!lastSeenAt) return { state: 'never', lastSeenAt: null };
-  const age = now.getTime() - lastSeenAt.getTime();
-  return {
-    state: age <= CONNECTED_MS ? 'connected' : age <= AWAY_MS ? 'away' : 'silent',
-    lastSeenAt: lastSeenAt.toISOString(),
-  };
-}
+const SAVE_EVERY_MS = 60_000;
 
 export async function getHelperState(userId: string): Promise<HelperState> {
   const user = await prisma.user.findUnique({
@@ -41,7 +32,20 @@ export async function getHelperState(userId: string): Promise<HelperState> {
   return helperState(user?.helperLastSeenAt ?? null);
 }
 
-/** Save that the helper asked for something, at most once a minute. */
-export async function noteHelperSeen(_userId: string): Promise<void> {
-  return notBuilt('Saving when the browser helper was seen');
+/**
+ * Save that the helper asked for something, at most once a minute. Call it for requests to the
+ * sale and subscription queues that came with an upload key: only the helper sends those.
+ */
+export async function noteHelperSeen(userId: string): Promise<void> {
+  const now = new Date();
+  await prisma.user.updateMany({
+    where: {
+      id: userId,
+      OR: [
+        { helperLastSeenAt: null },
+        { helperLastSeenAt: { lt: new Date(now.getTime() - SAVE_EVERY_MS) } },
+      ],
+    },
+    data: { helperLastSeenAt: now },
+  });
 }

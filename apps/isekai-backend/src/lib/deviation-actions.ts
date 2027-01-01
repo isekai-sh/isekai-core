@@ -38,6 +38,7 @@ import { afterCommit } from './after-commit.js';
 import { serializeDeviationFiles } from './deviation-files.js';
 import { helperStage, WAITING_FOR_HELPER } from './post-row.js';
 import { BROWSER_LEASE_MS } from './stash-copy.js';
+import { assertNotPaused } from './pause.js';
 
 /**
  * Scheduling actions on one post, shared by the single and batch routes.
@@ -415,13 +416,7 @@ export async function claimForPublishing(
   { agentKeyId = null }: ActedBy = {}
 ): Promise<() => Promise<void>> {
   assertPublishable(deviation);
-  const user = await db.user.findUnique({
-    where: { id: deviation.userId },
-    select: { postingPausedAt: true },
-  });
-  if (user?.postingPausedAt) {
-    throw new AppError(409, 'Posting is paused. Resume it first.', { code: 'posting_paused' });
-  }
+  await assertNotPaused(deviation.userId, db);
   const now = new Date();
   await updateUnlessChanged(
     deviation,

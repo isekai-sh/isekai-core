@@ -124,13 +124,40 @@ describe('publishDeviationJob', () => {
     it('should return success if lock already held by another worker', async () => {
       // Mock lock acquisition failure (count: 0)
       mockPrisma.deviation.updateMany.mockResolvedValueOnce({ count: 0 });
-      mockPrisma.deviation.findFirst.mockResolvedValueOnce({ status: 'scheduled' });
+      mockPrisma.deviation.findFirst.mockResolvedValueOnce({ status: 'scheduled', user: {} });
 
       const result = await publishDeviationJob(mockJob, mockDeps);
 
       expect(result.success).toBe(true);
       expect(result.alreadyRunning).toBe(true);
       expect(result.results).toEqual([]);
+    });
+
+    it('leaves the post of a paused account alone, without counting a try', async () => {
+      mockPrisma.deviation.updateMany.mockResolvedValueOnce({ count: 0 });
+      mockPrisma.deviation.findFirst.mockResolvedValueOnce({
+        status: 'scheduled',
+        user: { postingPausedAt: new Date() },
+      });
+
+      expect(await publishDeviationJob(mockJob, mockDeps)).toMatchObject({ isPaused: true });
+      expect(mockDeps.publishToDeviantArt).not.toHaveBeenCalled();
+      expect(mockPrisma.deviation.update).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing when the pause starts between the lock and the call', async () => {
+      mockPrisma.deviation.updateMany.mockResolvedValue({ count: 1 });
+      mockPrisma.deviation.update.mockResolvedValue({ retryCount: 1 });
+      mockPrisma.deviation.findFirst.mockResolvedValue({
+        id: 'dev-123',
+        status: 'scheduled',
+        files: [{ id: 'file-1' }],
+        user: { id: 'user-123', postingPausedAt: new Date() },
+      });
+      mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValue({ allowed: true });
+
+      expect(await publishDeviationJob(mockJob, mockDeps)).toMatchObject({ isPaused: true });
+      expect(mockDeps.publishToDeviantArt).not.toHaveBeenCalled();
     });
 
     describe('by post status', () => {

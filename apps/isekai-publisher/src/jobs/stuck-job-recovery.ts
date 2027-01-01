@@ -1,4 +1,10 @@
-import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import {
+  interruptedMessage,
+  isFullyLive,
+  mayBeLive,
+  NOT_PAUSED,
+  stopPublishing,
+} from '@isekai/shared';
 import { logFailure } from '@isekai/shared/service';
 import { prisma, Deviation, DeviationFile, User } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
@@ -16,7 +22,9 @@ import { runAfterStart, runOnCron } from './background.js';
  * 2. A file that is or may be live → Queue it, however often it was tried. The job settles
  *    what may be live before it sends anything, and only saves a post that is fully live.
  * 3. Interrupted before that → Reset and retry
- * 4. Retried too many times → End it as failed, or as a draft if it only went to Sta.sh
+ * 4. Retried too many times → End it as failed
+ *
+ * Posts of a paused account wait. They are looked at again when posting goes on.
  */
 
 const STUCK_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
@@ -66,6 +74,7 @@ async function recoverStuckJobs(): Promise<void> {
   try {
     const stuckDeviations = await prisma.deviation.findMany({
       where: {
+        user: NOT_PAUSED,
         OR: [
           // Jobs with active lock but stuck > 1 hour. Only posts on their way out:
           // recovering a draft or a failed post would publish it unasked.

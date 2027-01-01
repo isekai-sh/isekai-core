@@ -17,8 +17,6 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  describePosts,
-  describeRule,
   describeSchedule,
   firstRun,
   formatDateTime,
@@ -47,12 +45,6 @@ const every = (intervalMinutes: number, daysOfWeek?: string[]): ScheduleRule => 
   intervalMinutes,
   daysOfWeek,
 });
-const quota = (dailyQuota: number, daysOfWeek?: string[]): ScheduleRule => ({
-  type: 'daily_quota',
-  dailyQuota,
-  daysOfWeek,
-});
-
 describe('times in a zone', () => {
   it('converts both ways', () => {
     expect(at('2027-01-01', '18:00').toISOString()).toBe('2027-01-01T11:00:00.000Z');
@@ -121,7 +113,12 @@ describe('planRun', () => {
   it('runs 23:58 after midnight, and not again for the day before', () => {
     const planned = at('2027-01-01', '23:58');
     const plan = planRun(daily('23:58'), planned, at('2027-01-02', '00:01'), WIB);
-    expect(plan).toEqual({ slot: planned, isDue: true, next: at('2027-01-02', '23:58') });
+    expect(plan).toEqual({
+      slot: planned,
+      missed: [],
+      isDue: true,
+      next: at('2027-01-02', '23:58'),
+    });
   });
 
   it('counts an interval from the planned time, not from when it ran', () => {
@@ -135,11 +132,13 @@ describe('planRun', () => {
     const now = at('2027-01-01', '11:20');
     expect(planRun(daily('11:00'), at('2027-01-01', '11:00'), now, WIB)).toEqual({
       slot: at('2027-01-01', '11:00'),
+      missed: [],
       isDue: true,
       next: at('2027-01-02', '11:00'),
     });
     expect(planRun(every(5), at('2027-01-01', '11:00'), now, WIB)).toEqual({
       slot: now,
+      missed: ['11:00', '11:05', '11:10', '11:15'].map((time) => at('2027-01-01', time)),
       isDue: true,
       next: at('2027-01-01', '11:25'),
     });
@@ -149,16 +148,19 @@ describe('planRun', () => {
     const planned = at('2027-01-01', '11:00');
     expect(planRun(daily('11:00'), planned, at('2027-01-03', '12:00'), WIB)).toEqual({
       slot: at('2027-01-03', '11:00'),
+      missed: [planned, at('2027-01-02', '11:00')],
       isDue: true,
       next: at('2027-01-04', '11:00'),
     });
     expect(planRun(daily('11:00'), planned, at('2027-01-03', '10:00'), WIB)).toEqual({
       slot: at('2027-01-02', '11:00'),
+      missed: [planned],
       isDue: false,
       next: at('2027-01-03', '11:00'),
     });
     expect(planRun(every(1440), planned, at('2027-01-03', '10:00'), WIB)).toEqual({
       slot: at('2027-01-02', '11:00'),
+      missed: [planned],
       isDue: false,
       next: at('2027-01-03', '11:00'),
     });
@@ -170,7 +172,6 @@ describe('firstRun', () => {
     const now = at('2027-01-01', '11:00');
     expect(firstRun(daily('11:00'), now, WIB)).toEqual(at('2027-01-02', '11:00'));
     expect(firstRun(every(60), now, WIB)).toEqual(at('2027-01-01', '12:00'));
-    expect(firstRun(quota(3), now, WIB)).toEqual(at('2027-01-01', '11:05'));
   });
 
   it('continues an interval from its last run, unless that is overdue', () => {
@@ -198,13 +199,6 @@ describe('firstRun', () => {
       at('2027-01-02', '11:00', NEW_YORK)
     );
   });
-
-  it('starts a daily quota on the next day if it has run today in another zone', () => {
-    const last = { at: new Date('2027-01-01T00:45:00Z'), timeZone: 'UTC' };
-    expect(firstRun(quota(10), at('2027-01-01', '10:00'), WIB, last)).toEqual(
-      at('2027-01-02', '00:00')
-    );
-  });
 });
 
 describe('text', () => {
@@ -228,37 +222,8 @@ describe('text', () => {
     );
   });
 
-  it.each([
-    [
-      { ...daily('11:00', ['friday']), deviationsPerInterval: 5 },
-      'Every Friday at 11:00 WIB: 5 posts',
-    ],
-    [daily('9:05'), 'Every day at 09:05 WIB: 1 post'],
-    [
-      daily('11:00', ['friday', 'monday', 'sunday']),
-      'Every Monday, Friday and Sunday at 11:00 WIB: 1 post',
-    ],
-    [
-      daily('11:00', ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']),
-      'Every weekday at 11:00 WIB: 1 post',
-    ],
-    [{ ...every(60), deviationsPerInterval: 2 }, 'Every hour: 2 posts'],
-    [
-      every(360, ['saturday', 'sunday']),
-      'Every 6 hours, only on Saturdays and Sundays (WIB): 1 post',
-    ],
-    [quota(3), 'Every day from 00:00 WIB, 5 minutes apart: 3 posts'],
-  ])('describes a rule in one sentence', (rule, sentence) => {
-    expect(describeRule(rule, {}, WIB, now)).toBe(sentence);
-  });
-
-  it('says where the posts of an automation go', () => {
-    const subscription = { kind: 'subscription', subscriptionTierName: 'Gold' };
-    expect(describePosts({ stashOnlyByDefault: true }, 1)).toBe('1 draft to Sta.sh');
-    expect(describePosts({ ...subscription, subscriptionDryRun: false }, 2)).toBe(
-      '2 posts for the Gold tier'
-    );
-    expect(describePosts(subscription, 2)).toBe('2 drafts checked for the Gold tier (dry run)');
+  it('describes when a rule runs', () => {
+    expect(describeSchedule(daily('9:05', ['friday']), WIB)).toBe('Every Friday at 09:05 WIB');
     expect(describeSchedule(every(90), WIB)).toBe('Every 90 minutes');
   });
 });

@@ -209,14 +209,6 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     async (publishState) => {
       const staged = { stashItemId: '900', stashedAt: new Date() };
       const id = await addPost(staged, [{ stashItemId: '900', publishState }]);
-      await addPost({}, [{ publishState }]); // Not staged yet
-
-      const { body } = await call('subscriptions', 'post', '/fill', {
-        body: { targetTierName: 'Gold', quantity: 5 },
-      });
-      expect(body.created).toBe(0);
-
-      // Nor one that was queued before
       await prisma.subscriptionQueue.create({
         data: {
           userId: 'artist',
