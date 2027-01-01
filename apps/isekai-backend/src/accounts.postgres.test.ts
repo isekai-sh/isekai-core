@@ -302,9 +302,13 @@ describe.skipIf(!isConfigured)('accounts', () => {
   }
 
   async function clear() {
-    await prisma.$executeRawUnsafe(
-      'TRUNCATE users, deviations, instance_users, storage_deletions, automations CASCADE'
-    );
+    const empty = () =>
+      prisma.$executeRawUnsafe(
+        'TRUNCATE users, deviations, instance_users, storage_deletions, automations CASCADE'
+      );
+    // It locks every table, and a request that was answered may still be writing in the background.
+    // Postgres then stops one of the two.
+    await vi.waitFor(empty, { timeout: 10_000, interval: 100 });
     await redis.flushdb();
   }
 
