@@ -280,11 +280,21 @@ describe('cache routes', () => {
       });
     });
 
+    it.each(['*', 'sess:*', 'bull:*', '[i]*', 'x*isekai:'])(
+      'should not touch what is not the cache: %s',
+      async (pattern) => {
+        const res = createMockResponse();
+        await callRoute('POST', '/invalidate', createMockRequest({ body: { pattern } }), res);
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(RedisCache.invalidate).not.toHaveBeenCalled();
+      }
+    );
+
     it('should return 500 on invalidation error', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
       const req = createMockRequest({
-        body: { pattern: 'test:*' },
+        body: { pattern: 'isekai:test:*' },
       });
       const res = createMockResponse();
 
