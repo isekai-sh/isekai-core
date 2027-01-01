@@ -56,9 +56,12 @@ describe('a typed time', () => {
     ['9', '09:00'],
     ['0000', '00:00'],
     [' 7:05 ', '07:05'],
+    ['7:30 pm', '19:30'],
+    ['12am', '00:00'],
+    ['12 p.m.', '12:00'],
   ])('%s is %s', (typed, time) => expect(parseClock(typed)).toBe(time));
 
-  it.each(['', '24:00', '1960', '7:5', 'noon', '19:30:00', '-1'])('%s is none', (typed) =>
+  it.each(['', '24:00', '1960', '7:5', 'noon', '19:30:00', '-1', '13pm'])('%s is none', (typed) =>
     expect(parseClock(typed)).toBeNull()
   );
 });

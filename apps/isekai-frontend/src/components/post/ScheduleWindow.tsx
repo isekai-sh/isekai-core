@@ -17,7 +17,7 @@
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Plus, X } from 'lucide-react';
+import { ArrowUpDown, Plus, X } from 'lucide-react';
 import {
   MAX_DAYS_AHEAD,
   type BatchResult,
@@ -27,7 +27,9 @@ import {
 } from '@isekai/shared/api';
 import { dayAndTime } from '@isekai/shared/post-text';
 import { spreadDay, spreadPosts } from '@isekai/shared/spread';
+import { DayField } from '@/components/shared/DayField';
 import { RefusedList } from '@/components/shared/RefusedList';
+import { TimeField } from '@/components/shared/TimeField';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -40,6 +42,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { useIsWide } from '@/hooks/use-mobile';
 import { useNow } from '@/hooks/useNow';
 import { usePostActions } from '@/hooks/usePostActions';
 import { storageKey } from '@/lib/account-address';
@@ -48,8 +51,6 @@ import { postKeys } from '@/lib/query-keys';
 import { fromInputValues, serverTimeZone, serverZoneName, toInputValues } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 import { useAccount } from '@/stores/session';
-import { DayField } from './DayField';
-import { TimeField } from './TimeField';
 
 interface ScheduleWindowProps {
   /** 1 to MAX_TO_SCHEDULE, in the order in which they go out */
@@ -113,7 +114,10 @@ function firstMoment(time: string | null, now: Date): { date: string; time: stri
 }
 
 /** When 1 to 500 posts go out. Nothing is sent before the button. */
-export function ScheduleWindow({ posts, mode, onClose, onDone }: ScheduleWindowProps) {
+export function ScheduleWindow({ posts: listed, mode, onClose, onDone }: ScheduleWindowProps) {
+  const [isTurned, setTurned] = useState(false);
+  const posts = useMemo(() => (isTurned ? [...listed].reverse() : listed), [listed, isTurned]);
+  const isWide = useIsWide();
   const { id: accountId, username } = useAccount();
   const actions = usePostActions();
   const now = useNow();
@@ -233,10 +237,13 @@ export function ScheduleWindow({ posts, mode, onClose, onDone }: ScheduleWindowP
     <Dialog open onOpenChange={(open) => !open && !actions.isBusy && onClose()}>
       <DialogContent
         className="max-h-[100dvh] gap-5 overflow-y-auto sm:max-w-xl"
-        // Not into a field, which would open the keyboard of a phone over half of the window
+        // Into the time, as that is what is changed. Not on a phone, where the keyboard would
+        // cover half of the window.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          (event.target as HTMLElement | null)?.focus();
+          const window = event.target as HTMLElement | null;
+          const time = isWide && isOne ? window?.querySelector('input') : null;
+          (time ?? window)?.focus();
         }}
       >
         <DialogHeader className="text-left">
@@ -302,10 +309,10 @@ export function ScheduleWindow({ posts, mode, onClose, onDone }: ScheduleWindowP
             ) : (
               isSpread && (
                 <div className="space-y-3 rounded-lg border p-4 text-sm">
-                  <p className="tabular-nums">
-                    First: <strong>{text(result[0])}</strong>
+                  <p className="tabular-nums [overflow-wrap:anywhere]">
+                    First: <strong>{text(result[0])}</strong>, {posts[0].title}
                     <br />
-                    Last: <strong>{text(result.at(-1)!)}</strong>
+                    Last: <strong>{text(result.at(-1)!)}</strong>, {posts.at(-1)!.title}
                   </p>
                   {conflicts > 0 && (
                     <RadioGroup
@@ -322,7 +329,15 @@ export function ScheduleWindow({ posts, mode, onClose, onDone }: ScheduleWindowP
                       <Choice value="use" label={`Use them anyway, last ${text(plain.at(-1)!)}`} />
                     </RadioGroup>
                   )}
-                  <p className="text-muted-foreground">They go out in the order of the list.</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTurned(!isTurned)}
+                  >
+                    <ArrowUpDown />
+                    Turn the order around
+                  </Button>
                 </div>
               )
             )}

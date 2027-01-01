@@ -83,14 +83,20 @@ export function fromInputValues(date: string, time: string): Date {
 }
 
 /**
- * A time as people type it: "19:30", "1930", "9.05", "9". Null if it is none.
+ * A time as people type it: "19:30", "1930", "9.05", "9", "7:30 pm". Null if it is none.
  *
  * @returns "HH:mm"
  */
 export function parseClock(text: string): string | null {
-  const match = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(text.trim());
+  const match = /^(\d{1,2})(?:[:.h ]?(\d{2}))?\s*(?:([ap])\.?m\.?)?$/i.exec(text.trim());
   if (!match) return null;
-  const [hour, minute] = [Number(match[1]), Number(match[2] ?? 0)];
+  const minute = Number(match[2] ?? 0);
+  let hour = Number(match[1]);
+  const half = match[3]?.toLowerCase();
+  if (half) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (half === 'p' ? 12 : 0);
+  }
   if (hour > 23 || minute > 59) return null;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
