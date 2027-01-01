@@ -141,9 +141,12 @@ describe('GET /api/dashboard/overview', () => {
         name: 'Workstation',
         baseUrl: 'http://10.10.10.24:8188',
         enabled: true,
+        lastOkAt: new Date('2026-09-04T07:00:00.000Z'),
+        unreachableSince: new Date('2026-09-04T07:01:00.000Z'),
+        lastError: 'No answer within 5 seconds',
         recipes: [
-          { enabled: true, _count: { runs: 1 } },
-          { enabled: false, _count: { runs: 0 } },
+          { enabled: true, pausedAt: new Date(), _count: { runs: 1 } },
+          { enabled: false, pausedAt: null, _count: { runs: 0 } },
         ],
       },
       {
@@ -151,7 +154,10 @@ describe('GET /api/dashboard/overview', () => {
         name: 'Render server',
         baseUrl: 'http://10.10.10.25:8188',
         enabled: false,
-        recipes: [{ enabled: true, _count: { runs: 2 } }],
+        lastOkAt: null,
+        unreachableSince: null,
+        lastError: null,
+        recipes: [{ enabled: true, pausedAt: null, _count: { runs: 2 } }],
       },
     ] as never);
     mockGenerationRunFindMany
@@ -189,6 +195,10 @@ describe('GET /api/dashboard/overview', () => {
           activeRunCount: 1,
           runningRunCount: 1,
           runningOwnerUsername: 'furiousorca',
+          pausedGeneratorCount: 1,
+          lastOkAt: '2026-09-04T07:00:00.000Z',
+          unreachableSince: '2026-09-04T07:01:00.000Z',
+          lastError: 'No answer within 5 seconds',
         },
         {
           id: 'connection-2',
@@ -200,6 +210,10 @@ describe('GET /api/dashboard/overview', () => {
           activeRunCount: 2,
           runningRunCount: 0,
           runningOwnerUsername: null,
+          pausedGeneratorCount: 0,
+          lastOkAt: null,
+          unreachableSince: null,
+          lastError: null,
         },
       ],
       activeRuns: [

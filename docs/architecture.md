@@ -152,7 +152,7 @@ Sources: [exclusive queue](../apps/isekai-backend/src/routes/sale-queue.ts), [su
 
 ### Generate artwork
 
-A manual run or enabled inventory/time rule snapshots a saved workflow into a generation-run record and queues its ID. The dispatcher coordinates access to the configured ComfyUI server, checks its queue/history, and submits the workflow. Core does not execute the model itself.
+A manual run or enabled inventory/time rule snapshots a saved workflow into a generation-run record and queues its ID. The dispatcher coordinates access to the configured ComfyUI server, checks its queue/history, and submits the workflow. Core does not execute the model itself. An automatic generator is paused after three failed runs in a row until someone resumes it, and creates nothing while its server is offline.
 
 The Isekai upload node returns outputs to the same catalog, entering Review or Draft according to the effective upload policy. Linked uploads and Comfy history reconciliation update run state; the UI retrieves reports through the API.
 

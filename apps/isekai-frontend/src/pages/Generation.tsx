@@ -13,11 +13,13 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { formatDistanceToNow } from 'date-fns';
 import { useSearchParams } from 'react-router-dom';
 import {
   generation,
   type ComfyConnection,
   type GenerationRecipe,
+  type GenerationRecipeDetail,
   type GenerationRecipeInput,
   type GenerationRun,
   type GenerationRunStatus,
@@ -65,7 +67,6 @@ function recipeInput(recipe: GenerationRecipe, enabled = recipe.enabled): Genera
     description: recipe.description,
     connectionId: recipe.connectionId,
     enabled,
-    workflow: recipe.workflow,
     triggerMode: recipe.triggerMode,
     outputPolicy: recipe.outputPolicy,
     lowWatermark: recipe.lowWatermark,
@@ -80,6 +81,14 @@ function recipeInput(recipe: GenerationRecipe, enabled = recipe.enabled): Genera
 function scheduleLabel({ scheduleTime, daysOfWeek }: GenerationRecipe): string {
   const rule = { type: 'fixed_time', timeOfDay: scheduleTime, daysOfWeek };
   return describeSchedule(rule, serverTimeZone());
+}
+
+function ago(date: string): string {
+  return formatDistanceToNow(new Date(date), { addSuffix: true });
+}
+
+function isOffline(connection: ComfyConnection): boolean {
+  return connection.enabled && connection.unreachableSince !== null;
 }
 
 function policyLabel(recipe: GenerationRecipe): string {
@@ -130,7 +139,7 @@ export function Generation() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [recipeDialogOpen, setRecipeDialogOpen] = useState(false);
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
-  const [editingRecipe, setEditingRecipe] = useState<GenerationRecipe | null>(null);
+  const [editingRecipe, setEditingRecipe] = useState<GenerationRecipeDetail | null>(null);
   const [editingConnection, setEditingConnection] = useState<ComfyConnection | null>(null);
   const [logRun, setLogRun] = useState<GenerationRun | null>(null);
 
@@ -273,6 +282,45 @@ export function Generation() {
     }
   }
 
+  async function editRecipe(recipe: GenerationRecipe) {
+    setBusyId(recipe.id);
+    try {
+      const response = await generation.getRecipe(recipe.id);
+      setEditingRecipe(response.recipe);
+      setRecipeDialogOpen(true);
+    } catch (error) {
+      toast({
+        title: 'Could not open generator',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function resumeRecipe(recipe: GenerationRecipe) {
+    setBusyId(recipe.id);
+    try {
+      await generation.resumeRecipe(recipe.id);
+      toast({
+        title: 'Generator resumed',
+        description: recipe.enabled
+          ? 'It runs again on its next check.'
+          : 'It is switched off. Switch it on to run it automatically.',
+      });
+      await load();
+    } catch (error) {
+      toast({
+        title: 'Could not resume generator',
+        description: messageFrom(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function runRecipe(recipe: GenerationRecipe) {
     setBusyId(recipe.id);
     try {
@@ -323,6 +371,8 @@ export function Generation() {
         variant: 'destructive',
       });
     } finally {
+      // The test also saves whether the server answered
+      await load();
       setBusyId(null);
     }
   }
@@ -404,6 +454,11 @@ export function Generation() {
           icon={Server}
           label="ComfyUI servers"
           value={connections.filter((item) => item.enabled).length}
+          detail={
+            connections.some(isOffline)
+              ? `${connections.filter(isOffline).length} offline`
+              : undefined
+          }
         />
       </div>
 
@@ -480,6 +535,39 @@ export function Generation() {
                         Next run: {formatNextRun(recipe.nextRunAt)}
                       </p>
                     )}
+                    {recipe.pausedAt ? (
+                      <Notice
+                        title={`Paused ${ago(recipe.pausedAt)}`}
+                        action={
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busyId === recipe.id}
+                            onClick={() => void resumeRecipe(recipe)}
+                          >
+                            <Play className="mr-2 h-4 w-4" /> Resume
+                          </Button>
+                        }
+                      >
+                        {recipe.pauseReason}
+                      </Notice>
+                    ) : (
+                      recipe.nextAttemptAt &&
+                      new Date(recipe.nextAttemptAt) > new Date() && (
+                        <Notice
+                          title={`${recipe.consecutiveFailures === 1 ? 'The last run failed' : `The last ${recipe.consecutiveFailures} runs failed`}, next try ${ago(recipe.nextAttemptAt)}`}
+                        >
+                          {recipe.runs.find((run) => run.errorMessage)?.errorMessage}
+                        </Notice>
+                      )
+                    )}
+                    {isOffline(recipe.connection) && (
+                      <Notice title={`${recipe.connection.name} is offline`}>
+                        No answer for{' '}
+                        {formatDistanceToNow(new Date(recipe.connection.unreachableSince!))}. No new
+                        runs start until it is back.
+                      </Notice>
+                    )}
                     <div className="flex items-center justify-between text-sm text-muted-foreground">
                       <span>{recipe.activeRunCount} active</span>
                       <span>{recipe.connection.name}</span>
@@ -488,10 +576,8 @@ export function Generation() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => {
-                          setEditingRecipe(recipe);
-                          setRecipeDialogOpen(true);
-                        }}
+                        disabled={busyId === recipe.id}
+                        onClick={() => void editRecipe(recipe)}
                       >
                         <Edit3 className="mr-2 h-4 w-4" /> Edit
                       </Button>
@@ -530,10 +616,13 @@ export function Generation() {
                     {connection.baseUrl}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="mt-auto flex items-center justify-between gap-4">
-                  <div className="text-sm text-muted-foreground">
-                    {connection._count?.recipes ?? 0} generator(s) ·{' '}
-                    {connection.enabled ? 'enabled' : 'disabled'}
+                <CardContent className="mt-auto flex flex-wrap items-end justify-between gap-4">
+                  <div className="min-w-0 space-y-1 text-sm text-muted-foreground">
+                    <ConnectionHealth connection={connection} />
+                    <p>
+                      {connection._count?.recipes ?? 0} generator(s) ·{' '}
+                      {connection.enabled ? 'enabled' : 'disabled'}
+                    </p>
                   </div>
                   <div className="flex gap-2">
                     <Button
@@ -657,6 +746,52 @@ function MetricCard({
   );
 }
 
+function Notice({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm sm:flex-row sm:items-center"
+    >
+      <CircleAlert className="hidden h-4 w-4 shrink-0 text-destructive sm:block" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{title}</p>
+        {children && <p className="mt-1 break-words text-muted-foreground">{children}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function ConnectionHealth({ connection }: { connection: ComfyConnection }) {
+  if (!connection.enabled) return null;
+  if (connection.unreachableSince) {
+    return (
+      <>
+        <p className="font-medium text-destructive">
+          Offline, no answer for {formatDistanceToNow(new Date(connection.unreachableSince))}
+        </p>
+        <p className="break-words">
+          {connection.lastError}
+          {connection.lastOkAt ? ` · last answered ${ago(connection.lastOkAt)}` : ''}
+        </p>
+      </>
+    );
+  }
+  return (
+    <p>
+      {connection.lastOkAt ? `Online, answered ${ago(connection.lastOkAt)}` : 'Not checked yet'}
+    </p>
+  );
+}
+
 function EmptyState({
   icon: Icon,
   title,
@@ -745,6 +880,7 @@ function RunHistory({
                 <Badge variant={STATUS_VARIANTS[run.status]}>{run.status.replace('_', ' ')}</Badge>
                 <span className="text-xs text-muted-foreground">
                   v{run.workflowVersion} · {run.trigger}
+                  {run.attempt > 1 ? ` · try ${run.attempt}` : ''}
                 </span>
               </div>
               <p className="mt-1 truncate text-xs text-muted-foreground">

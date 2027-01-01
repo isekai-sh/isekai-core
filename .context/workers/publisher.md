@@ -300,6 +300,16 @@ Safety net for locks that weren't properly released (unexpected crashes, bugs).
 **Conservative Timeout:**
 1 hour ensures legitimate long-running jobs aren't interrupted.
 
+### 5. Generation
+
+**Schedule:** generators every minute, unfinished runs every 5 seconds, history daily at 03:41
+**Location:** `generation-scheduler.ts` and `generation-history.ts` in `apps/isekai-publisher/src/jobs/`, rules in `packages/shared/src/generation/`
+
+- **Failures:** every run ends through `finishGenerationRun`, which counts failures in a row on the generator, whatever the error. An automatic generator waits 5 minutes after the first and 30 after the second. After the third it is paused with the reason, the rest of its batch is cancelled, and it stays paused until Resume. A completed run ends the count.
+- **Offline servers:** every enabled server is asked once a minute, and the connection keeps when it last answered and since when it has not. Meanwhile no runs are created. Waiting runs become `timed_out` after the generator's `timeoutMinutes` (180), which does not count as a failure. A run that ComfyUI accepted but does not finish in that time does count.
+- **Prompt ids:** `comfyPromptIdFor(runId, attempt)`. The first try uses the run id. Every retry gets a new id, because ComfyUI answers a known one with its old result.
+- **History:** failed, timed-out and cancelled runs are deleted after 30 days, in batches of 500. Completed runs and runs linked to a post stay. A workflow is stored once per user and hash, and deleted when no run or generator uses it.
+
 ---
 
 ## Graceful Shutdown

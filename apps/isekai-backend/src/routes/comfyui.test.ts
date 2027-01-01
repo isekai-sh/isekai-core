@@ -23,6 +23,8 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 vi.mock('../db/index.js', () => ({
   prisma: {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
+    generationRecipe: { updateMany: vi.fn() },
     deviation: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -825,6 +827,10 @@ describe('comfyui routes', () => {
           errorMessage: null,
         },
       });
+      // A result ends the generator's failures in a row
+      expect(prisma.generationRecipe.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { consecutiveFailures: 0, nextAttemptAt: null } })
+      );
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith({
         success: true,

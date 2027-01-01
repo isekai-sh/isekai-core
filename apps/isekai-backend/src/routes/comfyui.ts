@@ -39,6 +39,7 @@ import {
   reserveUpload,
   THUMBNAIL_VERSION,
 } from '@isekai/shared/storage';
+import { finishGenerationRun } from '@isekai/shared';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
 
 const router = Router();
@@ -266,19 +267,19 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         });
 
         if (generationRun) {
-          const completed = await tx.generationRun.updateMany({
-            where: {
+          const isCompleted = await finishGenerationRun(
+            tx,
+            {
               id: generationRun.id,
-              userId: user.id,
-              status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+              recipeId: generationRun.recipeId,
+              where: {
+                userId: user.id,
+                status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+              },
             },
-            data: {
-              status: 'completed',
-              completedAt: new Date(),
-              errorMessage: null,
-            },
-          });
-          if (completed.count === 0) {
+            { status: 'completed' }
+          );
+          if (!isCompleted) {
             throw new AppError(409, 'Generation run can no longer accept an output');
           }
         }

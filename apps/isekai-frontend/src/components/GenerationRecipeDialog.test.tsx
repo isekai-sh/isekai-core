@@ -18,6 +18,9 @@ const connection: ComfyConnection = {
   name: 'Workstation',
   baseUrl: 'http://10.10.10.24:8188',
   enabled: true,
+  lastOkAt: null,
+  unreachableSince: null,
+  lastError: null,
   createdAt: '2026-09-04T00:00:00.000Z',
   updatedAt: '2026-09-04T00:00:00.000Z',
 };

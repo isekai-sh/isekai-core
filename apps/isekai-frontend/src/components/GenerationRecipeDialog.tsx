@@ -16,7 +16,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import type {
   ComfyConnection,
   GenerationOutputPolicy,
-  GenerationRecipe,
+  GenerationRecipeDetail,
   GenerationRecipeInput,
   GenerationTriggerMode,
 } from '@/lib/api';
@@ -49,7 +49,7 @@ const EMPTY_WORKFLOW = '';
 
 interface Props {
   open: boolean;
-  recipe: GenerationRecipe | null;
+  recipe: GenerationRecipeDetail | null;
   connections: ComfyConnection[];
   saving: boolean;
   onOpenChange: (open: boolean) => void;
