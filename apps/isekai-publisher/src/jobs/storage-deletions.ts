@@ -54,13 +54,20 @@ export function waitAfter(attempts: number): number {
   return Math.min(FIRST_WAIT_MS * 2 ** Math.min(attempts - 1, 20), MAX_WAIT_MS);
 }
 
-/** True if a file still needs the object, or needs the image it was made from. */
+/**
+ * True if a file still needs the object, or needs the image it was made from, or if it is the
+ * picture that a published post kept.
+ */
 async function isInUse(storageKey: string): Promise<boolean> {
   const original = storageKey.split('.derivatives/')[0];
   const files = await prisma.deviationFile.count({
     where: { storageKey: { in: [...new Set([storageKey, original])] } },
   });
-  return files > 0 || (await prisma.deviationFileVariant.count({ where: { storageKey } })) > 0;
+  return (
+    files > 0 ||
+    (await prisma.deviationFileVariant.count({ where: { storageKey } })) > 0 ||
+    (await prisma.deviation.count({ where: { thumbnailKey: storageKey } })) > 0
+  );
 }
 
 /** @returns false if it failed and has to be tried again */

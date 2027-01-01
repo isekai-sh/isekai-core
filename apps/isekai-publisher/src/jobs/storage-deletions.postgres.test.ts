@@ -270,6 +270,68 @@ describe.skipIf(!databaseUrl)('deleting stored objects', () => {
       expect(s3.objects.size).toBe(0);
     });
 
+    describe('the picture of a published post', () => {
+      const thumbnails = [128, 256, 400, 800].map((width) => ({ width, key: `${KEY}-${width}` }));
+      const addPublished = async (fields: object = { thumbnailStatus: 'ready' }, made = true) => {
+        await addPost('post', { status: 'published' }, KEY, 'published');
+        if (made) {
+          for (const { key } of thumbnails) s3.put(key);
+          await prisma.deviationFileVariant.createMany({
+            data: thumbnails.map(({ width, key }) => ({
+              deviationFileId: 'post',
+              kind: 'thumbnail',
+              version: 1,
+              width,
+              height: 1,
+              format: 'webp',
+              storageKey: key,
+              fileSize: 1,
+            })),
+          });
+        }
+        await prisma.deviationFile.update({ where: { id: 'post' }, data: fields });
+      };
+      const clean = (attemptsMade = 0) =>
+        processors['storage-cleanup']({
+          data: { deviationId: 'post', userId: 'artist' },
+          opts: { attempts: 5 },
+          attemptsMade,
+        });
+      const picture = async () =>
+        (await prisma.deviation.findUnique({ where: { id: 'post' } }))?.thumbnailKey;
+
+      it('stays after the clean-up, and goes with the post', async () => {
+        await addPublished();
+        await clean();
+        await clean(); // A repeated job
+        await job.drainStorageDeletions();
+
+        expect(await picture()).toBe(`${KEY}-400`);
+        expect([...s3.objects.keys()]).toEqual([`${KEY}-400`]);
+        expect(await prisma.deviationFile.count()).toBe(0);
+        expect(await rows()).toEqual([]);
+
+        // Nor does a deletion from elsewhere take it
+        await shared.queueStorageDeletions(prisma, [`${KEY}-400`]);
+        await job.drainStorageDeletions();
+        expect(s3.objects.size).toBe(1);
+
+        await prisma.$transaction((tx: any) => shared.deletePosts(tx, { userId: 'artist' }));
+        await job.drainStorageDeletions();
+        expect(s3.objects.size).toBe(0);
+      });
+
+      it('is waited for while it is made, but not for ever', async () => {
+        await addPublished({ thumbnailStatus: 'pending' }, false);
+        await expect(clean()).rejects.toThrow('still being made');
+        expect(await prisma.deviationFile.count()).toBe(1);
+
+        await clean(4);
+        expect(await picture()).toBeNull();
+        expect(await prisma.deviationFile.count()).toBe(0);
+      });
+    });
+
     it('does not purge a post that was restored', async () => {
       await addPost('post', { status: 'draft' });
       expect(await run('trash-purge', 'post')).toMatchObject({ skipped: true });

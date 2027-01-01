@@ -77,7 +77,7 @@ vi.mock('../db/index.js', async () => {
     ...actual,
     prisma: {
       $transaction: vi.fn(),
-      deviationFile: { findMany: vi.fn() },
+      deviation: { findUnique: vi.fn(), update: vi.fn() },
     },
   };
 });
@@ -117,10 +117,16 @@ describe('storage-cleanup', () => {
 
   describe('Storage Cleanup Worker Processor', () => {
     it('removes only the files that are live', async () => {
-      prisma.deviationFile.findMany.mockResolvedValueOnce([
-        { id: 'file-1', fileSize: 1000, variants: [{ fileSize: 10 }] },
-        { id: 'file-2', fileSize: 2000, variants: [] },
-      ]);
+      const live = { publishState: 'published', thumbnailStatus: 'ready' };
+      prisma.deviation.findUnique.mockResolvedValueOnce({
+        thumbnailKey: null,
+        files: [
+          { ...live, id: 'file-1', sortOrder: 0, fileSize: 1000, variants: [{ fileSize: 10 }] },
+          { ...live, id: 'file-2', sortOrder: 1, fileSize: 2000, variants: [] },
+          // Keeps its original and record
+          { ...live, id: 'file-3', sortOrder: 2, publishState: 'unknown', variants: [] },
+        ],
+      });
 
       const result = await workerProcessor({
         data: { deviationId: 'dev-1', userId: 'user-1' },
@@ -129,11 +135,7 @@ describe('storage-cleanup', () => {
 
       expect(result).toEqual({ filesDeleted: 2, bytesFreed: 3010 });
       expect(mockLockPosts).toHaveBeenCalledWith(prisma, ['dev-1']);
-      // Files that are not confirmed live keep their originals and records
-      expect(prisma.deviationFile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { deviationId: 'dev-1', publishState: 'published' } })
-      );
-      expect(mockDeleteFiles).toHaveBeenCalledWith(prisma, ['file-1', 'file-2']);
+      expect(mockDeleteFiles).toHaveBeenCalledWith(prisma, ['file-1', 'file-2'], undefined);
     });
 
     it('should log attempt number correctly', async () => {
@@ -142,7 +144,7 @@ describe('storage-cleanup', () => {
         attemptsMade: 2, // Third attempt
       };
 
-      prisma.deviationFile.findMany.mockResolvedValueOnce([]);
+      prisma.deviation.findUnique.mockResolvedValueOnce({ thumbnailKey: null, files: [] });
 
       await workerProcessor(mockJob);
 

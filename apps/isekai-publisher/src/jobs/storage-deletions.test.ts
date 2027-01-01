@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   },
   files: { count: vi.fn() },
   variants: { count: vi.fn() },
+  posts: { count: vi.fn() },
 }));
 vi.mock('@isekai/shared/storage', () => ({
   createStorageService: () => ({ delete: mocks.remove }),
@@ -38,6 +39,7 @@ vi.mock('../db/index.js', () => ({
     storageDeletion: mocks.rows,
     deviationFile: mocks.files,
     deviationFileVariant: mocks.variants,
+    deviation: mocks.posts,
   },
 }));
 
@@ -63,6 +65,7 @@ describe('storage deletions', () => {
     mocks.rows.count.mockResolvedValue(0);
     mocks.files.count.mockResolvedValue(0);
     mocks.variants.count.mockResolvedValue(0);
+    mocks.posts.count.mockResolvedValue(0);
   });
   afterEach(() => {
     vi.useRealTimers();
