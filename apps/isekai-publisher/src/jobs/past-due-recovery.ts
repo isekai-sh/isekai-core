@@ -1,8 +1,8 @@
-import cron from 'node-cron';
 import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
 import { prisma, type Deviation, type DeviationFile } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
+import { runAfterStart, runOnCron } from './background.js';
 
 /**
  * Past Due Recovery System
@@ -179,23 +179,12 @@ async function reQueueDeviation(deviation: PastDueDeviation): Promise<void> {
  */
 export function startPastDueRecovery(): void {
   // Run every 10 minutes
-  cron.schedule('*/10 * * * *', async () => {
-    try {
-      await recoverPastDueDeviations();
-    } catch (error) {
-      console.error('[Past Due Recovery] Cron job failed:', error);
-    }
-  });
+  runOnCron('Past Due Recovery', '*/10 * * * *', recoverPastDueDeviations);
 
   console.log('[Past Due Recovery] Cron job started (runs every 10 minutes)');
 
   // Run once immediately on startup (helpful for catching issues after server restart)
-  setTimeout(() => {
-    console.log('[Past Due Recovery] Running initial recovery check...');
-    recoverPastDueDeviations().catch((error) => {
-      console.error('[Past Due Recovery] Initial recovery check failed:', error);
-    });
-  }, 10000); // 10 second delay to allow server to fully start
+  runAfterStart('Past Due Recovery', 10_000, 'initial recovery check', recoverPastDueDeviations);
 }
 
 /**

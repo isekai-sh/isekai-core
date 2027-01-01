@@ -112,6 +112,7 @@ async function runJob(id: string) {
           recordJobSuccess() {},
           recordJobFailure() {},
           recordRateLimitHit() {},
+          recordJobRetry() {},
         },
         publishToDeviantArt: publish,
         queueStorageCleanup: async () => {},

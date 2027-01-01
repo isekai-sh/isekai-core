@@ -20,6 +20,17 @@ import { z } from 'zod';
 import { refreshTokenIfNeeded } from '../lib/deviantart.js';
 import { AppError } from '../middleware/error.js';
 
+// A body can be read only once, and DeviantArt does not always answer with JSON.
+async function readErrorReason(response: Response, fallback: string): Promise<string> {
+  const body = await response.text();
+  try {
+    const data = JSON.parse(body);
+    return data.error_description || data.error || fallback;
+  } catch {
+    return body || fallback;
+  }
+}
+
 const router = Router();
 
 const DEVIANTART_API_URL = 'https://www.deviantart.com/api/v1/oauth2';
@@ -54,12 +65,7 @@ async function callDeviantArtAPI(
 
   if (!response.ok) {
     let errorMessage = 'DeviantArt API request failed';
-    try {
-      const errorData = await response.json();
-      errorMessage = errorData.error_description || errorData.error || errorMessage;
-    } catch {
-      errorMessage = (await response.text()) || errorMessage;
-    }
+    errorMessage = await readErrorReason(response, errorMessage);
 
     console.error('DeviantArt API error:', {
       status: response.status,
@@ -138,12 +144,7 @@ router.get('/all', async (req, res) => {
 
     if (!response.ok) {
       let errorMessage = 'Failed to fetch galleries';
-      try {
-        const errorData = await response.json();
-        errorMessage = errorData.error_description || errorData.error || errorMessage;
-      } catch {
-        errorMessage = (await response.text()) || errorMessage;
-      }
+      errorMessage = await readErrorReason(response, errorMessage);
 
       console.error('DeviantArt API error:', {
         status: response.status,

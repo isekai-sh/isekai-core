@@ -1,12 +1,8 @@
-import { prisma } from '../db/index.js';
-import { deleteFromStorage, getPublicUrl } from './upload-service.js';
-import {
-  generateThumbnailStorageKey,
-  THUMBNAIL_VERSION,
-  THUMBNAIL_WIDTHS,
-} from '@isekai/shared/storage';
-
-const STORAGE_DELETE_CONCURRENCY = 20;
+import { isBeingPublished } from '@isekai/shared';
+import { lockPosts } from '@isekai/shared/storage';
+import type { Deviation, DeviationFile, Prisma } from '../db/index.js';
+import { AppError } from '../middleware/error.js';
+import { getPublicUrl } from './upload-service.js';
 
 export interface FileVariantRecord {
   storageKey: string;
@@ -36,41 +32,39 @@ export function serializeDeviationFiles<T extends FileWithVariants>(files: T[] |
 }
 
 /**
- * Stop active generation, then remove every known derivative before the original.
- * Any storage error aborts the caller's DB cascade so records remain available for retry.
+ * Lock the user's posts for a change to their files and load them as they are now. Changes to
+ * the same post then run one after the other, and the publisher waits for them.
  */
-export async function deleteStoredDeviationFiles(files: FileWithVariants[]): Promise<void> {
-  if (files.length === 0) return;
-  const fileIds = files.map((file) => file.id);
-
-  await prisma.deviationFile.updateMany({
-    where: { id: { in: fileIds } },
-    data: {
-      thumbnailStatus: 'skipped',
-      thumbnailLeaseId: null,
-      thumbnailLeaseExpiresAt: null,
-      thumbnailUpdatedAt: new Date(),
-    },
+export async function lockPostsWithFiles(
+  tx: Prisma.TransactionClient,
+  postIds: string[],
+  userId: string
+): Promise<(Deviation & { files: DeviationFile[] })[]> {
+  await lockPosts(tx, postIds);
+  const posts = await tx.deviation.findMany({
+    where: { id: { in: postIds }, userId },
+    include: { files: true },
   });
-
-  const variants = await prisma.deviationFileVariant.findMany({
-    where: { deviationFileId: { in: fileIds } },
-    select: { storageKey: true },
-  });
-  const keys = [
-    ...new Set([
-      ...variants.map((variant) => variant.storageKey),
-      ...files.flatMap((file) =>
-        THUMBNAIL_WIDTHS.map((width) =>
-          generateThumbnailStorageKey(file.storageKey, width, THUMBNAIL_VERSION)
-        )
-      ),
-      ...files.map((file) => file.storageKey),
-    ]),
-  ];
-  for (let index = 0; index < keys.length; index += STORAGE_DELETE_CONCURRENCY) {
-    await Promise.all(
-      keys.slice(index, index + STORAGE_DELETE_CONCURRENCY).map((key) => deleteFromStorage(key))
+  if (posts.some(isBeingPublished)) {
+    throw new AppError(
+      409,
+      'This post is being published right now, so its files cannot be changed. Try again in a few minutes.'
     );
   }
+  return posts;
+}
+
+/** The same for adding or ordering files, which a finished or trashed post does not accept. */
+export async function lockPostForEdit(
+  tx: Prisma.TransactionClient,
+  postId: string,
+  userId: string
+) {
+  const [post] = await lockPostsWithFiles(tx, [postId], userId);
+  if (!post) throw new AppError(404, 'Deviation not found');
+  if (post.status === 'published') throw new AppError(400, 'Cannot edit published deviation');
+  if (post.status === 'trashed') {
+    throw new AppError(409, 'This post is in the trash. Restore it first.');
+  }
+  return post;
 }

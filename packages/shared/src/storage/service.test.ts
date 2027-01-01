@@ -193,6 +193,22 @@ describe('S3StorageService', () => {
       });
       expect(mockSend).toHaveBeenCalled();
     });
+
+    it('treats a missing object as deleted, but not a missing bucket', async () => {
+      const notFound = (name: string) => ({ name, $metadata: { httpStatusCode: 404 } });
+      mockSend.mockRejectedValueOnce(notFound('NoSuchKey'));
+      await expect(service.delete('gone.jpg')).resolves.toBeUndefined();
+
+      mockSend.mockRejectedValueOnce(notFound('NoSuchBucket'));
+      await expect(service.delete('file.jpg')).rejects.toMatchObject({ name: 'NoSuchBucket' });
+    });
+
+    it('gives up after the time limit', async () => {
+      await service.delete('file.jpg', { timeoutMs: 1000 });
+      expect(mockSend).toHaveBeenLastCalledWith(expect.anything(), {
+        abortSignal: expect.any(AbortSignal),
+      });
+    });
   });
 
   describe('getPresignedUploadUrl', () => {

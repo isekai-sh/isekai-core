@@ -17,6 +17,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+process.env.REDIS_URL = 'redis://localhost:6379';
+
 const mocks = vi.hoisted(() => ({
   add: vi.fn(),
   getJob: vi.fn(),
@@ -28,12 +30,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('ioredis', () => ({
   Redis: class MockRedis {
-    quit = vi.fn();
+    on() {}
+    sendCommand = vi.fn();
   },
 }));
 
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
+    on() {}
     add = mocks.add;
     getJob = mocks.getJob;
     close = mocks.close;

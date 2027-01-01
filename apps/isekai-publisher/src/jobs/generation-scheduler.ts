@@ -18,6 +18,7 @@ import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 import { queueGenerationRun } from '../queues/generation.js';
+import { runAfterStart, runEvery } from './background.js';
 
 export { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 
@@ -369,31 +370,12 @@ export async function runGenerationMonitor(now = new Date()): Promise<void> {
 }
 
 export function startGenerationScheduler(): void {
-  let schedulerRunning = false;
-  let monitorRunning = false;
-  const schedulerTick = async () => {
-    if (schedulerRunning) return;
-    schedulerRunning = true;
-    try {
-      await runGenerationScheduler();
-    } finally {
-      schedulerRunning = false;
-    }
-  };
-  const monitorTick = async () => {
-    if (monitorRunning) return;
-    monitorRunning = true;
-    try {
-      await runGenerationMonitor();
-    } finally {
-      monitorRunning = false;
-    }
-  };
-
-  setTimeout(() => void schedulerTick(), 1_000);
-  setTimeout(() => void monitorTick(), 1_000);
-  setInterval(() => void schedulerTick(), 60_000);
-  setInterval(() => void monitorTick(), 5_000);
+  const scheduler = 'Generation Scheduler';
+  const monitor = 'Generation Monitor';
+  runAfterStart(scheduler, 1_000, 'initial check', () => runGenerationScheduler());
+  runAfterStart(monitor, 1_000, 'initial check', () => runGenerationMonitor());
+  runEvery(scheduler, 60_000, () => runGenerationScheduler());
+  runEvery(monitor, 5_000, () => runGenerationMonitor());
   console.log('[Generation] Scheduler started (evaluates rules every minute)');
   console.log('[Generation] Monitor started (reconciles server queues every 5 seconds)');
 }

@@ -52,6 +52,7 @@ vi.mock('bullmq', async () => ({
       queueOptions = options;
     }
 
+    on = vi.fn();
     add = mockQueueAdd;
     getJob = mockQueueGetJob;
     close = mockQueueClose;
@@ -696,7 +697,7 @@ describe('deviation-publisher', () => {
       const error = new Error('Worker error');
       errorHandler!(error);
 
-      expect(console.error).toHaveBeenCalledWith('[Publisher] Worker error:', error);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('[Publisher]'), error);
     });
   });
 

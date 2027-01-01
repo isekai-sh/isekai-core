@@ -7,6 +7,7 @@ const DEFAULT_BATCH_SIZE = 100;
 const MAX_RECONCILER_ATTEMPTS = 10;
 let timer: NodeJS.Timeout | undefined;
 let running = false;
+let currentRun: Promise<void> | undefined;
 
 export async function reconcileThumbnails(now = new Date()): Promise<number> {
   if (running) return 0;
@@ -51,20 +52,22 @@ export function startThumbnailReconciler(): void {
     process.env.THUMBNAIL_RECONCILE_INTERVAL_MS || `${DEFAULT_INTERVAL_MS}`,
     10
   );
-  void reconcileThumbnails().catch((error) =>
-    console.error('[Thumbnails] Initial reconciliation failed', error)
-  );
-  timer = setInterval(
-    () =>
-      void reconcileThumbnails().catch((error) =>
-        console.error('[Thumbnails] Reconciliation failed', error)
-      ),
-    interval
-  );
+  const tick = () => {
+    currentRun ??= reconcileThumbnails()
+      .then(() => undefined)
+      .catch((error) => console.error('[Thumbnails] Reconciliation failed', error))
+      .finally(() => {
+        currentRun = undefined;
+      });
+  };
+  tick();
+  timer = setInterval(tick, interval);
   timer.unref();
 }
 
-export function stopThumbnailReconciler(): void {
+/** Start nothing new and wait for a run that still adds jobs. */
+export async function stopThumbnailReconciler(): Promise<void> {
   if (timer) clearInterval(timer);
   timer = undefined;
+  await currentRun;
 }

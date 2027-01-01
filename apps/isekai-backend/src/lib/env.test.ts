@@ -257,13 +257,36 @@ describe('validateEnv', () => {
       expect(typeof result.CACHE_ENABLED).toBe('boolean');
     });
 
-    it('should coerce CACHE_ENABLED from empty string to false', async () => {
+    it('should use default CACHE_ENABLED if it is empty', async () => {
       process.env.CACHE_ENABLED = '';
 
       const { validateEnv } = await import('./env.js');
       const result = validateEnv();
 
+      expect(result.CACHE_ENABLED).toBe(true);
+    });
+
+    it('should read "false" as off', async () => {
+      process.env.TEAM_INVITES_ENABLED = 'false';
+      process.env.CACHE_ENABLED = ' FALSE ';
+
+      const { validateEnv } = await import('./env.js');
+      const result = validateEnv();
+
+      expect(result.TEAM_INVITES_ENABLED).toBe(false);
       expect(result.CACHE_ENABLED).toBe(false);
+    });
+
+    it('should stop startup and name a flag it cannot read', async () => {
+      process.env.TEAM_INVITES_ENABLED = 'yes';
+
+      const { validateEnv } = await import('./env.js');
+      validateEnv();
+
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('TEAM_INVITES_ENABLED must be true, false, 1 or 0')
+      );
     });
 
     it('should use default CACHE_ENABLED if not provided', async () => {

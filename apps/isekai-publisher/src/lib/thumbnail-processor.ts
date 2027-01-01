@@ -6,6 +6,7 @@ import {
   generateThumbnailStorageKey,
   getS3ConfigFromEnv,
   isThumbnailMimeType,
+  queueStorageDeletions,
   THUMBNAIL_WIDTHS,
   type StorageService,
   type ThumbnailJobData,
@@ -46,6 +47,29 @@ export async function renderWebpThumbnail(input: Buffer, width: number): Promise
     .resize({ width, fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 80 })
     .toBuffer();
+}
+
+/**
+ * While the file exists, its thumbnails stay after a failure: they can be recorded already,
+ * also by another worker, the next try writes the same keys, and deleting the file deletes
+ * them. If the file was deleted meanwhile, they came too late for that.
+ */
+async function deleteIfFileIsGone(
+  database: typeof prisma,
+  deviationFileId: string,
+  uploadedKeys: string[]
+): Promise<void> {
+  if (uploadedKeys.length === 0) return;
+  try {
+    const file = await database.deviationFile.findUnique({ where: { id: deviationFileId } });
+    if (!file) await queueStorageDeletions(database, uploadedKeys);
+  } catch (error) {
+    console.error('[Thumbnails] Could not queue thumbnails of a deleted file for deletion', {
+      deviationFileId,
+      keys: uploadedKeys,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export async function processThumbnailJob(
@@ -143,8 +167,6 @@ export async function processThumbnailJob(
         where: { id: file.id, thumbnailLeaseId: leaseId },
       });
       if (leaseStillHeld !== 1) {
-        await storage.delete(storageKey);
-        uploadedKeys.pop();
         throw new Error('Thumbnail generation lease was lost during upload');
       }
       await database.deviationFileVariant.upsert({
@@ -192,16 +214,7 @@ export async function processThumbnailJob(
 
     return { status: 'ready', variants: generated };
   } catch (error) {
-    if (uploadedKeys.length > 0) {
-      const cleanup = await Promise.allSettled(uploadedKeys.map((key) => storage.delete(key)));
-      const failedCleanup = cleanup.filter((result) => result.status === 'rejected').length;
-      if (failedCleanup > 0) {
-        console.error('[Thumbnails] Failed to compensate uploaded derivatives', {
-          deviationFileId: initial.id,
-          failedCleanup,
-        });
-      }
-    }
+    await deleteIfFileIsGone(database, initial.id, uploadedKeys);
     const message = error instanceof Error ? error.message : 'Unknown thumbnail generation error';
     const attempts = initial.thumbnailAttempts + 1;
     const retryDelayMs = Math.min(5_000 * 2 ** Math.max(0, attempts - 1), 60 * 60 * 1000);

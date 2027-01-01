@@ -1,4 +1,3 @@
-import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
 import {
   canonicalizeSubscriptionTierNames,
@@ -16,6 +15,7 @@ import {
 } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
 import { scheduleDeviation } from '../queues/deviation-publisher.js';
+import { runAfterStart, runOnCron } from './background.js';
 
 /**
  * Auto-Scheduler System
@@ -84,10 +84,13 @@ async function runAutoScheduler(): Promise<void> {
         await processAutomation(automation as AutomationWithRelations);
       } catch (error) {
         console.error(`[Auto-Scheduler] Failed to process automation ${automation.id}:`, error);
+        // Fails if the automation was deleted meanwhile. The others still have to run.
         await logExecution(
           automation.id,
           0,
           error instanceof Error ? error.message : 'Unknown error'
+        ).catch((logError) =>
+          console.error(`[Auto-Scheduler] Could not log ${automation.id}:`, logError)
         );
       }
     }
@@ -963,23 +966,12 @@ async function logExecution(
  */
 export function startAutoScheduler(): void {
   // Run every 5 minutes
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      await runAutoScheduler();
-    } catch (error) {
-      console.error('[Auto-Scheduler] Cron job failed:', error);
-    }
-  });
+  runOnCron('Auto-Scheduler', '*/5 * * * *', runAutoScheduler);
 
   console.log('[Auto-Scheduler] Cron job started (runs every 5 minutes)');
 
   // Run once immediately on startup (after 30 seconds to allow server to fully start)
-  setTimeout(() => {
-    console.log('[Auto-Scheduler] Running initial check...');
-    runAutoScheduler().catch((error) => {
-      console.error('[Auto-Scheduler] Initial check failed:', error);
-    });
-  }, 30000); // 30 second delay
+  runAfterStart('Auto-Scheduler', 30_000, 'initial check', runAutoScheduler);
 }
 
 /**

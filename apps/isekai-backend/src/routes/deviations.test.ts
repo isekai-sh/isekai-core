@@ -75,8 +75,13 @@ vi.mock('../lib/logger.js', () => ({
 }));
 
 vi.mock('../lib/deviation-files.js', () => ({
-  deleteStoredDeviationFiles: vi.fn().mockResolvedValue(undefined),
+  lockPostForEdit: vi.fn(),
   serializeDeviationFiles: vi.fn((files) => files ?? []),
+}));
+
+vi.mock('@isekai/shared/storage', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  deletePosts: vi.fn(),
 }));
 
 // Mock S3
@@ -98,7 +103,8 @@ import {
   cancelScheduledDeviation,
   deviationPublisherQueue,
 } from '../queues/deviation-publisher.js';
-import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
+import { deletePosts } from '@isekai/shared/storage';
+import { lockPostForEdit } from '../lib/deviation-files.js';
 
 const mockPrisma = vi.mocked(prisma);
 const mockRefreshTokenIfNeeded = vi.mocked(refreshTokenIfNeeded);
@@ -142,6 +148,10 @@ describe('Deviations Routes', () => {
     (mockPrisma.deviationFile.updateMany as any).mockResolvedValue({ count: 0 });
     (mockPrisma.$transaction as any).mockImplementation((callback: any) => callback(mockPrisma));
     mockPrisma.deviation.findUniqueOrThrow.mockResolvedValue(mockDeviation);
+    vi.mocked(deletePosts).mockImplementation(async (_tx, where) => ({
+      postIds: [where.id as string],
+      files: 1,
+    }));
 
     // Suppress console messages during tests
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -589,11 +599,50 @@ describe('Deviations Routes', () => {
 
       await callRoute('delete', `/${mockDeviation.id}`, req, res);
 
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith(deviationWithFiles.files);
-      expect(mockPrisma.deviation.deleteMany).toHaveBeenCalledWith({
-        where: { id: mockDeviation.id, executionLockId: expect.stringContaining('delete-') },
+      // Only as the draft it was read as, while no worker holds it
+      expect(deletePosts).toHaveBeenCalledWith(mockPrisma, {
+        id: mockDeviation.id,
+        userId: mockUser.id,
+        status: 'draft',
+        OR: [{ executionLockId: null }, { executionLockedAt: { lt: expect.any(Date) } }],
+        files: { none: { publishState: { in: ['started', 'unknown'] } } },
       });
+      expect(mockCancelScheduledDeviation).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(204);
+    });
+
+    it('deletes a scheduled post even if its job cannot be removed', async () => {
+      mockPrisma.deviation.findFirst.mockResolvedValue({
+        ...mockDeviation,
+        status: 'scheduled',
+        files: [],
+      } as any);
+      mockCancelScheduledDeviation.mockRejectedValueOnce(new Error('Queue is down'));
+      const res = { send: vi.fn(), json: vi.fn(), status: vi.fn().mockReturnThis() };
+
+      const req = { user: mockUser, params: { id: mockDeviation.id }, query: {} };
+      await callRoute('delete', `/${mockDeviation.id}`, req, res);
+
+      expect(mockCancelScheduledDeviation).toHaveBeenCalledWith(mockDeviation.id);
+      expect(res.status).toHaveBeenCalledWith(204);
+    });
+
+    it('refuses a post that is being published', async () => {
+      mockPrisma.deviation.findFirst.mockResolvedValue({
+        ...mockDeviation,
+        status: 'scheduled',
+        executionLockId: 'worker',
+        executionLockedAt: new Date(),
+        files: [],
+      } as any);
+      const res = { send: vi.fn(), json: vi.fn(), status: vi.fn().mockReturnThis() };
+
+      const req = { user: mockUser, params: { id: mockDeviation.id }, query: {} };
+      await callRoute('delete', `/${mockDeviation.id}`, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(deletePosts).not.toHaveBeenCalled();
+      expect(mockCancelScheduledDeviation).not.toHaveBeenCalled();
     });
 
     it('should return 404 when deviation not found', async () => {
@@ -801,25 +850,36 @@ describe('Deviations Routes', () => {
   });
 
   describe('PATCH /:id/files/reorder', () => {
-    it('should reorder files successfully', async () => {
-      mockPrisma.deviation.findFirst.mockResolvedValue(mockDeviation);
-
-      const req = {
-        user: mockUser,
-        params: { id: mockDeviation.id },
-        body: {
-          fileIds: ['file-1', 'file-2', 'file-3'],
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
+    const reorder = async (fileIds: unknown) => {
+      vi.mocked(lockPostForEdit).mockResolvedValue({
+        ...mockDeviation,
+        files: ['file-1', 'file-2', 'file-3'].map((id, sortOrder) => ({ id, sortOrder })),
+      } as any);
+      const req = { user: mockUser, params: { id: mockDeviation.id }, body: { fileIds } };
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
       await callRoute('patch', `/${mockDeviation.id}/files/reorder`, req, res);
+      return res;
+    };
+
+    it('should reorder files successfully', async () => {
+      const res = await reorder(['file-3', 'file-1']);
 
       expect(res.json).toHaveBeenCalledWith({ success: true });
+      expect(mockPrisma.deviationFile.update.mock.calls.map(([args]) => args)).toEqual([
+        { where: { id: 'file-3' }, data: { sortOrder: 0 } },
+        { where: { id: 'file-1' }, data: { sortOrder: 1 } },
+        { where: { id: 'file-2' }, data: { sortOrder: 2 } },
+      ]);
     });
+
+    it.each([['not a list'], [['file-1', 'file-1']], [['file-1', 'foreign']]])(
+      'refuses %j',
+      async (fileIds) => {
+        const res = await reorder(fileIds);
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(mockPrisma.deviationFile.update).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('POST /batch-delete', () => {
@@ -844,8 +904,7 @@ describe('Deviations Routes', () => {
 
       await callRoute('post', '/batch-delete', req, res);
 
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledWith(draftDeviation.files);
-      expect(mockPrisma.deviation.deleteMany).toHaveBeenCalled();
+      expect(deletePosts).toHaveBeenCalledOnce();
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: true,
@@ -1216,7 +1275,7 @@ describe('Deviations Routes', () => {
       );
       if (path === '/batch-delete') {
         expect(body).toMatchObject({ success: true, deletedCount: 2 });
-        const deleted = mockPrisma.deviation.deleteMany.mock.calls.map(([args]) => args?.where?.id);
+        const deleted = vi.mocked(deletePosts).mock.calls.map(([, where]) => where.id);
         expect(deleted).toEqual(['first', 'last']);
       } else {
         expect(body.deviations).toHaveLength(2);
@@ -1268,24 +1327,20 @@ describe('Deviations Routes', () => {
         { id: 'unsure', error: expect.stringContaining('may already be live') },
         { id: 'waiting', error: expect.stringContaining('drafts and failed') },
       ]);
-      expect(vi.mocked(deleteStoredDeviationFiles).mock.calls).toEqual([
-        [[{ id: 'file-draft' }]],
-        [[{ id: 'file-failed' }]],
-      ]);
+      const deleted = vi.mocked(deletePosts).mock.calls.map(([, where]) => where.id);
+      expect(deleted).toEqual(['draft', 'failed']);
     });
 
-    it('keeps the images of a post that someone retried in the meantime', async () => {
-      mockPrisma.deviation.updateMany.mockResolvedValue({ count: 0 });
+    it('reports a post that someone retried in the meantime', async () => {
+      vi.mocked(deletePosts).mockResolvedValue({ postIds: [], files: 0 });
 
       const body = await callBatch('/batch-delete', [post('a', 'failed')], ['a']);
 
       expect(body.errors).toEqual([{ id: 'a', error: expect.stringContaining('changed') }]);
-      expect(deleteStoredDeviationFiles).not.toHaveBeenCalled();
-      expect(mockPrisma.deviation.deleteMany).not.toHaveBeenCalled();
     });
 
-    it('goes on after a post whose images cannot be deleted, and gives that one back', async () => {
-      vi.mocked(deleteStoredDeviationFiles).mockRejectedValueOnce(new Error('Storage is down'));
+    it('goes on after a post that cannot be deleted', async () => {
+      vi.mocked(deletePosts).mockRejectedValueOnce(new Error('Connection lost'));
 
       const body = await callBatch(
         '/batch-delete',
@@ -1294,11 +1349,6 @@ describe('Deviations Routes', () => {
       );
 
       expect(body).toMatchObject({ deletedCount: 1, errors: [{ id: 'stuck' }] });
-      expect(mockPrisma.deviation.updateMany).toHaveBeenCalledWith({
-        where: { id: 'stuck', executionLockId: expect.stringContaining('delete-') },
-        data: { executionLockId: null, executionLockedAt: null },
-      });
-      expect(mockPrisma.deviation.deleteMany.mock.calls).toHaveLength(1);
     });
 
     it('handles a post once when its id is sent twice', async () => {
@@ -1375,7 +1425,7 @@ describe('Deviations Routes', () => {
 
         expect(code).toBe(409);
         expect(body.error).toContain('original image');
-        expect(deleteStoredDeviationFiles).not.toHaveBeenCalled();
+        expect(deletePosts).not.toHaveBeenCalled();
       }
     );
 
@@ -1385,8 +1435,8 @@ describe('Deviations Routes', () => {
       const { code } = await call('delete', '/:id', {}, { mayBeLive: 'true' });
 
       expect(code).toBe(204);
-      expect(deleteStoredDeviationFiles).toHaveBeenCalledOnce();
-      expect(mockPrisma.deviation.deleteMany).toHaveBeenCalledOnce();
+      expect(deletePosts).toHaveBeenCalledOnce();
+      expect(vi.mocked(deletePosts).mock.calls[0][1]).not.toHaveProperty('files');
     });
 
     it('becomes failed instead of a draft when it is cancelled while being checked', async () => {

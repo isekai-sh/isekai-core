@@ -16,15 +16,14 @@
  */
 
 import { Router } from 'express';
-import { DeviationStatus } from '@isekai/shared';
+import { DeviationStatus, filesInOrder } from '@isekai/shared';
 import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import { AppError } from '../middleware/error.js';
-import { cancelScheduledDeviation } from '../queues/deviation-publisher.js';
 import { scheduleRateLimit, batchRateLimit } from '../middleware/rate-limit.js';
 import type { MatureLevel, Prisma, UploadMode } from '../db/index.js';
-import { assertMayLoseOriginal, deleteRestingPost } from '../lib/delete-post.js';
-import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
+import { deletePost, deleteRestingPost } from '../lib/delete-post.js';
+import { lockPostForEdit } from '../lib/deviation-files.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
 import {
   cancelPost,
@@ -253,37 +252,8 @@ router.patch('/:id', async (req, res) => {
 // Delete deviation. `mayBeLive=true` says that the artist was warned about a post that may
 // already be live.
 router.delete('/:id', async (req, res) => {
-  const { id } = req.params;
-  const userId = req.user!.id;
-
-  const deviation = await prisma.deviation.findFirst({
-    where: { id, userId },
-    include: { files: { include: { variants: true } } },
-  });
-
-  if (!deviation) {
-    throw new AppError(404, 'Deviation not found');
-  }
-
-  const isWarned = req.query.mayBeLive === 'true';
-  if (deviation.status === 'draft' || deviation.status === 'failed') {
-    await deleteRestingPost(deviation, { isWarned });
-    return res.status(204).send();
-  }
-  assertMayLoseOriginal(deviation, isWarned);
-
-  // Delete files from storage
-  if (deviation.files && deviation.files.length > 0) {
-    await deleteStoredDeviationFiles(deviation.files);
-  }
-
-  // Cancel scheduled job if deviation is scheduled
-  if (deviation.status === 'scheduled') {
-    await cancelScheduledDeviation(id);
-  }
-
-  await prisma.deviation.delete({ where: { id } });
-
+  const deviation = await findOwnDeviation(req.params.id, req.user!.id);
+  await deletePost(deviation, { isWarned: req.query.mayBeLive === 'true' });
   res.status(204).send();
 });
 
@@ -337,32 +307,31 @@ router.post('/:id/publish-again', scheduleRateLimit, async (req, res) => {
   res.json(await publishAgain(deviation, fileId));
 });
 
-// Reorder deviation files
+const fileOrderSchema = z.array(z.string()).refine((ids) => new Set(ids).size === ids.length);
+
+// Reorder deviation files. Files that are left out follow in their present order.
 router.patch('/:id/files/reorder', async (req, res) => {
   const { id } = req.params;
-  const userId = req.user!.id;
-  const { fileIds } = req.body;
-
-  if (!Array.isArray(fileIds)) {
-    throw new AppError(400, 'fileIds must be an array');
+  const parsed = fileOrderSchema.safeParse(req.body.fileIds);
+  if (!parsed.success) {
+    throw new AppError(400, 'fileIds must be an array of different file ids');
   }
+  const fileIds = parsed.data;
 
-  const deviation = await prisma.deviation.findFirst({
-    where: { id, userId },
+  await prisma.$transaction(async (tx) => {
+    const post = await lockPostForEdit(tx, id, req.user!.id);
+    const byId = new Map(filesInOrder(post.files).map((file) => [file.id, file]));
+    if (fileIds.some((fileId) => !byId.has(fileId))) {
+      throw new AppError(400, 'fileIds has a file that does not belong to this post');
+    }
+
+    const order = new Set([...fileIds, ...byId.keys()]);
+    for (const [sortOrder, fileId] of [...order].entries()) {
+      if (byId.get(fileId)!.sortOrder === sortOrder) continue;
+      await tx.deviationFile.update({ where: { id: fileId }, data: { sortOrder } });
+    }
+    await syncStashItem(tx, id);
   });
-
-  if (!deviation) {
-    throw new AppError(404, 'Deviation not found');
-  }
-
-  // Update sort order for each file
-  for (let i = 0; i < fileIds.length; i++) {
-    await prisma.deviationFile.update({
-      where: { id: fileIds[i] },
-      data: { sortOrder: i },
-    });
-  }
-  await syncStashItem(id);
 
   res.json({ success: true });
 });

@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { generateStorageKey, generateThumbnailStorageKey } from './keys.js';
+import { generateStorageKey, generateThumbnailStorageKey, isUploadKeyOf } from './keys.js';
 
 describe('generateStorageKey', () => {
   it('should generate key without prefix (backward compat)', () => {
@@ -86,6 +86,31 @@ describe('generateStorageKey', () => {
     // Both should start with "deviations/" (no prefix)
     expect(keyNoPrefix).toMatch(/^deviations\//);
     expect(keyEmptyPrefix).toMatch(/^deviations\//);
+  });
+});
+
+describe('isUploadKeyOf', () => {
+  it.each([
+    'artwork.jpg',
+    'my artwork (final).tar.gz',
+    'noextension',
+    '../../x',
+    'a.b/c',
+    '日本.png',
+  ])('accepts every key made for the user: %s', (filename) => {
+    const key = generateStorageKey('user-1', filename, 'team/');
+    expect(isUploadKeyOf('user-1', key, 'team/')).toBe(true);
+    expect(isUploadKeyOf('user-2', key, 'team/')).toBe(false);
+    expect(isUploadKeyOf('user-1', key)).toBe(false);
+  });
+
+  it.each([
+    'deviations/user-12/a---1.png',
+    'deviations/user-1/../user-2/a---1.png',
+    'deviations/user-1/a---1.png.derivatives/thumb/v1/128.webp',
+    'deviations/user-1/',
+  ])('refuses %s', (key) => {
+    expect(isUploadKeyOf('user-1', key)).toBe(false);
   });
 });
 

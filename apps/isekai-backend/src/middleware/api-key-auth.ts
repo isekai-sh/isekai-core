@@ -18,6 +18,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';
+import { comfyUIBadKeyLimiter } from './rate-limit.js';
 
 // Extend Express Request type for API key auth
 declare global {
@@ -32,25 +33,26 @@ declare global {
   }
 }
 
+// A rejected request counts against its IP; past the limit the answer becomes 429.
+function rejectKey(req: Request, res: Response, message: string) {
+  return comfyUIBadKeyLimiter(req, res, () => {
+    res.status(401).json({ error: 'Unauthorized', message });
+  });
+}
+
 export async function apiKeyAuthMiddleware(req: Request, res: Response, next: NextFunction) {
   // Extract Bearer token from Authorization header
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'API key required. Use: Authorization: Bearer isk_...',
-    });
+    return rejectKey(req, res, 'API key required. Use: Authorization: Bearer isk_...');
   }
 
   const apiKey = authHeader.substring(7); // Remove "Bearer "
 
   // Validate format
   if (!isValidApiKeyFormat(apiKey)) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Invalid API key format',
-    });
+    return rejectKey(req, res, 'Invalid API key format');
   }
 
   try {
@@ -68,10 +70,7 @@ export async function apiKeyAuthMiddleware(req: Request, res: Response, next: Ne
     });
 
     if (!apiKeyRecord || !apiKeyRecord.user) {
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'Invalid or revoked API key',
-      });
+      return rejectKey(req, res, 'Invalid or revoked API key');
     }
 
     // Update last used timestamp (async, don't await)

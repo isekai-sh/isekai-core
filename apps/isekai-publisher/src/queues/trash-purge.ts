@@ -13,23 +13,12 @@
  */
 
 import { Job, Queue, Worker } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
-import {
-  createStorageService,
-  generateThumbnailStorageKey,
-  getS3ConfigFromEnv,
-  THUMBNAIL_VERSION,
-  THUMBNAIL_WIDTHS,
-} from '@isekai/shared/storage';
+import { deletePosts } from '@isekai/shared/storage';
 import { StructuredLogger } from '../lib/structured-logger.js';
-
-const storageService = createStorageService(getS3ConfigFromEnv());
-const redisUrl = process.env.REDIS_URL!;
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 export interface TrashPurgeJobData {
   deviationId: string;
@@ -38,7 +27,7 @@ export interface TrashPurgeJobData {
 }
 
 export const trashPurgeQueue = new Queue<TrashPurgeJobData>('trash-purge', {
-  connection,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: 7,
     backoff: { type: 'exponential', delay: 5000 },
@@ -49,7 +38,7 @@ export const trashPurgeQueue = new Queue<TrashPurgeJobData>('trash-purge', {
 
 export const trashPurgeWorker = new Worker<TrashPurgeJobData>(
   'trash-purge',
-  async (job: Job<TrashPurgeJobData>) => {
+  counted(async (job: Job<TrashPurgeJobData>) => {
     const { deviationId, userId, discardedAt } = job.data;
     const discardToken = new Date(discardedAt);
     const now = new Date();
@@ -59,114 +48,27 @@ export const trashPurgeWorker = new Worker<TrashPurgeJobData>(
       throw new Error('Trash purge job has an invalid discardedAt token');
     }
 
-    // The claim permanently closes the restore window before any object is
-    // touched. It is intentionally retained after partial failure so a retry
-    // can finish without exposing a draft whose files may already be missing.
-    const claim = await prisma.deviation.updateMany({
-      where: {
+    // All in one transaction: the artist either restores the post with its images, or it is
+    // gone. The token protects a later trash cycle. A post claimed by an older version may
+    // have lost some of its images already, so it is finished too.
+    const { postIds, files } = await prisma.$transaction((tx) =>
+      deletePosts(tx, {
         id: deviationId,
         userId,
         status: 'trashed',
         discardedAt: discardToken,
-        purgeAfter: { lte: now },
-        purgeStartedAt: null,
-      },
-      data: { purgeStartedAt: now, updatedAt: now },
-    });
-
-    if (claim.count === 0) {
-      const claimedForThisDiscard = await prisma.deviation.findFirst({
-        where: {
-          id: deviationId,
-          userId,
-          status: 'trashed',
-          discardedAt: discardToken,
-          purgeStartedAt: { not: null },
-        },
-        select: { id: true },
-      });
-
-      if (!claimedForThisDiscard) {
-        logger.info('Skipping stale or restored trash purge job', { deviationId, userId });
-        return { skipped: true, objectsDeleted: 0, filesDeleted: 0 };
-      }
-    }
-
-    const files = await prisma.deviationFile.findMany({
-      where: { deviationId },
-      include: { variants: true },
-    });
-
-    await prisma.deviationFile.updateMany({
-      where: { deviationId },
-      data: {
-        thumbnailStatus: 'skipped',
-        thumbnailLeaseId: null,
-        thumbnailLeaseExpiresAt: null,
-        thumbnailUpdatedAt: now,
-      },
-    });
-
-    const storageObjects = [
-      ...new Set(
-        files.flatMap((file) => [
-          ...file.variants.map((variant) => variant.storageKey),
-          ...THUMBNAIL_WIDTHS.map((width) =>
-            generateThumbnailStorageKey(file.storageKey, width, THUMBNAIL_VERSION)
-          ),
-          file.storageKey,
-        ])
-      ),
-    ];
-
-    const results = await Promise.allSettled(
-      storageObjects.map((storageKey) => storageService.delete(storageKey))
+        OR: [{ purgeAfter: { lte: now } }, { purgeStartedAt: { not: null } }],
+      })
     );
-    const failures = results.filter((result) => result.status === 'rejected');
-    if (failures.length > 0) {
-      logger.error('Trash purge object deletion failed', new Error('Storage deletion failed'), {
-        deviationId,
-        failedObjects: failures.length,
-        totalObjects: storageObjects.length,
-      });
-      throw new Error(
-        `Failed to delete ${failures.length} of ${storageObjects.length} trash objects from storage`
-      );
+    if (postIds.length === 0) {
+      logger.info('Skipping stale or restored trash purge job', { deviationId, userId });
+      return { skipped: true, filesDeleted: 0 };
     }
 
-    // Cascade deletion removes file and variant rows only after every object
-    // delete has succeeded. The discard token protects a later trash cycle.
-    const deleted = await prisma.deviation.deleteMany({
-      where: {
-        id: deviationId,
-        userId,
-        status: 'trashed',
-        discardedAt: discardToken,
-        purgeStartedAt: { not: null },
-      },
-    });
-
-    if (deleted.count !== 1) {
-      throw new Error(
-        `Trash purge deleted storage objects but could not delete deviation ${deviationId}`
-      );
-    }
-
-    logger.info('Trash purge completed', {
-      deviationId,
-      objectsDeleted: storageObjects.length,
-      filesDeleted: files.length,
-      deviationDeleted: true,
-    });
-
-    return {
-      skipped: false,
-      objectsDeleted: storageObjects.length,
-      filesDeleted: files.length,
-      deviationDeleted: true,
-    };
-  },
-  { connection, concurrency: 2 }
+    logger.info('Trash purge completed', { deviationId, filesDeleted: files });
+    return { skipped: false, filesDeleted: files, deviationDeleted: true };
+  }),
+  { connection: queueRedis, concurrency: 2 }
 );
 
 export async function queueTrashPurge(data: TrashPurgeJobData): Promise<void> {
@@ -183,6 +85,8 @@ export async function queueTrashPurge(data: TrashPurgeJobData): Promise<void> {
   await trashPurgeQueue.add('purge', data, { jobId });
 }
 
+trashPurgeQueue.on('error', logQueueError('Trash Purge'));
+trashPurgeWorker.on('error', logQueueError('Trash Purge'));
 trashPurgeWorker.on('failed', (job, error) => {
   if (job) StructuredLogger.createJobLogger(job).error('Trash purge job failed', error, job.data);
 });

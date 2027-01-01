@@ -70,6 +70,22 @@ describe('Galleries Routes', () => {
     await handler(req, res);
   }
 
+  describe('a DeviantArt error body that is not JSON', () => {
+    it.each([
+      ['/folders', {}],
+      ['/all', {}],
+    ])('keeps the reason on GET %s', async (path) => {
+      // A real Response, whose body can be read only once.
+      mockFetch.mockResolvedValue(new Response('Upstream unavailable', { status: 502 }));
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+
+      await callRoute('GET', path, { user: mockUser, query: {} }, res);
+
+      expect(res.status).toHaveBeenCalledWith(502);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Upstream unavailable' });
+    });
+  });
+
   describe('GET /folders', () => {
     it('should fetch gallery folders successfully', async () => {
       const mockResponse = {
@@ -149,7 +165,7 @@ describe('Galleries Routes', () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 401,
-        json: vi.fn().mockResolvedValue({ error: 'Unauthorized' }),
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Unauthorized' })),
       } as any);
 
       const req = {
@@ -171,7 +187,7 @@ describe('Galleries Routes', () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 429,
-        json: vi.fn().mockResolvedValue({ error: 'Rate limit' }),
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Rate limit' })),
       } as any);
 
       const req = {
@@ -193,7 +209,6 @@ describe('Galleries Routes', () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 500,
-        json: vi.fn().mockRejectedValue(new Error('Not JSON')),
         text: vi.fn().mockResolvedValue('Server error'),
       } as any);
 
@@ -295,7 +310,7 @@ describe('Galleries Routes', () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 403,
-        json: vi.fn().mockResolvedValue({ error: 'Forbidden' }),
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Forbidden' })),
       } as any);
 
       const req = {

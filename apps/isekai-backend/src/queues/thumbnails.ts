@@ -1,26 +1,15 @@
-import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
 import {
   THUMBNAIL_QUEUE_NAME,
   THUMBNAIL_VERSION,
   type ThumbnailJobData,
 } from '@isekai/shared/storage';
+import { createProducerQueue } from './queue.js';
 
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  lazyConnect: true,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
-
-export const thumbnailQueue = new Queue<ThumbnailJobData>(THUMBNAIL_QUEUE_NAME, {
-  connection,
-  defaultJobOptions: {
-    attempts: 5,
-    backoff: { type: 'exponential', delay: 5000 },
-    removeOnComplete: { age: 24 * 3600, count: 5000 },
-    removeOnFail: { age: 7 * 24 * 3600, count: 5000 },
-  },
+export const thumbnailQueue = createProducerQueue<ThumbnailJobData>(THUMBNAIL_QUEUE_NAME, {
+  attempts: 5,
+  backoff: { type: 'exponential', delay: 5000 },
+  removeOnComplete: { age: 24 * 3600, count: 5000 },
+  removeOnFail: { age: 7 * 24 * 3600, count: 5000 },
 });
 
 export async function queueThumbnailGeneration(deviationFileId: string): Promise<void> {
@@ -37,12 +26,7 @@ export async function queueThumbnailGeneration(deviationFileId: string): Promise
  */
 export async function queueThumbnailGenerationNonFatal(deviationFileId: string): Promise<void> {
   try {
-    await Promise.race([
-      queueThumbnailGeneration(deviationFileId),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('thumbnail enqueue timed out')), 1500)
-      ),
-    ]);
+    await queueThumbnailGeneration(deviationFileId);
   } catch (error) {
     console.warn('[Thumbnails] Upload saved; deferred thumbnail enqueue to reconciler', {
       deviationFileId,

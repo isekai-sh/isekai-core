@@ -27,6 +27,8 @@
 
 export * from './types.js';
 export * from './core.js';
+export * from './execution-lock.js';
+export * from './held-posts.js';
 export * from './post-state.js';
 export * from './file-state.js';
 export * from './save-published.js';

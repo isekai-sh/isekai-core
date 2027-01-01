@@ -10,11 +10,7 @@
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  defaultJsonBodyParser,
-  generationJsonBodyParser,
-  jsonBodyErrorHandler,
-} from './json-body.js';
+import { applyJsonBodyParsers } from './json-body.js';
 
 const servers: ReturnType<ReturnType<typeof express>['listen']>[] = [];
 
@@ -31,11 +27,12 @@ afterEach(async () => {
 
 function startTestServer() {
   const app = express();
-  app.use('/api/generation', generationJsonBodyParser);
-  app.use(defaultJsonBodyParser);
+  applyJsonBodyParsers(app);
   app.post('/api/generation/recipes', (req, res) => res.json({ length: req.body.value.length }));
   app.post('/api/other', (_req, res) => res.sendStatus(204));
-  app.use(jsonBodyErrorHandler);
+  app.post('/api/curation/batch-state', (req, res) =>
+    res.json({ count: req.body.deviationIds.length })
+  );
 
   const server = app.listen(0);
   servers.push(server);
@@ -68,6 +65,43 @@ describe('JSON body parsing', () => {
     });
 
     expect(response.status).toBe(413);
-    await expect(response.json()).resolves.toEqual({ error: 'Request body too large' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'Request body too large' });
+  });
+
+  it('answers malformed JSON with 400 and a message', async () => {
+    const baseUrl = startTestServer();
+
+    const response = await fetch(`${baseUrl}/api/other`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"value":',
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Invalid JSON',
+      message: 'The request body is not valid JSON.',
+    });
+  });
+
+  it('accepts a curation batch of 5,000 ids and refuses an oversized one', async () => {
+    const baseUrl = startTestServer();
+    const post = (deviationIds: string[]) =>
+      fetch(`${baseUrl}/api/curation/batch-state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selection: 'ids', state: 'curated', deviationIds }),
+      });
+
+    const accepted = await post(Array(5000).fill('00000000-0000-0000-0000-000000000000'));
+    expect(accepted.status).toBe(200);
+    await expect(accepted.json()).resolves.toEqual({ count: 5000 });
+
+    const refused = await post(Array(20000).fill('00000000-0000-0000-0000-000000000000'));
+    expect(refused.status).toBe(413);
+    await expect(refused.json()).resolves.toEqual({
+      error: 'Request body too large',
+      message: 'The request is too large. Send fewer items and try again.',
+    });
   });
 });

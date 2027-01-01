@@ -15,6 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '../env.js';
 import type { S3Config } from './types.js';
 
 /**
@@ -61,7 +62,7 @@ export function getS3ConfigFromEnv(): S3Config {
     secretAccessKey,
     bucket,
     publicUrl: process.env.S3_PUBLIC_URL || undefined,
-    forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+    forcePathStyle: envFlag('S3_FORCE_PATH_STYLE', false),
     presignedEndpoint: process.env.S3_PRESIGNED_ENDPOINT || undefined,
     pathPrefix,
   };

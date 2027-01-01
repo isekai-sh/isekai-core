@@ -310,7 +310,7 @@ All features currently active.
 ### ~~Session Store Fallback~~
 
 **Resolved:** v0.1.0-alpha.3
-**Impact:** PostgreSQL fallback if Redis unavailable, improved reliability.
+**Impact:** PostgreSQL fallback if Redis unavailable. Removed again on 2027-01-01, because it logged everyone out. See decision 005.
 
 ---
 

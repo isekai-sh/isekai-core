@@ -66,6 +66,7 @@ describe('publishDeviationJob', () => {
         recordJobSuccess: vi.fn(),
         recordJobFailure: vi.fn(),
         recordRateLimitHit: vi.fn(),
+        recordJobRetry: vi.fn(),
       },
       publishToDeviantArt: vi.fn(),
       queueStorageCleanup: vi.fn(),

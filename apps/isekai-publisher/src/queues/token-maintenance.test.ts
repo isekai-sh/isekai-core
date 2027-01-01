@@ -33,11 +33,16 @@ vi.mock('../db/index.js', () => ({
   },
 }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.refresh }));
-vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
+vi.mock('ioredis', () => ({
+  Redis: class {
+    on() {}
+  },
+}));
 
 let processor: ((job: Job<any>) => Promise<any>) | undefined;
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
+    on() {}
     add = mocks.queueAdd;
     getRepeatableJobs = mocks.getRepeatableJobs;
     removeRepeatableByKey = mocks.removeRepeatableByKey;
@@ -135,7 +140,7 @@ describe('token maintenance', () => {
       handler('error')(new Error('worker failed'));
       expect(info).toHaveBeenCalledWith('[Token Maintenance] Job completed:', { refreshed: 1 });
       expect(error).toHaveBeenCalledWith('[Token Maintenance] Job failed:', 'job failed');
-      expect(error).toHaveBeenCalledWith('[Token Maintenance] Worker error:', 'worker failed');
+      expect(error).toHaveBeenCalledWith('[Token Maintenance] Queue error:', expect.any(Error));
       expect(JSON.stringify([...info.mock.calls, ...error.mock.calls])).not.toContain(
         'not-for-logs'
       );

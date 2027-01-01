@@ -31,7 +31,11 @@ const world = vi.hoisted(() => {
   };
 });
 
-vi.mock('ioredis', () => ({ Redis: class {} }));
+vi.mock('ioredis', () => ({
+  Redis: class {
+    on() {}
+  },
+}));
 vi.mock('node-cron', () => ({
   default: { schedule: (time: string, run: () => Promise<void>) => void (world.crons[time] = run) },
 }));
@@ -44,6 +48,7 @@ vi.mock('@isekai/shared/storage', () => ({
 vi.mock('bullmq', async (importOriginal) => ({
   ...(await importOriginal<typeof import('bullmq')>()),
   Queue: class {
+    on() {}
     async getJob(id: string) {
       const job = world.jobs.get(id);
       return job && { getState: async () => job.state, remove: async () => world.jobs.delete(id) };

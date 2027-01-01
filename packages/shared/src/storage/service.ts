@@ -23,7 +23,23 @@ import {
   HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import type { S3Config, StorageObjectMetadata, StorageService, UploadOptions } from './types.js';
+import type {
+  RequestOptions,
+  S3Config,
+  StorageObjectMetadata,
+  StorageService,
+  UploadOptions,
+} from './types.js';
+
+const sendOptions = ({ timeoutMs }: RequestOptions) =>
+  timeoutMs ? { abortSignal: AbortSignal.timeout(timeoutMs) } : {};
+
+/** True if only the object is missing. A missing bucket is a 404 too, but an error. */
+function isMissingObject(error: unknown): boolean {
+  const { name, $metadata } = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  if (name === 'NoSuchBucket') return false;
+  return $metadata?.httpStatusCode === 404 || name === 'NotFound' || name === 'NoSuchKey';
+}
 
 /**
  * S3-compatible storage service.
@@ -108,13 +124,14 @@ export class S3StorageService implements StorageService {
     return Buffer.concat(chunks);
   }
 
-  async head(key: string): Promise<StorageObjectMetadata | null> {
+  async head(key: string, options: RequestOptions = {}): Promise<StorageObjectMetadata | null> {
     try {
       const response = await this.client.send(
         new HeadObjectCommand({
           Bucket: this.bucket,
           Key: key,
-        })
+        }),
+        sendOptions(options)
       );
       return {
         contentLength: response.ContentLength,
@@ -123,22 +140,21 @@ export class S3StorageService implements StorageService {
         lastModified: response.LastModified,
       };
     } catch (error) {
-      const statusCode = (error as { $metadata?: { httpStatusCode?: number } }).$metadata
-        ?.httpStatusCode;
-      const name = (error as { name?: string }).name;
-      if (statusCode === 404 || name === 'NotFound' || name === 'NoSuchKey') {
-        return null;
-      }
+      if (isMissingObject(error)) return null;
       throw error;
     }
   }
 
-  async delete(key: string): Promise<void> {
+  async delete(key: string, options: RequestOptions = {}): Promise<void> {
     const command = new DeleteObjectCommand({
       Bucket: this.bucket,
       Key: key,
     });
-    await this.client.send(command);
+    try {
+      await this.client.send(command, sendOptions(options));
+    } catch (error) {
+      if (!isMissingObject(error)) throw error;
+    }
   }
 
   async getPresignedUploadUrl(

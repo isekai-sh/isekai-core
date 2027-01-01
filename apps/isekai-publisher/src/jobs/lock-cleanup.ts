@@ -1,5 +1,5 @@
-import cron from 'node-cron';
 import { prisma } from '../db/index.js';
+import { runAfterStart, runOnCron } from './background.js';
 
 /**
  * Lock Cleanup System
@@ -49,23 +49,12 @@ async function cleanupStaleLocks(): Promise<void> {
  */
 export function startLockCleanup(): void {
   // Run every 5 minutes
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      await cleanupStaleLocks();
-    } catch (error) {
-      console.error('[Lock Cleanup] Cron job failed:', error);
-    }
-  });
+  runOnCron('Lock Cleanup', '*/5 * * * *', cleanupStaleLocks);
 
   console.log('[Lock Cleanup] Cron job started (runs every 5 minutes)');
 
   // Run once immediately on startup (helpful for catching stuck locks after server restart)
-  setTimeout(() => {
-    console.log('[Lock Cleanup] Running initial cleanup check...');
-    cleanupStaleLocks().catch((error) => {
-      console.error('[Lock Cleanup] Initial cleanup check failed:', error);
-    });
-  }, 15000); // 15 second delay to allow server to fully start
+  runAfterStart('Lock Cleanup', 15_000, 'initial cleanup check', cleanupStaleLocks);
 }
 
 /**

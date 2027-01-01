@@ -16,7 +16,13 @@
  */
 
 // Types
-export type { S3Config, StorageObjectMetadata, StorageService, UploadOptions } from './types.js';
+export type {
+  RequestOptions,
+  S3Config,
+  StorageObjectMetadata,
+  StorageService,
+  UploadOptions,
+} from './types.js';
 
 // Service
 export {
@@ -40,6 +46,7 @@ export {
 // Key generation
 export {
   generateStorageKey,
+  isUploadKeyOf,
   generateThumbnailStorageKey,
   isThumbnailMimeType,
   THUMBNAIL_QUEUE_NAME,
@@ -47,3 +54,14 @@ export {
   THUMBNAIL_WIDTHS,
 } from './keys.js';
 export type { ThumbnailJobData } from './keys.js';
+
+// Deletion
+export {
+  abandonUpload,
+  claimUpload,
+  deleteFiles,
+  deletePosts,
+  lockPosts,
+  queueStorageDeletions,
+  reserveUpload,
+} from './deletions.js';

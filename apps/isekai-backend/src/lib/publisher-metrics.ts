@@ -26,6 +26,7 @@
  * - Rate limit hits
  */
 
+import { envFlag } from '@isekai/shared/env';
 import type { Redis } from 'ioredis';
 import { ErrorCategory } from './error-categorizer.js';
 import type { CategorizedError } from './error-categorizer.js';
@@ -364,8 +365,7 @@ export class PublisherMetricsCollector {
    * Check if metrics collection is enabled
    */
   private isEnabled(): boolean {
-    const enabled = process.env.METRICS_ENABLED?.toLowerCase();
-    return enabled !== 'false' && enabled !== '0';
+    return envFlag('METRICS_ENABLED', true);
   }
 
   /**

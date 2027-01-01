@@ -103,13 +103,14 @@ export interface StorageService {
   download(key: string): Promise<Buffer>;
 
   /** Return object metadata, or null when the key does not exist. */
-  head(key: string): Promise<StorageObjectMetadata | null>;
+  head(key: string, options?: RequestOptions): Promise<StorageObjectMetadata | null>;
 
   /**
-   * Delete a file from storage.
+   * Delete a file from storage. An object that does not exist counts as deleted.
+   * Only the publisher calls this, for the rows in `storage_deletions`.
    * @param key - Object key (path) to delete
    */
-  delete(key: string): Promise<void>;
+  delete(key: string, options?: RequestOptions): Promise<void>;
 
   /**
    * Generate a presigned URL for direct browser upload.
@@ -139,6 +140,11 @@ export interface StorageService {
 
   /** Get the configured path prefix */
   getPathPrefix(): string;
+}
+
+export interface RequestOptions {
+  /** Give up after this time. Without it, a storage that stops answering blocks the caller. */
+  timeoutMs?: number;
 }
 
 export interface UploadOptions {

@@ -17,12 +17,19 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 import { adminRouter } from './admin.js';
 import { prisma } from '../db/index.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
+import { AppError } from '../middleware/error.js';
+import { countMayBeLivePosts, removeMember } from '../lib/user-cleanup.js';
 
-vi.mock('../db/index.js', () => ({ prisma: { user: { findMany: vi.fn() } } }));
+vi.mock('../db/index.js', () => ({
+  prisma: {
+    user: { findMany: vi.fn() },
+    instanceUser: { findMany: vi.fn(), findUnique: vi.fn() },
+  },
+}));
 vi.mock('../middleware/auth.js', () => ({ authMiddleware: vi.fn(), requireAdmin: vi.fn() }));
-vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
+vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn(), info: vi.fn() } }));
 vi.mock('../lib/env.js', () => ({ env: {} }));
-vi.mock('../lib/user-cleanup.js', () => ({ cleanupUserData: vi.fn() }));
+vi.mock('../lib/user-cleanup.js', () => ({ countMayBeLivePosts: vi.fn(), removeMember: vi.fn() }));
 
 describe('administrator account health', () => {
   beforeEach(() => vi.resetAllMocks());
@@ -116,5 +123,76 @@ describe('administrator account health', () => {
     const res = await getHealth();
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ error: 'Failed to list account health' });
+  });
+});
+
+describe('removing a team member', () => {
+  const member = { id: 'm1', daUserId: 'da-1', daUsername: 'artist', role: 'member' };
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(prisma.instanceUser.findUnique).mockResolvedValue(member as never);
+  });
+
+  async function remove(query: object = {}) {
+    const layer = adminRouter.stack.find((entry) => entry.route?.path === '/team/:id');
+    const res = createMockResponse();
+    const req = createMockRequest({ params: { id: 'm1' }, query, session: {} } as never);
+    await layer!.route.stack[0].handle(req, res);
+    return res;
+  }
+
+  it('reports what was cleaned up', async () => {
+    const counts = { jobsCancelled: 1, filesQueued: 2, cacheKeysDeleted: 3 };
+    vi.mocked(removeMember).mockResolvedValue({ userId: 'u1', ...counts });
+    const res = await remove();
+    expect(removeMember).toHaveBeenCalledWith(member, expect.objectContaining({ isWarned: false }));
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: true, cleanup: counts })
+    );
+  });
+
+  it('passes on that the admin was warned', async () => {
+    vi.mocked(removeMember).mockResolvedValue(null);
+    await remove({ mayBeLive: 'true' });
+    expect(removeMember).toHaveBeenCalledWith(member, expect.objectContaining({ isWarned: true }));
+  });
+
+  it('says why a removal was refused, and hides other errors', async () => {
+    vi.mocked(removeMember).mockRejectedValueOnce(new AppError(409, 'Being published'));
+    const refused = await remove();
+    expect(refused.status).toHaveBeenCalledWith(409);
+    expect(refused.json).toHaveBeenCalledWith({
+      error: 'Being published',
+      message: 'Being published',
+    });
+
+    vi.mocked(removeMember).mockRejectedValueOnce(new Error('Private database detail'));
+    const failed = await remove();
+    expect(failed.status).toHaveBeenCalledWith(500);
+    expect(JSON.stringify(vi.mocked(failed.json!).mock.calls)).not.toContain('Private');
+  });
+
+  it('never removes an admin', async () => {
+    vi.mocked(prisma.instanceUser.findUnique).mockResolvedValue({
+      ...member,
+      role: 'admin',
+    } as never);
+    const res = await remove();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(removeMember).not.toHaveBeenCalled();
+  });
+
+  it('lists how many posts of each member may already be live', async () => {
+    const createdAt = new Date();
+    vi.mocked(prisma.instanceUser.findMany).mockResolvedValue([
+      { ...member, createdAt },
+      { ...member, id: 'm2', daUserId: 'da-2', createdAt },
+    ] as never);
+    vi.mocked(countMayBeLivePosts).mockResolvedValue(new Map([['da-1', 2]]));
+    const layer = adminRouter.stack.find((entry) => entry.route?.path === '/team');
+    const res = createMockResponse();
+    await layer!.route.stack[0].handle(createMockRequest(), res);
+    const { users } = vi.mocked(res.json!).mock.calls[0][0];
+    expect(users.map((user: { mayBeLiveCount: number }) => user.mayBeLiveCount)).toEqual([2, 0]);
   });
 });

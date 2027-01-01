@@ -41,10 +41,25 @@ export function generateStorageKey(
   // Get short UUID for uniqueness (first 8 chars)
   const shortUuid = randomUUID().split('-')[0];
 
-  // Get extension (default to jpg if none)
-  const ext = filename.split('.').pop() || 'jpg';
+  // Get extension (default to jpg if none). Without a dot this is the whole filename.
+  const ext =
+    filename
+      .split('.')
+      .pop()!
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(0, 20) || 'jpg';
 
-  return `${pathPrefix}deviations/${userId}/${sanitized}---${shortUuid}.${ext}`;
+  return `${uploadFolder(userId, pathPrefix)}${sanitized}---${shortUuid}.${ext}`;
+}
+
+function uploadFolder(userId: string, pathPrefix: string): string {
+  return `${pathPrefix}deviations/${userId}/`;
+}
+
+/** True if the key is one that `generateStorageKey` can have made for this user. */
+export function isUploadKeyOf(userId: string, key: string, pathPrefix: string = ''): boolean {
+  const folder = uploadFolder(userId, pathPrefix);
+  return key.startsWith(folder) && /^[\w-]+\.[a-zA-Z0-9]+$/.test(key.slice(folder.length));
 }
 
 export const THUMBNAIL_VERSION = 1;

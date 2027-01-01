@@ -25,11 +25,15 @@ import {
   validateFileSize,
   checkStorageLimit,
   generateStorageKey as generateStorageKeyBase,
+  isUploadKeyOf as isUploadKeyOfBase,
+  type StorageObjectMetadata,
   type StorageService,
 } from '@isekai/shared/storage';
 
 // Re-export utilities (but NOT generateStorageKey - we wrap it below)
 export { ALLOWED_MIME_TYPES, MAX_FILE_SIZE, validateFileType, validateFileSize, checkStorageLimit };
+
+const HEAD_TIMEOUT_MS = 10_000;
 
 // Create storage service singleton
 let storageService: StorageService | null = null;
@@ -51,6 +55,12 @@ function getStorageService(): StorageService {
 export function generateStorageKey(userId: string, filename: string): string {
   getStorageService(); // ensure pathPrefix is initialized
   return generateStorageKeyBase(userId, filename, pathPrefix);
+}
+
+/** True if this is a key `generateStorageKey` can have made for the user. */
+export function isUploadKeyOf(userId: string, key: string): boolean {
+  getStorageService(); // ensure pathPrefix is initialized
+  return isUploadKeyOfBase(userId, key, pathPrefix);
 }
 
 /**
@@ -79,11 +89,9 @@ export async function uploadToStorage(
   return getStorageService().upload(key, buffer, mimeType);
 }
 
-/**
- * Delete file from storage.
- */
-export async function deleteFromStorage(key: string): Promise<void> {
-  return getStorageService().delete(key);
+/** What storage knows about an object, or null if it does not exist. */
+export async function getStoredObject(key: string): Promise<StorageObjectMetadata | null> {
+  return getStorageService().head(key, { timeoutMs: HEAD_TIMEOUT_MS });
 }
 
 /**

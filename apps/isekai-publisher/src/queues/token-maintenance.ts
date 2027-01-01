@@ -1,20 +1,16 @@
 import { Queue, Worker, Job } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import { refreshTokenIfNeeded } from '../lib/deviantart.js';
-
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 interface TokenMaintenanceJobData {
   type: 'active_account_guardian' | 'long_term_maintenance';
 }
 
 export const tokenMaintenanceQueue = new Queue<TokenMaintenanceJobData>('token-maintenance', {
-  connection,
+  connection: queueRedis,
 });
 
 export async function scheduleTokenMaintenance() {
@@ -59,7 +55,7 @@ async function refreshAccounts(users: any[]) {
 
 export const tokenMaintenanceWorker = new Worker<TokenMaintenanceJobData>(
   'token-maintenance',
-  async (job: Job<TokenMaintenanceJobData>) => {
+  counted(async (job: Job<TokenMaintenanceJobData>) => {
     const now = new Date();
 
     if (job.data.type === 'active_account_guardian') {
@@ -92,16 +88,15 @@ export const tokenMaintenanceWorker = new Worker<TokenMaintenanceJobData>(
     const results = await refreshAccounts(users);
     console.log('[Token Maintenance] Long-term maintenance completed', results);
     return results;
-  },
-  { connection, concurrency: 1 }
+  }),
+  { connection: queueRedis, concurrency: 1 }
 );
 
+tokenMaintenanceQueue.on('error', logQueueError('Token Maintenance'));
+tokenMaintenanceWorker.on('error', logQueueError('Token Maintenance'));
 tokenMaintenanceWorker.on('completed', (_job, result) => {
   console.log('[Token Maintenance] Job completed:', result);
 });
 tokenMaintenanceWorker.on('failed', (_job, error) => {
   console.error('[Token Maintenance] Job failed:', error.message);
-});
-tokenMaintenanceWorker.on('error', (error) => {
-  console.error('[Token Maintenance] Worker error:', error.message);
 });

@@ -185,19 +185,26 @@ describe('env validation', () => {
       expect(typeof result.HEALTH_CHECK_PORT).toBe('number');
     });
 
-    it('should coerce values to booleans (empty string = false, non-empty = true)', async () => {
-      process.env = {
-        ...createValidEnv(),
-        HEALTH_CHECK_ENABLED: 'true',
-        CACHE_ENABLED: 'yes',
-      };
+    it('should read "false" and "0" as off', async () => {
+      process.env = { ...createValidEnv(), HEALTH_CHECK_ENABLED: 'false', CACHE_ENABLED: '0' };
       const { validateEnv } = await import('./env.js');
 
       const result = validateEnv();
 
-      expect(result.HEALTH_CHECK_ENABLED).toBe(true);
-      expect(result.CACHE_ENABLED).toBe(true);
-      expect(typeof result.HEALTH_CHECK_ENABLED).toBe('boolean');
+      expect(result.HEALTH_CHECK_ENABLED).toBe(false);
+      expect(result.CACHE_ENABLED).toBe(false);
+    });
+
+    it('should stop startup on a flag it cannot read', async () => {
+      process.env = { ...createValidEnv(), CACHE_ENABLED: 'yes' };
+      const { validateEnv } = await import('./env.js');
+
+      validateEnv();
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('CACHE_ENABLED must be true, false, 1 or 0')
+      );
     });
 
     it('should coerce string floats to numbers', async () => {

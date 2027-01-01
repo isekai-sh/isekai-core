@@ -194,6 +194,7 @@ spec:
       labels:
         app: isekai-publisher
     spec:
+      terminationGracePeriodSeconds: 135 # Above the shutdown limit
       containers:
         - name: publisher
           image: isekai-publisher:latest
@@ -263,13 +264,7 @@ Response:
 {
   "status": "ready",
   "service": "isekai-publisher",
-  "worker": {
-    "running": true,
-    "activeJobs": 2
-  },
-  "redis": {
-    "connected": true
-  },
+  "checks": { "database": true, "redis": true, "workers": true },
   "timestamp": "2025-12-09T00:00:00.000Z"
 }
 ```
@@ -352,21 +347,24 @@ Structured JSON logs with correlation IDs:
 
 ### Graceful Shutdown
 
-```
-1. Receive SIGTERM/SIGINT
-2. Pause worker (stop accepting new jobs)
-3. Wait for active jobs to complete (max 30s)
-4. Close worker
-5. Close Redis connection
-6. Close health check server
-7. Exit process
-```
+Every service stops in one way, `handleShutdown` in `packages/shared/src/service/shutdown.ts`:
+
+1. On `SIGTERM` or `SIGINT` it takes no new work and lets the running work finish. The API answers the requests it already has, uploads included.
+2. Then it closes the queues, Redis and Postgres, and exits with 0.
+3. At the limit, or at a second signal, it gives up what still runs and exits with 1. The limit is 60 seconds for the API and the media worker and 120 for the publisher. `SHUTDOWN_LIMIT_SECONDS` changes it.
+
+`stop_grace_period` in the compose files must be at least 10 seconds longer than the limit. Otherwise Docker kills the process first.
+
+**A post that is given up** (`packages/shared/src/publisher/held-posts.ts`) loses its lock first, so no publish call can start any more. Its job goes back to the queue and runs again after 10 seconds.
+
+- If a publish call was running, its file stays `started`. DeviantArt may have published it, so the next worker looks for it in the gallery and never simply sends it again.
+- If nothing was sent, the try is not counted.
 
 ## Troubleshooting
 
 ### Publisher Not Processing Jobs
 
-1. Check health endpoint: `curl http://localhost:5000/health`
+1. Check readiness, which names what is missing: `curl http://localhost:5000/ready`
 2. Check Redis connection: `redis-cli ping`
 3. Check logs: `docker logs isekai-publisher`
 4. Verify queue has jobs: Redis CLI `LLEN bull:deviation-publisher:wait`

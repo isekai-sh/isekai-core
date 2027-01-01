@@ -18,12 +18,7 @@ const mocks = vi.hoisted(() => ({
   queueAdd: vi.fn(),
   queueGetJob: vi.fn(),
   workerOn: vi.fn(),
-  deleteObject: vi.fn(),
-  deviationUpdateMany: vi.fn(),
-  deviationFindFirst: vi.fn(),
-  deviationDeleteMany: vi.fn(),
-  fileFindMany: vi.fn(),
-  fileUpdateMany: vi.fn(),
+  deletePosts: vi.fn(),
   loggerInfo: vi.fn(),
   loggerError: vi.fn(),
   loggerDebug: vi.fn(),
@@ -36,6 +31,7 @@ vi.hoisted(() => {
 
 vi.mock('bullmq', () => ({
   Queue: class {
+    on = vi.fn();
     add = mocks.queueAdd;
     getJob = mocks.queueGetJob;
   },
@@ -52,26 +48,10 @@ vi.mock('ioredis', async () => {
   return { Redis: RedisMock };
 });
 
-vi.mock('@isekai/shared/storage', () => ({
-  THUMBNAIL_VERSION: 1,
-  THUMBNAIL_WIDTHS: [128, 256],
-  generateThumbnailStorageKey: (key: string, width: number) => `${key}.thumb.${width}`,
-  getS3ConfigFromEnv: vi.fn(() => ({})),
-  createStorageService: vi.fn(() => ({ delete: mocks.deleteObject })),
-}));
+vi.mock('@isekai/shared/storage', () => ({ deletePosts: mocks.deletePosts }));
 
 vi.mock('../db/index.js', () => ({
-  prisma: {
-    deviation: {
-      updateMany: mocks.deviationUpdateMany,
-      findFirst: mocks.deviationFindFirst,
-      deleteMany: mocks.deviationDeleteMany,
-    },
-    deviationFile: {
-      findMany: mocks.fileFindMany,
-      updateMany: mocks.fileUpdateMany,
-    },
-  },
+  prisma: { $transaction: (work: any) => work('transaction') },
 }));
 
 vi.mock('../lib/structured-logger.js', () => ({
@@ -88,88 +68,40 @@ import { queueTrashPurge } from './trash-purge.js';
 
 const discardedAt = '2026-09-01T00:00:00.000Z';
 const job = { data: { deviationId: 'dev-1', userId: 'user-1', discardedAt } };
-const files = [
-  {
-    id: 'file-1',
-    storageKey: 'original.jpg',
-    variants: [{ storageKey: 'variant.webp' }],
-  },
-];
-
 describe('trash purge queue', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.deviationUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.deviationFindFirst.mockResolvedValue(null);
-    mocks.fileFindMany.mockResolvedValue(files);
-    mocks.fileUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.deleteObject.mockResolvedValue(undefined);
-    mocks.deviationDeleteMany.mockResolvedValue({ count: 1 });
     mocks.queueGetJob.mockResolvedValue(null);
   });
 
-  it('claims first, deletes every storage object, then deletes the database row', async () => {
+  it('removes the post if it is still in this trash cycle and its time is over', async () => {
+    mocks.deletePosts.mockResolvedValue({ postIds: ['dev-1'], files: 2 });
+
     await expect(mocks.processor(job)).resolves.toEqual({
       skipped: false,
-      objectsDeleted: 4,
-      filesDeleted: 1,
+      filesDeleted: 2,
       deviationDeleted: true,
     });
 
-    expect(mocks.deviationUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: 'dev-1',
-          userId: 'user-1',
-          status: 'trashed',
-          purgeStartedAt: null,
-        }),
-        data: expect.objectContaining({ purgeStartedAt: expect.any(Date) }),
-      })
-    );
-    expect(mocks.deleteObject.mock.calls.map(([key]) => key).sort()).toEqual(
-      ['original.jpg', 'original.jpg.thumb.128', 'original.jpg.thumb.256', 'variant.webp'].sort()
-    );
-    expect(mocks.deviationDeleteMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: 'trashed' }) })
-    );
-  });
-
-  it('retains the claimed database row after partial storage failure and finishes on retry', async () => {
-    mocks.deleteObject.mockRejectedValueOnce(new Error('temporary storage failure'));
-
-    await expect(mocks.processor(job)).rejects.toThrow('Failed to delete 1 of 4 trash objects');
-    expect(mocks.deviationDeleteMany).not.toHaveBeenCalled();
-
-    mocks.deviationUpdateMany.mockResolvedValueOnce({ count: 0 });
-    mocks.deviationFindFirst.mockResolvedValueOnce({ id: 'dev-1' });
-    mocks.deleteObject.mockResolvedValue(undefined);
-
-    await expect(mocks.processor(job)).resolves.toMatchObject({ deviationDeleted: true });
-    expect(mocks.deviationFindFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ purgeStartedAt: { not: null } }) })
-    );
-  });
-
-  it('skips a stale job when the draft was restored before the claim', async () => {
-    mocks.deviationUpdateMany.mockResolvedValue({ count: 0 });
-    mocks.deviationFindFirst.mockResolvedValue(null);
-
-    await expect(mocks.processor(job)).resolves.toEqual({
-      skipped: true,
-      objectsDeleted: 0,
-      filesDeleted: 0,
+    expect(mocks.deletePosts).toHaveBeenCalledWith('transaction', {
+      id: 'dev-1',
+      userId: 'user-1',
+      status: 'trashed',
+      discardedAt: new Date(discardedAt),
+      OR: [{ purgeAfter: { lte: expect.any(Date) } }, { purgeStartedAt: { not: null } }],
     });
-    expect(mocks.deleteObject).not.toHaveBeenCalled();
-    expect(mocks.deviationDeleteMany).not.toHaveBeenCalled();
   });
 
-  it('fails the job if storage is gone but the guarded database delete misses', async () => {
-    mocks.deviationDeleteMany.mockResolvedValue({ count: 0 });
+  it('skips a stale job when the draft was restored', async () => {
+    mocks.deletePosts.mockResolvedValue({ postIds: [], files: 0 });
+    await expect(mocks.processor(job)).resolves.toEqual({ skipped: true, filesDeleted: 0 });
+  });
 
-    await expect(mocks.processor(job)).rejects.toThrow(
-      'Trash purge deleted storage objects but could not delete deviation dev-1'
+  it('refuses a job without a valid discard time', async () => {
+    await expect(mocks.processor({ data: { ...job.data, discardedAt: 'never' } })).rejects.toThrow(
+      'invalid discardedAt'
     );
+    expect(mocks.deletePosts).not.toHaveBeenCalled();
   });
 
   it('retries an existing failed idempotent job instead of adding a duplicate', async () => {

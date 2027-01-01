@@ -15,15 +15,52 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '@isekai/shared/env';
 import rateLimit from 'express-rate-limit';
 import RedisStore from 'rate-limit-redis';
 import { RedisClientManager } from '../lib/redis-client.js';
 
-// ComfyUI upload rate limit - 100 requests per 15 minutes
+/** Counts in Redis. Without it these requests get a 503, like the queue they add jobs to. */
+function createRedisStore(prefix: string): RedisStore {
+  const store = new RedisStore({
+    sendCommand: (...args: [string, ...(string | Buffer | number)[]]) =>
+      RedisClientManager.getConnection().call(...args) as any,
+    prefix,
+  });
+  // The store loads its scripts right away. If Redis is not there yet, it loads them again with
+  // the first request, but the failed first try would end the process.
+  for (const script of [store.incrementScriptSha, store.getScriptSha]) {
+    Promise.resolve(script).catch(() => {});
+  }
+  return store;
+}
+
+const UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+
+// ComfyUI uploads per API key. One ComfyUI server can serve many artists from one address, so
+// the address is not used here. Must run after apiKeyAuthMiddleware.
 export const comfyUIUploadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100,
-  message: 'Too many upload requests, please try again later',
+  windowMs: UPLOAD_WINDOW_MS,
+  // Read per request; lib/env.ts validates the value at startup.
+  limit: () => Number(process.env.COMFYUI_UPLOAD_RATE_LIMIT) || 1000,
+  keyGenerator: (req) => req.apiKeyAuth!.apiKeyId,
+  message: {
+    error: 'Too Many Requests',
+    message: 'Upload limit reached for this API key. Try again later.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Requests with a missing or wrong API key, per IP. Only rejected requests are counted, so
+// other artists behind the same address can keep uploading with their own keys.
+export const comfyUIBadKeyLimiter = rateLimit({
+  windowMs: UPLOAD_WINDOW_MS,
+  limit: 100,
+  message: {
+    error: 'Too Many Requests',
+    message: 'Too many requests with an invalid API key. Try again later.',
+  },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -47,15 +84,9 @@ export const scheduleRateLimit = rateLimit({
     // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
     return req.user?.id;
   },
-  store: new RedisStore({
-    sendCommand: async (...args: [string, ...(string | Buffer | number)[]]) => {
-      const redis = await RedisClientManager.getClient();
-      return redis.call(...args) as any;
-    },
-    prefix: 'rl:schedule:',
-  }),
+  store: createRedisStore('rl:schedule:'),
   message: 'Too many scheduling requests. Please try again later.',
-  skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
+  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
 
 // Batch operations rate limit - 30 operations per 5 minutes
@@ -68,13 +99,7 @@ export const batchRateLimit = rateLimit({
     // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
     return req.user?.id;
   },
-  store: new RedisStore({
-    sendCommand: async (...args: [string, ...(string | Buffer | number)[]]) => {
-      const redis = await RedisClientManager.getClient();
-      return redis.call(...args) as any;
-    },
-    prefix: 'rl:batch:',
-  }),
+  store: createRedisStore('rl:batch:'),
   message: 'Too many batch requests. Please try again in a few minutes.',
-  skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
+  skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });

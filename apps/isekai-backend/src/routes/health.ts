@@ -16,72 +16,25 @@
  */
 
 import { Router } from 'express';
+import { pingRedis } from '@isekai/shared/redis';
+import { healthHandler, readyHandler } from '@isekai/shared/service';
+import { prisma } from '../db/index.js';
 import { RedisClientManager } from '../lib/redis-client.js';
-import { CacheStats } from '../lib/cache-stats.js';
 
+const SERVICE = 'isekai-backend';
+
+/** Both are public and mounted before the sessions, so they answer without Redis. */
 const router = Router();
 
-/**
- * GET /health - Health check endpoint
- * Returns system health information including Redis status and cache statistics
- */
-router.get('/', async (req, res) => {
-  try {
-    // Check Redis availability and latency
-    const redisAvailable = RedisClientManager.isAvailable();
-    const redisStatus = RedisClientManager.getStatus();
-    let redisLatency: number | null = null;
+router.get('/health', healthHandler(SERVICE));
 
-    if (redisAvailable) {
-      redisLatency = await RedisClientManager.getLatency();
-    }
-
-    // Get cache statistics
-    const cacheStats = CacheStats.getDetailedStats();
-
-    // Determine overall health status
-    let status = 'healthy';
-    const issues: string[] = [];
-
-    if (!redisAvailable) {
-      status = 'degraded';
-      issues.push('Redis unavailable - caching disabled');
-    }
-
-    if (redisLatency && redisLatency > 100) {
-      status = 'degraded';
-      issues.push(`Redis latency high (${redisLatency}ms)`);
-    }
-
-    // Response
-    res.json({
-      status,
-      timestamp: new Date().toISOString(),
-      uptime: Math.floor(cacheStats.uptime / 1000),
-      issues: issues.length > 0 ? issues : undefined,
-      redis: {
-        available: redisAvailable,
-        status: redisStatus,
-        latency: redisLatency,
-      },
-      cache: {
-        hitRate: `${(cacheStats.overall.hitRate * 100).toFixed(2)}%`,
-        totalRequests: cacheStats.overall.totalRequests,
-        hits: cacheStats.overall.hits,
-        misses: cacheStats.overall.misses,
-        staleServes: cacheStats.overall.staleServes,
-        rateLimitErrors: cacheStats.overall.rateLimitErrors,
-        coalescedRequests: cacheStats.coalescedRequests,
-      },
-    });
-  } catch (error) {
-    console.error('Health check error:', error);
-    res.status(500).json({
-      status: 'unhealthy',
-      timestamp: new Date().toISOString(),
-      error: 'Health check failed',
-    });
-  }
-});
+// The publisher and the media worker have their own. The API works without them.
+router.get(
+  '/ready',
+  readyHandler(SERVICE, {
+    database: () => prisma.$queryRaw`SELECT 1`,
+    redis: () => pingRedis(RedisClientManager.getConnection()),
+  })
+);
 
 export { router as healthRouter };

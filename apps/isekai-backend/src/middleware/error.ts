@@ -16,6 +16,9 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { isRedisUnavailable } from '@isekai/shared/redis';
+import { ZodError } from 'zod';
+import { describeValidationError } from '../lib/validation-error.js';
 
 export class AppError extends Error {
   constructor(
@@ -28,8 +31,32 @@ export class AppError extends Error {
   }
 }
 
-export function errorHandler(err: Error, _req: Request, res: Response, _next: NextFunction) {
-  console.error('Error:', err);
+/** Something the request needs is down. Trying the same request again later works. */
+export class ServiceUnavailableError extends AppError {
+  constructor() {
+    super(503, 'Isekai cannot reach a service it needs right now. Please try again in a minute.');
+    this.name = 'Service Unavailable';
+  }
+}
+
+const RETRY_AFTER_SECONDS = '10';
+
+export function errorHandler(
+  error: Error,
+  _req: Request,
+  res: Response,
+  _next: NextFunction
+): unknown {
+  // The connection logs an outage itself, once instead of for every request
+  const err = isRedisUnavailable(error) ? new ServiceUnavailableError() : error;
+  if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
+
+  // Too late for an answer, for example when the session could not be saved after it
+  if (res.headersSent) {
+    if (!res.writableEnded) res.destroy();
+    return;
+  }
+  if (err instanceof ServiceUnavailableError) res.set('Retry-After', RETRY_AFTER_SECONDS);
 
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({
@@ -37,6 +64,12 @@ export function errorHandler(err: Error, _req: Request, res: Response, _next: Ne
       message: err.message,
       upgradeRequired: err.upgradeRequired,
     });
+  }
+
+  // Request input that fails its schema. Data from other services is parsed where it is read.
+  if (err instanceof ZodError) {
+    const { message, fields } = describeValidationError(err);
+    return res.status(400).json({ error: 'Validation Error', message, fields });
   }
 
   return res.status(500).json({

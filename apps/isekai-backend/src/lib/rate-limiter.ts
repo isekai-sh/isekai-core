@@ -26,6 +26,7 @@
  * - Per-user rate limit tracking
  */
 
+import { envFlag } from '@isekai/shared/env';
 import type { Redis } from 'ioredis';
 import { safeJsonParse } from './safe-json-parse.js';
 
@@ -427,7 +428,6 @@ export class AdaptiveRateLimiter {
    * Check if rate limiter is enabled
    */
   private isEnabled(): boolean {
-    const enabled = process.env.RATE_LIMITER_ENABLED?.toLowerCase();
-    return enabled !== 'false' && enabled !== '0';
+    return envFlag('RATE_LIMITER_ENABLED', true);
   }
 }

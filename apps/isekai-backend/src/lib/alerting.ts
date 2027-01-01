@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { envFlag } from '@isekai/shared/env';
+
 /**
  * Alerting Infrastructure
  *
@@ -41,7 +43,7 @@ export interface Alert {
  */
 export class AlertManager {
   private static webhookUrl = process.env.ALERT_WEBHOOK_URL;
-  private static enabled = process.env.ENABLE_ALERTS === 'true';
+  private static enabled = envFlag('ENABLE_ALERTS', false);
 
   /**
    * Send a critical alert

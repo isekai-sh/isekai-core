@@ -32,6 +32,8 @@ import {
   MAY_BE_LIVE_MESSAGE,
   MayBeLiveError,
 } from './file-state.js';
+import { notBeingPublished } from './execution-lock.js';
+import { holdPost, letGoOfPost } from './held-posts.js';
 import {
   interruptedMessage,
   markFailed,
@@ -95,10 +97,7 @@ async function acquireExecutionLock(
       where: {
         id: deviationId,
         status: { in: PUBLISHABLE_STATUSES },
-        OR: [
-          { executionLockId: null }, // No lock exists
-          { executionLockedAt: { lt: new Date(Date.now() - 30 * 60 * 1000) } }, // Stale lock (30 min)
-        ],
+        ...notBeingPublished(),
       },
       data: {
         executionLockId: lockId,
@@ -248,6 +247,7 @@ export async function publishDeviationJob(
     return resultWithoutLock(deviationId, deps.prisma, logger);
   }
 
+  const heldPost = holdPost(job, deviationId, lockId);
   logger.info('Acquired execution lock', { lockId });
 
   try {
@@ -296,6 +296,7 @@ export async function publishDeviationJob(
       },
       select: { retryCount: true },
     });
+    heldPost.isTryCounted = true;
 
     if (attemptNumber > maxAttempts && !isFullyLive(deviation.files, uploadMode)) {
       const message = interruptedMessage(maxAttempts);
@@ -453,6 +454,7 @@ export async function publishDeviationJob(
       if (categorized.category === 'RATE_LIMIT' && !isSaveError) {
         const waitMs: number = await deps.rateLimiter.recordFailure(userId, error.retryAfter);
         deps.metricsCollector.recordRateLimitHit(userId, waitMs);
+        heldPost.isTryCounted = false;
         await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
@@ -520,6 +522,7 @@ export async function publishDeviationJob(
           },
         });
 
+        deps.metricsCollector.recordJobRetry(job.id!);
         logger.info('Job will retry', {
           nextAttempt: attemptNumber + 1,
           maxAttempts: allowedAttempts,
@@ -541,6 +544,7 @@ export async function publishDeviationJob(
   } finally {
     // ALWAYS release lock, even on error
     await releaseExecutionLock(deviationId, lockId, deps.prisma);
+    letGoOfPost(heldPost);
     logger.info('Released execution lock', { lockId });
   }
 }

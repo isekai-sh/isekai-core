@@ -50,6 +50,8 @@ Edit `.env` before starting:
 
 - Set `DEVIANTART_CLIENT_ID` and `DEVIANTART_CLIENT_SECRET`. Register `http://localhost:4000/api/auth/deviantart/callback` as the local OAuth redirect URI.
 - Replace `SESSION_SECRET` and `ENCRYPTION_KEY` with independently generated values. Use `openssl rand -base64 32` for the session secret and `openssl rand -hex 32` for the encryption key.
+- ComfyUI uploads are limited to 1,000 per API key every 15 minutes. Change it with `COMFYUI_UPLOAD_RATE_LIMIT`.
+- On/off settings accept `true`, `false`, `1` or `0`. An empty value means the default, and any other value stops startup with the setting's name.
 - For local HTTP, set `COOKIE_SECURE=false`. Use `true` with HTTPS.
 - Keep the bundled MinIO settings for local use. `S3_ENDPOINT` is the server-facing address; `S3_PRESIGNED_ENDPOINT` and `S3_PUBLIC_URL` must be reachable by the browser.
 
@@ -64,12 +66,12 @@ The release configuration uses pinned image digests and does not build your chec
 
 Default local endpoints:
 
-| Service             | Address                                                       |
-| ------------------- | ------------------------------------------------------------- |
-| Application         | [localhost:3000](http://localhost:3000)                       |
-| API health          | [localhost:4000/api/health](http://localhost:4000/api/health) |
-| Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)           |
-| MinIO console       | [localhost:9001](http://localhost:9001)                       |
+| Service             | Address                                                     |
+| ------------------- | ----------------------------------------------------------- |
+| Application         | [localhost:3000](http://localhost:3000)                     |
+| API readiness       | [localhost:4000/api/ready](http://localhost:4000/api/ready) |
+| Publisher readiness | [localhost:8000/ready](http://localhost:8000/ready)         |
+| MinIO console       | [localhost:9001](http://localhost:9001)                     |
 
 The first successful sign-in becomes the instance administrator. Team onboarding is controlled in Settings. For a remote deployment, configure externally reachable frontend, API, OAuth callback, and storage URLs; replace the bundled development database/storage credentials before exposing the services.
 

@@ -12,8 +12,7 @@
  * GNU Affero General Public License for more details.
  */
 
-import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
+import { createProducerQueue } from './queue.js';
 
 export const GENERATION_QUEUE_NAME = 'generation-dispatch';
 
@@ -21,20 +20,10 @@ export interface GenerationJobData {
   runId: string;
 }
 
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  lazyConnect: true,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
-
-export const generationQueue = new Queue<GenerationJobData>(GENERATION_QUEUE_NAME, {
-  connection,
-  defaultJobOptions: {
-    attempts: 1,
-    removeOnComplete: { age: 48 * 3600, count: 5000 },
-    removeOnFail: { age: 7 * 24 * 3600, count: 5000 },
-  },
+export const generationQueue = createProducerQueue<GenerationJobData>(GENERATION_QUEUE_NAME, {
+  attempts: 1,
+  removeOnComplete: { age: 48 * 3600, count: 5000 },
+  removeOnFail: { age: 7 * 24 * 3600, count: 5000 },
 });
 
 export async function queueGenerationRun(runId: string): Promise<void> {
@@ -49,14 +38,17 @@ export async function queueGenerationRun(runId: string): Promise<void> {
   await generationQueue.add('dispatch', { runId }, { jobId });
 }
 
+/** @returns false if the run has no job */
+export async function cancelGenerationRun(runId: string): Promise<boolean> {
+  const job = await generationQueue.getJob(`generation-${runId}`);
+  if (!job) return false;
+  await job.remove();
+  return true;
+}
+
 export async function queueGenerationRunNonFatal(runId: string): Promise<void> {
   try {
-    await Promise.race([
-      queueGenerationRun(runId),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('generation enqueue timed out')), 1500)
-      ),
-    ]);
+    await queueGenerationRun(runId);
   } catch (error) {
     console.warn('[Generation] Run saved; dispatch will be recovered by the scheduler', {
       runId,

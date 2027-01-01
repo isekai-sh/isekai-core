@@ -23,9 +23,10 @@ import {
   NO_FILE_MAY_BE_LIVE,
   returnToDraft,
 } from '@isekai/shared';
+import { isRedisUnavailable } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import type { Deviation, Prisma } from '../db/index.js';
-import { AppError } from '../middleware/error.js';
+import { AppError, ServiceUnavailableError } from '../middleware/error.js';
 import {
   cancelScheduledDeviation,
   publishDeviationNow,
@@ -146,9 +147,9 @@ function assertHasFiles(deviation: DeviationWithFiles) {
  * as a draft, an automation could publish it unasked.
  */
 function stateAfterQueueError(previous: DeviationWithFiles, action: string, error: unknown) {
-  const errorMessage = `Failed to ${action}: ${
-    error instanceof Error ? error.message : 'Unknown error'
-  }`;
+  let reason = error instanceof Error ? error.message : 'Unknown error';
+  if (isRedisUnavailable(error)) reason = 'the queue could not be reached';
+  const errorMessage = `Failed to ${action}: ${reason}`;
   if (previous.status === 'scheduled') {
     return {
       status: 'scheduled' as const,
@@ -160,6 +161,10 @@ function stateAfterQueueError(previous: DeviationWithFiles, action: string, erro
   }
   if (previous.status === 'failed') return markFailed(errorMessage);
   return returnToDraft(errorMessage);
+}
+
+function queueError(error: unknown, message: string): AppError {
+  return isRedisUnavailable(error) ? new ServiceUnavailableError() : new AppError(500, message);
 }
 
 export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: Date) {
@@ -189,7 +194,7 @@ export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: D
       where: { id: deviation.id },
       data: { ...stateAfterQueueError(deviation, 'schedule', error), updatedAt: new Date() },
     });
-    throw new AppError(500, 'Failed to schedule deviation. Please try again.');
+    throw queueError(error, 'Failed to schedule deviation. Please try again.');
   }
 
   return serializeDeviation(updated, deviation.files);
@@ -205,6 +210,7 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
     await cancelScheduledDeviation(deviation.id);
   } catch (error) {
     console.error(`[Reschedule] Could not remove the job of deviation ${deviation.id}:`, error);
+    if (isRedisUnavailable(error)) throw new ServiceUnavailableError();
     throw new AppError(409, 'This post could not be moved, it may be publishing. Try again.');
   }
 
@@ -296,7 +302,7 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
       where: { id: deviation.id, status: 'publishing', executionLockId: null },
       data: { ...stateAfterQueueError(deviation, 'publish', error), updatedAt: new Date() },
     });
-    throw new AppError(500, 'Failed to queue deviation for publishing. Please try again.');
+    throw queueError(error, 'Failed to queue deviation for publishing. Please try again.');
   }
 
   const updated = await prisma.deviation.findUniqueOrThrow({ where: { id: deviation.id } });

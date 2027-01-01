@@ -19,6 +19,7 @@ process.env.REDIS_URL = 'redis://localhost:6379';
 vi.mock('bullmq', () => ({
   DelayedError: class MockDelayedError extends Error {},
   Queue: class MockQueue {
+    on = vi.fn();
     getJob = vi.fn().mockResolvedValue(null);
     add = vi.fn();
   },
@@ -27,7 +28,11 @@ vi.mock('bullmq', () => ({
   },
 }));
 
-vi.mock('ioredis', () => ({ Redis: class MockRedis {} }));
+vi.mock('ioredis', () => ({
+  Redis: class {
+    on() {}
+  },
+}));
 vi.mock('../db/index.js', () => ({
   prisma: {
     generationRun: {

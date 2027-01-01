@@ -41,8 +41,8 @@ Cookie: connect.sid=s%3AabcdefXYZ...
 
 **Session Storage:**
 
-- **Redis** (if `REDIS_URL` set) - Preferred, supports horizontal scaling
-- **PostgreSQL** (fallback) - Auto-detected if Redis unavailable
+- **Redis** (default) - Supports horizontal scaling
+- **PostgreSQL** - With `SESSION_STORE=postgres`
 
 ### API Key Authentication
 
@@ -441,34 +441,11 @@ app.set('trust proxy', 1);
 
 ## Session Management
 
-### Session Store Auto-Detection
+### Session Store
 
-**Logic:**
+Sessions are kept in Redis. `SESSION_STORE=postgres` keeps them in Postgres instead (`apps/isekai-backend/src/lib/session-store.ts`).
 
-```typescript
-export async function createSessionStore() {
-  // Try Redis first
-  if (process.env.REDIS_URL) {
-    try {
-      const redisClient = new Redis(process.env.REDIS_URL);
-      await redisClient.ping();
-      console.log('Using Redis for session storage');
-      return new RedisStore({ client: redisClient });
-    } catch (error) {
-      console.warn('Redis unavailable, falling back to PostgreSQL');
-    }
-  }
-
-  // Fall back to PostgreSQL
-  console.log('Using PostgreSQL for session storage');
-  return new PrismaSessionStore(prisma);
-}
-```
-
-**Benefits:**
-
-- **Redis:** Fast, supports horizontal scaling, sessions survive server restart
-- **PostgreSQL:** Reliable fallback, no additional infrastructure needed
+The setting alone decides. The API never switches to the other store when Redis is down, because that store does not know the sessions: everyone would be logged out, and again when Redis is back. Until Redis is back, requests with a session get a 503 (see "Without Redis" in `.context/env.md`).
 
 ### Session Expiration
 

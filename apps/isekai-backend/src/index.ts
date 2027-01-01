@@ -22,6 +22,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import session from 'express-session';
+import { handleShutdown, shutdownLimitMs } from '@isekai/shared/service';
 
 import { authRouter } from './routes/auth.js';
 import { deviationsRouter } from './routes/deviations.js';
@@ -47,28 +48,28 @@ import { configRouter } from './routes/config.js';
 import { curationRouter } from './routes/curation.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { errorHandler } from './middleware/error.js';
-import {
-  defaultJsonBodyParser,
-  generationJsonBodyParser,
-  jsonBodyErrorHandler,
-} from './middleware/json-body.js';
+import { applyJsonBodyParsers } from './middleware/json-body.js';
 import { authMiddleware } from './middleware/auth.js';
 import { hybridAuthMiddleware } from './middleware/hybrid-auth.js';
+import { closeDatabase } from './db/index.js';
 import { createSessionStore, closeSessionStore } from './lib/session-store.js';
 import { RedisClientManager } from './lib/redis-client.js';
+import { trackRequests } from './lib/request-drain.js';
+import { closeProducerQueues } from './queues/queue.js';
 import { startHealthReporter } from './lib/health-reporter.js';
 import { env } from './lib/env.js';
 
 const PORT = env.PORT;
+/** How long the first requests may wait for Redis. Without it the API starts anyway. */
+const REDIS_START_WAIT_MS = 5_000;
+/** Long requests such as uploads may take this long to finish on a stop. */
+const SHUTDOWN_LIMIT_MS = shutdownLimitMs(60);
 
 /**
  * Initialize and start the Express server
  */
 async function startServer() {
-  // Initialize Redis client for caching (auto-detection)
-  await RedisClientManager.getClient();
-
-  // Create session store with auto-detection
+  await RedisClientManager.waitUntilReady(REDIS_START_WAIT_MS);
   const sessionStore = await createSessionStore();
 
   const app = express();
@@ -113,11 +114,10 @@ async function startServer() {
       maxAge: 86400, // 24 hours
     })
   );
+  app.use('/api', healthRouter);
   app.use(cookieParser());
 
-  app.use('/api/generation', generationJsonBodyParser);
-  app.use(defaultJsonBodyParser);
-  app.use(jsonBodyErrorHandler);
+  applyJsonBodyParsers(app);
 
   // Session with persistent store
   app.use(
@@ -137,7 +137,6 @@ async function startServer() {
   );
 
   // Public routes
-  app.use('/api/health', healthRouter); // Health check with cache stats
   app.use('/api/auth', authRouter);
   app.use('/api/config', configRouter); // Whitelabel and instance config (public)
 
@@ -177,19 +176,18 @@ async function startServer() {
     startHealthReporter();
   });
 
-  // Graceful shutdown
-  process.on('SIGTERM', async () => {
-    server.close();
-    await closeSessionStore(sessionStore);
-    await RedisClientManager.close();
-    process.exit(0);
-  });
+  const drainRequests = trackRequests(server);
 
-  process.on('SIGINT', async () => {
-    server.close();
-    await closeSessionStore(sessionStore);
-    await RedisClientManager.close();
-    process.exit(0);
+  handleShutdown({
+    name: 'API',
+    limitMs: SHUTDOWN_LIMIT_MS,
+    drain: async () => {
+      await drainRequests();
+      await closeProducerQueues();
+      await closeSessionStore(sessionStore);
+      await RedisClientManager.close();
+      await closeDatabase();
+    },
   });
 }
 
