@@ -16,6 +16,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import type { User } from '../db/index.js';
 
@@ -58,6 +59,7 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
     req.user = user;
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('Auth middleware error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }
@@ -97,6 +99,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
     req.session.instanceUserRole = instanceUser.role;
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('requireAdmin middleware error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }

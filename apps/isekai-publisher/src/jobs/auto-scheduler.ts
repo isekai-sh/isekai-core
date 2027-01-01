@@ -5,6 +5,7 @@ import {
   NO_FILE_MAY_BE_LIVE,
   NO_FILE_WAS_PUBLISHED,
 } from '@isekai/shared';
+import { logFailure } from '@isekai/shared/service';
 import {
   prisma,
   Automation,
@@ -83,21 +84,21 @@ async function runAutoScheduler(): Promise<void> {
       try {
         await processAutomation(automation as AutomationWithRelations);
       } catch (error) {
-        console.error(`[Auto-Scheduler] Failed to process automation ${automation.id}:`, error);
+        logFailure(`[Auto-Scheduler] Failed to process automation ${automation.id}:`, error);
         // Fails if the automation was deleted meanwhile. The others still have to run.
         await logExecution(
           automation.id,
           0,
           error instanceof Error ? error.message : 'Unknown error'
         ).catch((logError) =>
-          console.error(`[Auto-Scheduler] Could not log ${automation.id}:`, logError)
+          logFailure(`[Auto-Scheduler] Could not log ${automation.id}:`, logError)
         );
       }
     }
 
     console.log('[Auto-Scheduler] Scheduled check complete');
   } catch (error) {
-    console.error('[Auto-Scheduler] Critical error in scheduler:', error);
+    logFailure('[Auto-Scheduler] Critical error in scheduler:', error);
   }
 }
 
@@ -196,7 +197,7 @@ async function processAutomation(automation: AutomationWithRelations): Promise<v
       `[Auto-Scheduler] Successfully scheduled ${scheduled}/${scheduled + failed} deviation(s)`
     );
   } catch (error) {
-    console.error(`[Auto-Scheduler] Error processing automation ${automation.id}:`, error);
+    logFailure(`[Auto-Scheduler] Error processing automation ${automation.id}:`, error);
     throw error;
   } finally {
     // 6. Always release lock

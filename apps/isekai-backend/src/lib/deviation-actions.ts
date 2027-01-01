@@ -24,6 +24,7 @@ import {
   returnToDraft,
 } from '@isekai/shared';
 import { isRedisUnavailable } from '@isekai/shared/redis';
+import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import type { Deviation, Prisma } from '../db/index.js';
 import { AppError, ServiceUnavailableError } from '../middleware/error.js';
@@ -189,7 +190,7 @@ export async function schedulePost(deviation: DeviationWithFiles, scheduledAt: D
       deviation.uploadMode
     );
   } catch (error) {
-    console.error(`[Schedule] Failed to queue deviation ${deviation.id}:`, error);
+    logFailure(`[Schedule] Failed to queue deviation ${deviation.id}:`, error);
     await prisma.deviation.update({
       where: { id: deviation.id },
       data: { ...stateAfterQueueError(deviation, 'schedule', error), updatedAt: new Date() },
@@ -209,7 +210,7 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
   try {
     await cancelScheduledDeviation(deviation.id);
   } catch (error) {
-    console.error(`[Reschedule] Could not remove the job of deviation ${deviation.id}:`, error);
+    logFailure(`[Reschedule] Could not remove the job of deviation ${deviation.id}:`, error);
     if (isRedisUnavailable(error)) throw new ServiceUnavailableError();
     throw new AppError(409, 'This post could not be moved, it may be publishing. Try again.');
   }
@@ -226,7 +227,7 @@ export async function reschedulePost(deviation: DeviationWithFiles, scheduledAt:
     );
   } catch (error) {
     // The new date is saved, so past-due recovery queues the post when it is due.
-    console.error(`[Reschedule] Failed to queue deviation ${deviation.id}:`, error);
+    logFailure(`[Reschedule] Failed to queue deviation ${deviation.id}:`, error);
   }
 
   return serializeDeviation(updated, deviation.files);
@@ -246,7 +247,7 @@ export async function cancelPost(deviation: DeviationWithFiles) {
   } catch (error) {
     // Harmless: the publisher refuses a job whose post is not scheduled, and
     // scheduling the post again replaces the job.
-    console.error(`[Cancel] Could not remove the job of deviation ${deviation.id}:`, error);
+    logFailure(`[Cancel] Could not remove the job of deviation ${deviation.id}:`, error);
   }
 
   return serializeDeviation(updated, deviation.files);
@@ -296,7 +297,7 @@ export async function publishPostNow(deviation: DeviationWithFiles) {
   try {
     await publishDeviationNow(deviation.id, deviation.userId, deviation.uploadMode);
   } catch (error) {
-    console.error(`[Publish Now] Failed to queue deviation ${deviation.id}:`, error);
+    logFailure(`[Publish Now] Failed to queue deviation ${deviation.id}:`, error);
     // Only if the job did not reach the queue after all and start
     await prisma.deviation.updateMany({
       where: { id: deviation.id, status: 'publishing', executionLockId: null },
@@ -359,7 +360,7 @@ export async function runBatch<T>(
       results.push(await action(deviation));
     } catch (error) {
       if (!(error instanceof AppError)) {
-        console.error(`[Batch] Failed for deviation ${deviation.id}:`, error);
+        logFailure(`[Batch] Failed for deviation ${deviation.id}:`, error);
       }
       errors.push({
         id: deviation.id,

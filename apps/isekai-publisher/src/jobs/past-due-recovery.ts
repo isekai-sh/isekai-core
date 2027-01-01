@@ -1,4 +1,5 @@
 import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { logFailure } from '@isekai/shared/service';
 import { prisma, type Deviation, type DeviationFile } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
@@ -103,7 +104,7 @@ async function recoverPastDueDeviations(): Promise<void> {
           console.log(`[Past Due Recovery] Recovered deviation ${deviation.id} (no job found)`);
         }
       } catch (error) {
-        console.error(`[Past Due Recovery] Failed to recover deviation ${deviation.id}:`, error);
+        logFailure(`[Past Due Recovery] Failed to recover deviation ${deviation.id}:`, error);
         failed++;
 
         // Update deviation with error message
@@ -142,7 +143,7 @@ async function recoverPastDueDeviations(): Promise<void> {
       );
     }
   } catch (error) {
-    console.error('[Past Due Recovery] Critical error in recovery process:', error);
+    logFailure('[Past Due Recovery] Critical error in recovery process:', error);
   }
 }
 

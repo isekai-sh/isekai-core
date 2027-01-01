@@ -17,6 +17,7 @@
 
 import { Request, Response, NextFunction } from 'express';
 import { isRedisUnavailable } from '@isekai/shared/redis';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { ZodError } from 'zod';
 import { describeValidationError } from '../lib/validation-error.js';
 
@@ -48,7 +49,8 @@ export function errorHandler(
   _next: NextFunction
 ): unknown {
   // The connection logs an outage itself, once instead of for every request
-  const err = isRedisUnavailable(error) ? new ServiceUnavailableError() : error;
+  const isOutage = isRedisUnavailable(error) || reportDatabaseOutage(error);
+  const err = isOutage ? new ServiceUnavailableError() : error;
   if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
 
   // Too late for an answer, for example when the session could not be saved after it

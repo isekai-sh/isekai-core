@@ -16,6 +16,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';
 import type { User } from '../db/index.js';
@@ -91,6 +92,7 @@ async function apiKeyAuth(req: Request, res: Response, next: NextFunction) {
 
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('API key auth error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }
@@ -127,6 +129,7 @@ async function sessionAuth(req: Request, res: Response, next: NextFunction) {
     req.user = user;
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('Session auth error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }

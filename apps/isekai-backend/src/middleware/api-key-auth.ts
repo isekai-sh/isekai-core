@@ -16,6 +16,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';
 import { comfyUIBadKeyLimiter } from './rate-limit.js';
@@ -90,6 +91,7 @@ export async function apiKeyAuthMiddleware(req: Request, res: Response, next: Ne
 
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('API key auth error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }

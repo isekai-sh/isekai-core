@@ -16,6 +16,7 @@
  */
 
 import { createStorageService, getS3ConfigFromEnv } from '@isekai/shared/storage';
+import { logFailure } from '@isekai/shared/service';
 import { prisma, type StorageDeletion } from '../db/index.js';
 
 /**
@@ -160,7 +161,7 @@ export function startStorageDeletions(): void {
   isStopping = false;
   const tick = () =>
     void drainStorageDeletions().catch((error) =>
-      console.error('[Storage Deletions] Run failed:', error)
+      logFailure('[Storage Deletions] Run failed:', error)
     );
   tick();
   timer = setInterval(tick, TICK_MS);

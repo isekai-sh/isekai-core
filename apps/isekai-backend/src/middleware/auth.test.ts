@@ -34,6 +34,7 @@ vi.mock('../db/index.js', () => {
 });
 
 import { authMiddleware } from './auth.js';
+import { errorHandler } from './error.js';
 import { prisma } from '../db/index.js';
 
 describe('authMiddleware', () => {
@@ -174,6 +175,31 @@ describe('authMiddleware', () => {
         error: 'Internal Server Error',
       });
       expect(next).not.toHaveBeenCalled();
+
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('leaves an outage of the database to the error handler, which answers 503', async () => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const outage = Object.assign(new Error("Can't reach database server at postgres:5432"), {
+        name: 'PrismaClientKnownRequestError',
+      });
+      (prisma.user.findUnique as any).mockRejectedValue(outage);
+
+      for (let i = 0; i < 3; i++) {
+        const req = createMockRequest({ session: { userId: 'user-123' } as any });
+        const res = Object.assign(createMockResponse(), { set: vi.fn() });
+        const next = createMockNext();
+        await authMiddleware(req as any, res as any, next);
+        expect(next).toHaveBeenCalledWith(outage);
+        expect(res.status).not.toHaveBeenCalled();
+
+        errorHandler(outage, req as any, res as any, next);
+        expect(res.status).toHaveBeenCalledWith(503);
+        expect(res.set).toHaveBeenCalledWith('Retry-After', '10');
+      }
+      // One line for the outage instead of a stack trace for each request
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
 
       consoleErrorSpy.mockRestore();
     });
