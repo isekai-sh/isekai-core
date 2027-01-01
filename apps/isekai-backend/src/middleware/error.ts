@@ -16,6 +16,8 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { ZodError } from 'zod';
+import { describeValidationError } from '../lib/validation-error.js';
 
 export class AppError extends Error {
   constructor(
@@ -37,6 +39,12 @@ export function errorHandler(err: Error, _req: Request, res: Response, _next: Ne
       message: err.message,
       upgradeRequired: err.upgradeRequired,
     });
+  }
+
+  // Request input that fails its schema. Data from other services is parsed where it is read.
+  if (err instanceof ZodError) {
+    const { message, fields } = describeValidationError(err);
+    return res.status(400).json({ error: 'Validation Error', message, fields });
   }
 
   return res.status(500).json({

@@ -24,12 +24,18 @@ export const jsonBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next
   const parserError = error as BodyParserError;
 
   if (parserError.type === 'entity.too.large') {
-    res.status(413).json({ error: 'Request body too large' });
+    res.status(413).json({
+      error: 'Request body too large',
+      message: 'The request is too large. Send fewer items and try again.',
+    });
     return;
   }
 
   if (error instanceof SyntaxError && 'body' in parserError) {
-    res.status(400).json({ error: 'Invalid JSON' });
+    res.status(400).json({
+      error: 'Invalid JSON',
+      message: 'The request body is not valid JSON.',
+    });
     return;
   }
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Invalid input now returns 400 with a message naming the field, and a list of fields, instead of "Something went wrong".
+
 ### Changed
 
 - **Check your settings before upgrading.** On/off settings set to `false` or `0` now really mean off. Before, any non-empty text, including `false`, turned them on. This affects `TEAM_INVITES_ENABLED`, `WHITELABEL_ENABLED`, `S3_FORCE_PATH_STYLE`, `HEALTH_CHECK_ENABLED`, `CACHE_ENABLED`, `RATE_LIMITER_ENABLED`, `METRICS_ENABLED`, `DISABLE_RATE_LIMIT` and `ENABLE_ALERTS`. An install that relied on the old behaviour will change.

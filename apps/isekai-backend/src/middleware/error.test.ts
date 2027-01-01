@@ -16,6 +16,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { AppError, errorHandler } from './error.js';
 import {
   createMockRequest,
@@ -210,6 +211,46 @@ describe('errorHandler', () => {
       errorHandler(error, req as any, res as any, next);
 
       expect(consoleErrorSpy).toHaveBeenCalledWith('Error:', error);
+    });
+  });
+
+  describe('validation errors', () => {
+    const schema = z.object({
+      title: z.string().max(5),
+      deviationIds: z.array(z.string()).min(1),
+    });
+
+    it('should answer 400 and name each field in plain words', () => {
+      const res = createMockResponse();
+      const error = schema.safeParse({ title: 'far too long', deviationIds: [] }).error!;
+
+      errorHandler(error, createMockRequest() as any, res as any, createMockNext());
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Validation Error',
+        message:
+          'Title: must be at most 5 characters. Deviation ids: needs at least 1 item(s)',
+        fields: [
+          { field: 'title', message: 'Title: must be at most 5 characters' },
+          { field: 'deviationIds', message: 'Deviation ids: needs at least 1 item(s)' },
+        ],
+      });
+    });
+
+    it('should name the field inside a union', () => {
+      const res = createMockResponse();
+      const union = z.union([
+        z.object({ selection: z.literal('ids'), deviationIds: z.array(z.string()).max(1) }),
+        z.object({ selection: z.literal('filter'), scope: z.string() }),
+      ]);
+      const error = union.safeParse({ selection: 'ids', deviationIds: ['a', 'b'] }).error!;
+
+      errorHandler(error, createMockRequest() as any, res as any, createMockNext());
+
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Deviation ids: can have at most 1 items' })
+      );
     });
   });
 

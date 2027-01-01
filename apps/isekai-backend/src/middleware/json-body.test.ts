@@ -68,6 +68,22 @@ describe('JSON body parsing', () => {
     });
 
     expect(response.status).toBe(413);
-    await expect(response.json()).resolves.toEqual({ error: 'Request body too large' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'Request body too large' });
+  });
+
+  it('answers malformed JSON with 400 and a message', async () => {
+    const baseUrl = startTestServer();
+
+    const response = await fetch(`${baseUrl}/api/other`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"value":',
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Invalid JSON',
+      message: 'The request body is not valid JSON.',
+    });
   });
 });
