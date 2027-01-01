@@ -8,15 +8,15 @@
 --
 -- * Dropping generation_runs.workflow does not return disk space. Run
 --   VACUUM FULL generation_runs afterwards; it cannot run in a transaction.
--- * Existing accounts keep their timezone, and timezone_confirmed_at stays empty.
+-- * Schedules run in the timezone of the server, set with TZ. users.timezone is no
+--   longer read. The hours on the rules stay as typed. Times made from a daily number
+--   are in server time already; they keep that number in daily_quota.
 -- * updated_at is left alone on repaired rows, so old failures do not show up as
 --   new ones.
 -- ---------------------------------------------------------------------------
 -- New types, columns and tables
 -- ---------------------------------------------------------------------------
 CREATE TYPE "FilePublishState" AS ENUM ('pending', 'started', 'published', 'unknown', 'failed');
-
-ALTER TABLE "users" ADD COLUMN "timezone_confirmed_at" TIMESTAMP(3);
 
 ALTER TABLE "deviations"
   ADD COLUMN "trashed_from" "DeviationStatus",
@@ -41,12 +41,18 @@ ALTER TABLE "generation_recipes"
   ADD COLUMN "paused_at" TIMESTAMP(3),
   ADD COLUMN "pause_reason" TEXT,
   ADD COLUMN "consecutive_failures" INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN "next_attempt_at" TIMESTAMP(3);
+  ADD COLUMN "next_attempt_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_timezone" TEXT;
 
 ALTER TABLE "generation_runs" ADD COLUMN "attempt" INTEGER NOT NULL DEFAULT 1;
 
 -- Empty means "calculate from now", so this release triggers no catch-up runs.
-ALTER TABLE "automation_schedule_rules" ADD COLUMN "next_run_at" TIMESTAMP(3);
+ALTER TABLE "automation_schedule_rules"
+  ADD COLUMN "next_run_at" TIMESTAMP(3),
+  ADD COLUMN "next_run_timezone" TEXT;
+
+ALTER TABLE "automation_schedule_occurrences" ADD COLUMN "timezone" TEXT;
 
 ALTER TABLE "automation_execution_logs" ADD COLUMN "rule_id" TEXT;
 
@@ -291,4 +297,324 @@ ALTER TABLE "generation_runs"
 ALTER TABLE "automation_execution_logs"
   ADD CONSTRAINT "automation_execution_logs_rule_id_fkey"
   FOREIGN KEY ("rule_id") REFERENCES "automation_schedule_rules"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- ---------------------------------------------------------------------------
+-- MCP agents: keys, the accounts they cover, requests and activity
+-- ---------------------------------------------------------------------------
+-- Only additions. No key exists until somebody creates one, so nothing opens by itself.
+CREATE TYPE "AgentPermission" AS ENUM ('edit', 'schedule', 'publish', 'automations');
+CREATE TYPE "AgentRequestKind" AS ENUM ('publish_now', 'upload');
+CREATE TYPE "AgentRequestState" AS ENUM ('waiting', 'approved', 'refused', 'expired', 'cancelled', 'done', 'failed');
+CREATE TYPE "AgentCallResult" AS ENUM ('running', 'done', 'partial', 'refused', 'failed');
+ALTER TABLE "deviations" ADD COLUMN "scheduled_by_agent_key_id" TEXT;
+
+CREATE TABLE "agent_keys" (
+  "id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  "key_hash" TEXT NOT NULL,
+  "key_prefix" TEXT NOT NULL,
+  "permissions" "AgentPermission"[],
+  "calls_per_minute" INTEGER NOT NULL DEFAULT 120,
+  "posts_per_day" INTEGER NOT NULL DEFAULT 50,
+  "publish_needs_approval" BOOLEAN NOT NULL DEFAULT true,
+  "posts_used" INTEGER NOT NULL DEFAULT 0,
+  "posts_used_on" DATE,
+  "expires_at" TIMESTAMP(3) NOT NULL,
+  "last_used_at" TIMESTAMP(3),
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "revoked_at" TIMESTAMP(3),
+  CONSTRAINT "agent_keys_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_key_accounts" (
+  "key_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "opted_out_at" TIMESTAMP(3),
+  CONSTRAINT "agent_key_accounts_pkey" PRIMARY KEY ("key_id","user_id")
+);
+
+CREATE TABLE "agent_requests" (
+  "id" TEXT NOT NULL,
+  "key_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "request_id" TEXT NOT NULL,
+  "kind" "AgentRequestKind" NOT NULL,
+  "state" "AgentRequestState" NOT NULL DEFAULT 'waiting',
+  "post_ids" TEXT[],
+  "details" JSONB,
+  "result" JSONB,
+  "expires_at" TIMESTAMP(3) NOT NULL,
+  "decided_by_id" TEXT,
+  "decided_at" TIMESTAMP(3),
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "agent_requests_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_activity" (
+  "id" TEXT NOT NULL,
+  "key_id" TEXT NOT NULL,
+  "tool" TEXT NOT NULL,
+  "result" "AgentCallResult" NOT NULL DEFAULT 'running',
+  "message" TEXT,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "finished_at" TIMESTAMP(3),
+  CONSTRAINT "agent_activity_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "agent_activity_accounts" (
+  "activity_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL,
+  "post_ids" TEXT[],
+  "refused_post_ids" TEXT[],
+  CONSTRAINT "agent_activity_accounts_pkey" PRIMARY KEY ("activity_id","user_id")
+);
+
+CREATE UNIQUE INDEX "agent_keys_key_hash_key" ON "agent_keys"("key_hash");
+CREATE INDEX "agent_keys_user_id_idx" ON "agent_keys"("user_id");
+CREATE INDEX "agent_key_accounts_user_id_idx" ON "agent_key_accounts"("user_id");
+CREATE INDEX "agent_requests_user_id_state_idx" ON "agent_requests"("user_id", "state");
+CREATE INDEX "agent_requests_state_expires_at_idx" ON "agent_requests"("state", "expires_at");
+CREATE UNIQUE INDEX "agent_requests_key_id_request_id_key" ON "agent_requests"("key_id", "request_id");
+CREATE INDEX "agent_activity_key_id_created_at_idx" ON "agent_activity"("key_id", "created_at");
+CREATE INDEX "agent_activity_created_at_idx" ON "agent_activity"("created_at");
+CREATE INDEX "agent_activity_accounts_user_id_idx" ON "agent_activity_accounts"("user_id");
+CREATE INDEX "deviations_scheduled_by_agent_key_id_idx" ON "deviations"("scheduled_by_agent_key_id");
+ALTER TABLE "deviations"
+  ADD CONSTRAINT "deviations_scheduled_by_agent_key_id_fkey"
+  FOREIGN KEY ("scheduled_by_agent_key_id") REFERENCES "agent_keys"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "agent_keys"
+  ADD CONSTRAINT "agent_keys_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_key_accounts"
+  ADD CONSTRAINT "agent_key_accounts_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_key_accounts"
+  ADD CONSTRAINT "agent_key_accounts_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_requests"
+  ADD CONSTRAINT "agent_requests_decided_by_id_fkey"
+  FOREIGN KEY ("decided_by_id") REFERENCES "users"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "agent_activity"
+  ADD CONSTRAINT "agent_activity_key_id_fkey"
+  FOREIGN KEY ("key_id") REFERENCES "agent_keys"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_activity_accounts"
+  ADD CONSTRAINT "agent_activity_accounts_activity_id_fkey"
+  FOREIGN KEY ("activity_id") REFERENCES "agent_activity"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "agent_activity_accounts"
+  ADD CONSTRAINT "agent_activity_accounts_user_id_fkey"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- ---------------------------------------------------------------------------
+-- Simpler pages: pause, kept pictures, uploads, and a log row for every planned run
+-- ---------------------------------------------------------------------------
+CREATE TYPE "AutomationRunOutcome" AS ENUM ('working', 'done', 'partly', 'nothing', 'skipped', 'missed');
+CREATE TYPE "AutomationRunReason" AS ENUM ('no_images', 'waiting_for_check', 'helper_silent', 'upload_failed', 'paused', 'reconnect', 'server_off', 'interrupted', 'other');
+
+ALTER TABLE "users"
+  ADD COLUMN "posting_paused_at" TIMESTAMP(3),
+  ADD COLUMN "posting_paused_until" TIMESTAMP(3),
+  ADD COLUMN "helper_last_seen_at" TIMESTAMP(3);
+
+ALTER TABLE "deviations"
+  ADD COLUMN "automation_run_id" TEXT,
+  ADD COLUMN "upload_batch_id" TEXT,
+  ADD COLUMN "thumbnail_key" TEXT;
+
+ALTER TABLE "automations"
+  ADD COLUMN "notice" TEXT,
+  ADD COLUMN "run_now_posts" INTEGER,
+  ADD COLUMN "run_now_log_id" TEXT,
+  ALTER COLUMN "subscription_dry_run" SET DEFAULT false;
+
+ALTER TABLE "automation_execution_logs"
+  ADD COLUMN "planned_for" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN "planned_until" TIMESTAMP(3),
+  ADD COLUMN "missed_count" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN "requested_count" INTEGER,
+  ADD COLUMN "outcome" "AutomationRunOutcome",
+  ADD COLUMN "reason_code" "AutomationRunReason",
+  ADD COLUMN "is_manual" BOOLEAN NOT NULL DEFAULT false;
+
+ALTER TABLE "sale_queue"
+  ADD COLUMN "currency" TEXT NOT NULL DEFAULT 'USD',
+  ALTER COLUMN "price_preset_id" DROP NOT NULL;
+
+UPDATE "sale_queue" s
+SET "currency" = p."currency"
+FROM "price_presets" p
+WHERE p."id" = s."price_preset_id" AND p."currency" <> s."currency";
+
+-- Old runs kept only when they ran and how many posts they took.
+UPDATE "automation_execution_logs"
+SET
+  "planned_for" = "executed_at",
+  "outcome" = CASE WHEN "scheduled_count" > 0 THEN 'done' ELSE 'nothing' END::"AutomationRunOutcome",
+  "is_manual" = coalesce("triggered_by_rule_type" = 'manual_backfill', false);
+
+-- The browser helper leaves its time on the jobs it takes. Without this, one that was used
+-- before would be shown as never seen.
+UPDATE "users" u
+SET "helper_last_seen_at" = seen."at"
+FROM (
+  SELECT "user_id", max("last_attempt_at") AS "at"
+  FROM (
+    SELECT "user_id", "last_attempt_at" FROM "sale_queue"
+    UNION ALL
+    SELECT "user_id", "last_attempt_at" FROM "subscription_queue"
+  ) jobs
+  GROUP BY "user_id"
+) seen
+WHERE seen."user_id" = u."id" AND seen."at" IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- Daily numbers become times
+-- ---------------------------------------------------------------------------
+
+-- From here on the number is only on times that were made from it.
+UPDATE "automation_schedule_rules"
+SET "daily_quota" = NULL
+WHERE "type" <> 'daily_quota' AND "daily_quota" IS NOT NULL;
+
+-- The same sums as spreadDay in packages/shared/src/spread.ts: up to 12 a day between 08:00
+-- and 23:00, more than that in up to 24 times around the clock, each in the middle of its
+-- part of the day, rounded to 5 minutes.
+CREATE TEMPORARY TABLE "spread_times" ON COMMIT DROP AS
+SELECT
+  sums."rule_id",
+  sums."index",
+  lpad((sums."minutes" / 60)::text, 2, '0') || ':' || lpad((sums."minutes" % 60)::text, 2, '0')
+    AS "time",
+  sums."posts"
+FROM (
+  SELECT
+    day."rule_id",
+    part."index",
+    (2 * day."parts" * day."start" + day."length" * (2 * part."index" + 1) + 5 * day."parts")
+      / (10 * day."parts") * 5 AS "minutes",
+    (part."index" + 1) * day."count" / day."parts" - part."index" * day."count" / day."parts"
+      AS "posts"
+  FROM (
+    SELECT
+      "id" AS "rule_id",
+      "daily_quota" AS "count",
+      least("daily_quota", 24) AS "parts",
+      CASE WHEN "daily_quota" <= 12 THEN 480 ELSE 0 END AS "start",
+      CASE WHEN "daily_quota" <= 12 THEN 900 ELSE 1440 END AS "length"
+    FROM "automation_schedule_rules"
+    WHERE "type" = 'daily_quota' AND "daily_quota" >= 1
+  ) day
+  CROSS JOIN LATERAL generate_series(0, day."parts" - 1) AS part("index")
+) sums;
+
+-- Without a next run: it is planned in the future when the publisher starts.
+INSERT INTO "automation_schedule_rules" (
+  "id", "automation_id", "type", "time_of_day", "deviations_per_interval", "daily_quota",
+  "days_of_week", "priority", "enabled", "created_at", "updated_at"
+)
+SELECT
+  md5(r."id" || ':' || t."index")::uuid::text, r."automation_id", 'fixed_time', t."time",
+  t."posts", r."daily_quota", r."days_of_week", r."priority", r."enabled", r."created_at",
+  r."updated_at"
+FROM "spread_times" t
+JOIN "automation_schedule_rules" r ON r."id" = t."rule_id";
+
+UPDATE "automations" a
+SET "notice" = changed."notice"
+FROM (
+  SELECT
+    r."automation_id",
+    string_agg(
+      'Was "' || r."daily_quota" || ' a day" starting at midnight. Now '
+        || CASE
+          WHEN r."daily_quota" > 12 THEN 'spread over the whole day.'
+          WHEN r."daily_quota" = 1 THEN 'at ' || spread."first" || '.'
+          ELSE 'at ' || spread."others" || ' and ' || spread."last" || '.'
+        END,
+      ' ' ORDER BY r."priority", r."id"
+    ) || ' Change the times if you like.' AS "notice"
+  FROM "automation_schedule_rules" r
+  JOIN (
+    SELECT
+      "rule_id",
+      min("time") AS "first",
+      max("time") AS "last",
+      string_agg("time", ', ' ORDER BY "index") FILTER (WHERE "index" < "times" - 1) AS "others"
+    FROM (SELECT *, count(*) OVER (PARTITION BY "rule_id") AS "times" FROM "spread_times") numbered
+    GROUP BY "rule_id"
+  ) spread ON spread."rule_id" = r."id"
+  WHERE r."enabled"
+  GROUP BY r."automation_id"
+) changed
+WHERE changed."automation_id" = a."id";
+
+DELETE FROM "automation_schedule_rules" WHERE "type" = 'daily_quota';
+
+-- ---------------------------------------------------------------------------
+-- Automations for subscribers no longer have a practice mode
+-- ---------------------------------------------------------------------------
+
+-- One that only practised must not start to post without a click.
+UPDATE "automations"
+SET
+  "enabled" = false,
+  "notice" = coalesce("notice" || ' ', '')
+    || 'This automation only practised and never posted. It is off now. Turn it on when it should post.'
+WHERE "kind" = 'subscription' AND "subscription_dry_run";
+
+UPDATE "automations" SET "subscription_dry_run" = false WHERE "subscription_dry_run";
+
+-- ---------------------------------------------------------------------------
+-- On/off values of automations are always set
+-- ---------------------------------------------------------------------------
+
+-- "If empty" treated off as empty. So on was set on every image, and off changed nothing.
+DELETE FROM "automation_default_values"
+WHERE "apply_if_empty" AND "value" = 'false'::jsonb
+  AND "field_name" IN (
+    'isMature', 'allowComments', 'allowFreeDownload', 'isAiGenerated', 'noAi', 'addWatermark'
+  );
+UPDATE "automation_default_values"
+SET "apply_if_empty" = false
+WHERE "apply_if_empty" AND "value" = 'true'::jsonb
+  AND "field_name" IN (
+    'isMature', 'allowComments', 'allowFreeDownload', 'isAiGenerated', 'noAi', 'addWatermark'
+  );
+
+CREATE INDEX "automation_execution_logs_automation_id_planned_for_id_idx"
+  ON "automation_execution_logs"("automation_id", "planned_for", "id");
+CREATE INDEX "deviations_automation_run_id_idx" ON "deviations"("automation_run_id");
+CREATE INDEX "deviations_user_id_status_created_at_idx"
+  ON "deviations"("user_id", "status", "created_at");
+CREATE INDEX "deviations_user_id_status_actual_publish_at_idx"
+  ON "deviations"("user_id", "status", "actual_publish_at");
+CREATE INDEX "deviations_user_id_status_published_at_idx"
+  ON "deviations"("user_id", "status", "published_at");
+CREATE INDEX "deviations_user_id_upload_batch_id_idx" ON "deviations"("user_id", "upload_batch_id");
+CREATE INDEX "deviations_thumbnail_key_idx" ON "deviations"("thumbnail_key");
+-- Every list loads the files and the subscriber jobs of its posts
+CREATE INDEX "deviation_files_deviation_id_idx" ON "deviation_files"("deviation_id");
+CREATE INDEX "subscription_queue_deviation_id_idx" ON "subscription_queue"("deviation_id");
+
+ALTER TABLE "deviations"
+  ADD CONSTRAINT "deviations_automation_run_id_fkey"
+  FOREIGN KEY ("automation_run_id") REFERENCES "automation_execution_logs"("id")
   ON DELETE SET NULL ON UPDATE CASCADE;

@@ -13,10 +13,11 @@
 
 **Flow:**
 
-1. User logs in via OAuth (`/api/auth/login`)
+1. User signs in via OAuth (`POST /api/auth/start`); one session can hold several accounts
 2. Server sets session cookie
 3. Browser automatically sends cookie with each request
-4. Server validates session and loads user
+4. The request names its account in `X-Isekai-Account`; the server checks it is in the session
+   and loads that user
 
 **Cookie Details:**
 
@@ -27,7 +28,7 @@
   httpOnly: true,                   // Not accessible via JavaScript
   sameSite: "lax",                  // CSRF protection
   domain: ".yourdomain.com",        // Share across subdomains (optional)
-  maxAge: 30 * 24 * 60 * 60 * 1000 // 30 days
+  maxAge: SESSION_MAX_AGE_DAYS      // 7 days by default
 }
 ```
 
@@ -86,32 +87,16 @@ Content-Type: application/json
 
 ### Hybrid Authentication
 
-**Used By:** `/api/sale-queue` routes
+**Used By:** `/api/sale-queue` and `/api/subscription-queue`
 
-**Logic:**
+A Bearer upload key if there is one, for the account of the key only (the account header is
+ignored); otherwise the session with its account header. Browser extensions may not send the header.
 
-```typescript
-// Try session first
-if (req.session?.user) {
-  req.user = req.session.user;
-  return next();
-}
+### The account header
 
-// Fall back to API key
-const apiKey = req.headers['x-api-key'];
-if (apiKey) {
-  const user = await validateApiKey(apiKey);
-  if (user) {
-    req.user = user;
-    return next();
-  }
-}
-
-// Neither method succeeded
-return res.status(401).json({ error: 'Unauthorized' });
-```
-
-**Why?** Sale queue can be accessed by frontend (session) and background jobs (API key).
+`X-Isekai-Account: <user id>` on every session request. Missing: 400 `account_required`. Not signed
+in here: 403 `account_not_signed_in`. Answers carry `Cache-Control: no-store` and
+`Vary: X-Isekai-Account`.
 
 ---
 
@@ -274,27 +259,9 @@ Access-Control-Max-Age: 86400  // 24 hours
 
 ### Middleware Configuration
 
-**Schedule Rate Limit:**
-
-```typescript
-// Applied to /api/deviations/:id/schedule
-const scheduleRateLimit = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 10, // 10 requests per minute
-  message: 'Too many schedule requests. Try again later.',
-});
-```
-
-**Batch Rate Limit:**
-
-```typescript
-// Applied to batch operations
-const batchRateLimit = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 5, // 5 requests per minute
-  message: 'Too many batch requests. Try again later.',
-});
-```
+`middleware/rate-limit.ts`: `limitPosts` (600 posts scheduled or published per minute and account,
+counted by posts, in Redis), the ComfyUI upload limits, 10 new upload keys an hour, and the limit
+for wrong agent keys. Agents also have per-key limits (`lib/agent-access.ts`).
 
 ### Rate Limit Response
 
@@ -306,8 +273,8 @@ Content-Type: application/json
 Retry-After: 60
 
 {
-  "error": "Too many requests. Try again later.",
-  "retryAfter": 60
+  "error": "Too Many Requests",
+  "message": "Too many scheduling requests. Try again in a minute."
 }
 ```
 

@@ -28,7 +28,7 @@ import { afterCommit } from './after-commit.js';
 import { CACHE_PREFIX, CACHE_VERSION, CacheNamespace } from './cache-keys.js';
 import { logger } from './logger.js';
 import { RedisClientManager } from './redis-client.js';
-import { endUserSessions } from './session-store.js';
+import { removeFromAllSessions } from './session-accounts.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -101,6 +101,17 @@ async function deleteUserRecords(tx: Tx, userId: string): Promise<number> {
   await tx.noteTemplate.deleteMany(owned);
   await tx.template.deleteMany(owned);
   await tx.apiKey.deleteMany(owned);
+
+  // Their own agent keys with all that hangs on them, then what other keys did to this account.
+  // A logged call goes if it touched no other account.
+  await tx.agentKey.deleteMany(owned);
+  await tx.agentRequest.deleteMany(owned);
+  await tx.agentActivity.deleteMany({
+    where: { accounts: { some: { userId }, every: { userId } } },
+  });
+  await tx.agentActivityAccount.deleteMany(owned);
+  await tx.agentKeyAccount.deleteMany(owned);
+
   await tx.adminRole.deleteMany(owned);
 
   await tx.user.delete({ where: { id: userId } });
@@ -212,8 +223,8 @@ export async function removeMember(
       if (await cancelGenerationRun(id).catch(() => false)) jobsCancelled++;
     }
   });
-  await afterCommit('end the sessions of a removed member', async () => {
-    if (sessionStore) await endUserSessions(sessionStore, userId);
+  await afterCommit('sign out a removed member everywhere', async () => {
+    if (sessionStore) await removeFromAllSessions(sessionStore, userId);
   });
   const cacheKeysDeleted =
     (await afterCommit('clear the cache of a removed member', () => clearUserRedisCache(userId))) ??

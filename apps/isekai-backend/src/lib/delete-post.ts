@@ -42,13 +42,15 @@ export async function deletePost(
   if (mayBeLive(deviation.files) && !isWarned) {
     throw new AppError(
       409,
-      'This post may already be live on DeviantArt. Check it first: deleting it also deletes the original image.'
+      'This post may already be live on DeviantArt. Check it first: deleting it also deletes the original image.',
+      { code: 'may_be_live' }
     );
   }
   if (isBeingPublished(deviation)) {
     throw new AppError(
       409,
-      'This post is being published right now, so it cannot be deleted. Try again in a few minutes.'
+      'This post is being published right now, so it cannot be deleted. Try again in a few minutes.',
+      { code: 'being_published' }
     );
   }
 
@@ -62,7 +64,9 @@ export async function deletePost(
     })
   );
   if (deleted.postIds.length === 0) {
-    throw new AppError(409, 'This post changed or started publishing. Refresh and try again.');
+    throw new AppError(409, 'This post changed just now. Look at it again.', {
+      code: 'changed',
+    });
   }
 
   // Last, because the post would lose its job if it could not be deleted. A job that stays
@@ -72,12 +76,4 @@ export async function deletePost(
       cancelScheduledDeviation(deviation.id)
     );
   }
-}
-
-/** Delete for a batch, where nobody was warned about single posts. */
-export async function deleteRestingPost(deviation: DeviationWithFiles): Promise<void> {
-  if (deviation.status !== 'draft' && deviation.status !== 'failed') {
-    throw new AppError(400, 'Only drafts and failed posts can be deleted here');
-  }
-  await deletePost(deviation);
 }

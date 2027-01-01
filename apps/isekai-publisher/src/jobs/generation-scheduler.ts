@@ -13,7 +13,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import * as dateFnsTz from 'date-fns-tz';
+import {
+  ComfyUnreachableError,
+  checkComfyServer,
+  finishGenerationRun,
+  readComfyJson,
+  recordComfyAnswer,
+  recordComfyFailure,
+  savedNextRun,
+} from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
+import { firstRun, planRun } from '@isekai/shared/schedule';
+import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
@@ -24,19 +35,11 @@ export { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
 const ORPHANED_PROMPT_GRACE_MS = 30_000;
-const DAY_NAMES = [
-  'sunday',
-  'monday',
-  'tuesday',
-  'wednesday',
-  'thursday',
-  'friday',
-  'saturday',
-] as const;
+/** Tries of one run that ComfyUI loses by restarting. The workflow may be what crashes it. */
+const MAX_TRIES_AFTER_RESTART = 3;
 
 type ScheduledRecipe = GenerationRecipe & {
   connection: { enabled: boolean };
-  user: { timezone: string };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,57 +79,82 @@ export function isInventoryCheckDue(
   return now.getTime() - lastCheckedAt.getTime() >= checkIntervalMinutes * 60_000;
 }
 
-export function isScheduledNow(
-  scheduleTime: string | null,
-  daysOfWeek: unknown,
-  timezone: string,
-  now: Date,
-  lastTriggeredAt: Date | null
-): boolean {
-  if (!scheduleTime) return false;
-  const localNow = dateFnsTz.toZonedTime(now, timezone);
-  const currentDay = DAY_NAMES[localNow.getDay()];
-  const configuredDays = Array.isArray(daysOfWeek) ? daysOfWeek : DAY_NAMES;
-  if (!configuredDays.includes(currentDay)) return false;
+/** The daily schedule of a generator, as a schedule rule. */
+function scheduleOf(recipe: GenerationRecipe) {
+  return {
+    type: 'fixed_time',
+    timeOfDay: recipe.scheduleTime,
+    daysOfWeek: recipe.daysOfWeek,
+  };
+}
 
-  if (lastTriggeredAt) {
-    const lastLocal = dateFnsTz.toZonedTime(lastTriggeredAt, timezone);
-    if (
-      lastLocal.getFullYear() === localNow.getFullYear() &&
-      lastLocal.getMonth() === localNow.getMonth() &&
-      lastLocal.getDate() === localNow.getDate()
-    ) {
-      return false;
-    }
+/** Move a generator to its next planned run. Only one publisher can do it for each run. */
+async function saveNextRun(
+  db: Prisma.TransactionClient,
+  recipe: GenerationRecipe,
+  nextRunAt: Date | null
+): Promise<boolean> {
+  const { scheduleTime, nextRunAt: planned, nextRunTimezone } = recipe;
+  const saved = await db.generationRecipe.updateMany({
+    // Not if it was edited since it was read
+    where: { id: recipe.id, enabled: true, scheduleTime, nextRunAt: planned, nextRunTimezone },
+    data: { nextRunAt, nextRunTimezone: serverTimeZone() },
+  });
+  return saved.count > 0;
+}
+
+interface DueRun {
+  /** The run after this one */
+  next: Date | null;
+}
+
+/** The planned run of a generator if it is due now. */
+async function dueRun(recipe: GenerationRecipe, now: Date): Promise<DueRun | undefined> {
+  const timeZone = serverTimeZone();
+  const planned = savedNextRun(recipe, timeZone);
+  if (!planned) {
+    // New to this timezone: keep the hour, and run nothing now
+    const lastZone = recipe.nextRunTimezone ?? 'UTC';
+    const last = recipe.lastTriggeredAt && {
+      at: planRun(scheduleOf(recipe), new Date(0), recipe.lastTriggeredAt, lastZone).slot,
+      timeZone: lastZone,
+    };
+    await saveNextRun(prisma, recipe, firstRun(scheduleOf(recipe), now, timeZone, last));
+    return undefined;
   }
+  if (planned > now) return undefined;
 
-  const [hour, minute] = scheduleTime.split(':').map(Number);
-  const minutesSinceTarget =
-    localNow.getHours() * 60 + localNow.getMinutes() - (hour * 60 + minute);
-  return minutesSinceTarget >= 0 && minutesSinceTarget < 7;
+  const { isDue, next } = planRun(scheduleOf(recipe), planned, now, timeZone);
+  if (isDue) return { next };
+  await saveNextRun(prisma, recipe, next);
+  return undefined;
 }
 
 async function createRuns(
   recipe: ScheduledRecipe,
   quantity: number,
   now: Date,
-  trigger: 'inventory' | 'scheduled'
+  trigger: 'inventory' | 'scheduled',
+  due?: DueRun
 ): Promise<void> {
   const ids = Array.from({ length: quantity }, () => randomUUID());
   const created = await prisma.$transaction(async (tx) => {
     // The API and scheduler share this row lock, so only one trigger batch can
     // be active for a generator even when their checks happen concurrently.
-    await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT "id"
+    const [locked] = await tx.$queryRaw<Array<{ paused_at: Date | null }>>`
+      SELECT "paused_at"
       FROM "generation_recipes"
       WHERE "id" = ${recipe.id}
       FOR UPDATE
     `;
+    if (!locked || locked.paused_at) return false;
 
     const activeRuns = await tx.generationRun.count({
       where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
     });
+    // A planned run stays due until the active batch has finished
     if (activeRuns > 0) return false;
+    if (due && !(await saveNextRun(tx, recipe, due.next))) return false;
 
     await tx.generationWorkflow.createMany({
       data: [
@@ -164,6 +192,10 @@ async function createRuns(
 
 async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> {
   const isScheduled = recipe.triggerMode.startsWith('scheduled_');
+  const due = isScheduled ? await dueRun(recipe, now) : undefined;
+  if (isScheduled && !due) return;
+  // A scheduled generator keeps its slot; its runs wait in the queue instead
+  if (!isScheduled && recipe.nextAttemptAt && recipe.nextAttemptAt > now) return;
   if (
     !isScheduled &&
     !isInventoryCheckDue(recipe.cooldownMinutes, now, recipe.lastEvaluationLock)
@@ -187,21 +219,9 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
   if (lock.count === 0) return;
 
   try {
-    if (
-      isScheduled &&
-      !isScheduledNow(
-        recipe.scheduleTime,
-        recipe.daysOfWeek,
-        recipe.user.timezone,
-        now,
-        recipe.lastTriggeredAt
-      )
-    ) {
-      return;
-    }
     if (recipe.triggerMode === 'scheduled_batch') {
       const quantity = recipe.scheduledQuantity;
-      if (quantity > 0) await createRuns(recipe, quantity, now, 'scheduled');
+      if (quantity > 0) await createRuns(recipe, quantity, now, 'scheduled', due);
       return;
     }
 
@@ -232,8 +252,11 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
         recipe,
         quantity,
         now,
-        recipe.triggerMode === 'inventory' ? 'inventory' : 'scheduled'
+        recipe.triggerMode === 'inventory' ? 'inventory' : 'scheduled',
+        due
       );
+    } else if (due && activeRuns === 0) {
+      await saveNextRun(prisma, recipe, due.next); // There are enough drafts
     }
   } finally {
     await prisma.generationRecipe.updateMany({
@@ -254,7 +277,7 @@ async function recoverQueuedRuns(): Promise<void> {
     try {
       await queueGenerationRun(run.id);
     } catch (error) {
-      console.error(`[Generation] Could not recover queued run ${run.id}:`, error);
+      logFailure(`[Generation] Could not recover queued run ${run.id}:`, error);
     }
   }
 }
@@ -264,10 +287,12 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
     where: { status: 'submitted', comfyPromptId: { not: null } },
     select: {
       id: true,
+      recipeId: true,
+      attempt: true,
       comfyPromptId: true,
       submittedAt: true,
       storedWorkflow: { select: { workflow: true } },
-      recipe: { select: { connection: { select: { baseUrl: true } } } },
+      recipe: { select: { timeoutMinutes: true, connection: { select: { baseUrl: true } } } },
     },
     orderBy: { submittedAt: 'asc' },
     take: 100,
@@ -275,82 +300,179 @@ export async function reconcileSubmittedRuns(now: Date): Promise<void> {
 
   for (const run of runs) {
     if (!run.comfyPromptId) continue;
+    const { timeoutMinutes, connection } = run.recipe;
+    const { baseUrl } = connection;
+    const waitedMs = run.submittedAt ? now.getTime() - run.submittedAt.getTime() : 0;
+    const isOverdue = waitedMs >= timeoutMinutes * 60_000;
+    const finish = (outcome: Parameters<typeof finishGenerationRun>[2]) =>
+      prisma.$transaction((tx) =>
+        finishGenerationRun(
+          tx,
+          {
+            id: run.id,
+            recipeId: run.recipeId,
+            where: { status: 'submitted', comfyPromptId: run.comfyPromptId },
+          },
+          outcome,
+          { now }
+        )
+      );
+
     try {
-      const [historyResponse, queueResponse] = await Promise.all([
-        fetch(`${run.recipe.connection.baseUrl}/history/${encodeURIComponent(run.comfyPromptId)}`, {
-          signal: AbortSignal.timeout(5000),
-        }),
-        fetch(`${run.recipe.connection.baseUrl}/queue`, {
-          signal: AbortSignal.timeout(5000),
-        }),
-      ]);
-      if (!historyResponse.ok || !queueResponse.ok) continue;
-
-      const [history, queue] = await Promise.all([historyResponse.json(), queueResponse.json()]);
-      const outcome = readComfyHistoryOutcome(history, run.comfyPromptId);
-      if (!outcome) {
-        const isPastGracePeriod =
-          run.submittedAt !== null &&
-          now.getTime() - run.submittedAt.getTime() >= ORPHANED_PROMPT_GRACE_MS;
-        if (!isPastGracePeriod || findPromptInComfyQueue(queue, run.comfyPromptId) !== false) {
-          continue;
-        }
-
-        const canRetryIdempotently = countIsekaiUploadNodes(run.storedWorkflow.workflow) === 1;
-        const updated = await prisma.generationRun.updateMany({
-          where: { id: run.id, status: 'submitted', comfyPromptId: run.comfyPromptId },
-          data: canRetryIdempotently
-            ? {
-                status: 'queued',
-                comfyPromptId: null,
-                submittedAt: null,
-                completedAt: null,
-                errorMessage: null,
-              }
-            : {
-                status: 'failed',
-                completedAt: now,
-                errorMessage:
-                  'ComfyUI restarted before completion; retry manually after checking for partial uploads.',
-              },
-        });
-
-        if (updated.count > 0) {
-          if (canRetryIdempotently) {
-            await queueGenerationRun(run.id);
-            console.warn(`[Generation] Retrying orphaned prompt ${run.id} after ComfyUI restart`);
-          } else {
-            console.error(
-              `[Generation] Failed orphaned multi-upload prompt ${run.id} after ComfyUI restart`
-            );
-          }
+      let history: unknown;
+      let queue: unknown;
+      try {
+        [history, queue] = await Promise.all([
+          readComfyJson(baseUrl, `/history/${encodeURIComponent(run.comfyPromptId)}`),
+          readComfyJson(baseUrl, '/queue'),
+        ]);
+      } catch (error) {
+        if (!(error instanceof ComfyUnreachableError)) throw error;
+        await recordComfyFailure(prisma, baseUrl, error.message, now);
+        if (isOverdue) {
+          await finish({
+            status: 'timed_out',
+            errorMessage: `ComfyUI stopped answering before this run finished: ${error.message}`,
+            countsAsFailure: false,
+          });
         }
         continue;
       }
+      await recordComfyAnswer(prisma, baseUrl, now);
 
-      await prisma.generationRun.updateMany({
-        where: { id: run.id, status: 'submitted' },
-        data:
-          outcome.status === 'completed'
-            ? { status: 'completed', completedAt: now, errorMessage: null }
-            : { status: 'failed', completedAt: now, errorMessage: outcome.errorMessage },
+      const outcome = readComfyHistoryOutcome(history, run.comfyPromptId);
+      if (outcome) {
+        await finish(
+          outcome.status === 'completed' ? outcome : { ...outcome, countsAsFailure: true }
+        );
+        continue;
+      }
+
+      if (findPromptInComfyQueue(queue, run.comfyPromptId) !== false) {
+        if (isOverdue) {
+          await finish({
+            status: 'timed_out',
+            errorMessage: `ComfyUI did not finish this run within ${timeoutMinutes} minutes`,
+            countsAsFailure: true,
+          });
+        }
+        continue;
+      }
+      if (!run.submittedAt || waitedMs < ORPHANED_PROMPT_GRACE_MS) continue;
+
+      if (countIsekaiUploadNodes(run.storedWorkflow.workflow) !== 1) {
+        await finish({
+          status: 'failed',
+          errorMessage:
+            'ComfyUI restarted before completion; retry manually after checking for partial uploads.',
+          countsAsFailure: true,
+        });
+        console.error(
+          `[Generation] Failed orphaned multi-upload prompt ${run.id} after ComfyUI restart`
+        );
+        continue;
+      }
+      if (run.attempt >= MAX_TRIES_AFTER_RESTART) {
+        await finish({
+          status: 'failed',
+          errorMessage: `ComfyUI restarted before this run finished, ${run.attempt} tries in a row`,
+          countsAsFailure: true,
+        });
+        continue;
+      }
+
+      const requeued = await prisma.generationRun.updateMany({
+        where: { id: run.id, status: 'submitted', comfyPromptId: run.comfyPromptId },
+        data: {
+          status: 'queued',
+          attempt: { increment: 1 },
+          comfyPromptId: null,
+          submittedAt: null,
+          completedAt: null,
+          errorMessage: null,
+        },
       });
+      if (requeued.count > 0) {
+        await queueGenerationRun(run.id);
+        console.warn(`[Generation] Retrying orphaned prompt ${run.id} after ComfyUI restart`);
+      }
     } catch (error) {
-      console.error(`[Generation] Could not reconcile submitted run ${run.id}:`, error);
+      logFailure(`[Generation] Could not reconcile submitted run ${run.id}:`, error);
     }
   }
 }
 
+/**
+ * End queued runs whose server has been offline for the generator's time limit, so that they
+ * do not all start when it returns. Runs that only wait for their turn have no limit.
+ */
+export async function endRunsOfOfflineServers(now: Date): Promise<void> {
+  const runs = await prisma.generationRun.findMany({
+    where: { status: 'queued', recipe: { connection: { unreachableSince: { not: null } } } },
+    select: {
+      id: true,
+      recipeId: true,
+      createdAt: true,
+      recipe: {
+        select: {
+          timeoutMinutes: true,
+          connection: { select: { baseUrl: true, unreachableSince: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  const answers = new Map<string, string | null>();
+
+  for (const run of runs) {
+    const { timeoutMinutes, connection } = run.recipe;
+    if (!connection.unreachableSince) continue;
+    const waitingSince = Math.max(run.createdAt.getTime(), connection.unreachableSince.getTime());
+    if (now.getTime() - waitingSince < timeoutMinutes * 60_000) continue;
+
+    // The saved state can be old if the publisher was stopped, so ask once more
+    if (!answers.has(connection.baseUrl)) {
+      answers.set(connection.baseUrl, await checkComfyServer(prisma, connection.baseUrl, now));
+    }
+    const reason = answers.get(connection.baseUrl);
+    if (!reason) continue;
+    await prisma.$transaction((tx) =>
+      finishGenerationRun(
+        tx,
+        { id: run.id, recipeId: run.recipeId, where: { status: 'queued' } },
+        {
+          status: 'timed_out',
+          errorMessage: `ComfyUI was offline for ${timeoutMinutes} minutes, so this run was not started: ${reason}`,
+          countsAsFailure: false,
+        },
+        { now }
+      )
+    );
+  }
+}
+
+/** Save for every server in use whether it answers, once for all accounts that share it. */
+export async function checkComfyServers(now: Date): Promise<void> {
+  const servers = await prisma.comfyConnection.findMany({
+    where: { enabled: true },
+    distinct: ['baseUrl'],
+    select: { baseUrl: true },
+  });
+  await Promise.all(servers.map(({ baseUrl }) => checkComfyServer(prisma, baseUrl, now)));
+}
+
 export async function runGenerationScheduler(now = new Date()): Promise<void> {
+  await checkComfyServers(now);
   const recipes = await prisma.generationRecipe.findMany({
     where: {
       enabled: true,
       triggerMode: { not: 'manual' },
-      connection: { enabled: true },
+      pausedAt: null,
+      // While the server is offline nothing is created, so nothing piles up
+      connection: { enabled: true, unreachableSince: null },
     },
     include: {
       connection: { select: { enabled: true } },
-      user: { select: { timezone: true } },
     },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });
@@ -359,7 +481,7 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
     try {
       await processRecipe(recipe, now);
     } catch (error) {
-      console.error(`[Generation] Failed to evaluate ${recipe.id}:`, error);
+      logFailure(`[Generation] Failed to evaluate ${recipe.id}:`, error);
     }
   }
 }
@@ -367,6 +489,7 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
 export async function runGenerationMonitor(now = new Date()): Promise<void> {
   await recoverQueuedRuns();
   await reconcileSubmittedRuns(now);
+  await endRunsOfOfflineServers(now);
 }
 
 export function startGenerationScheduler(): void {

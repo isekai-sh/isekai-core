@@ -18,7 +18,7 @@
 
 ```
 Steps to Reproduce:
-1. Navigate to /automation
+1. Navigate to /automations
 2. Click "Create Automation"
 3. Add schedule rule with time range 23:00-01:00
 4. Save automation
@@ -88,7 +88,7 @@ LRANGE bull:deviation-publisher:wait 0 -1
 
 - Issue: Time calculations incorrect
 - Location: Auto-scheduler, time range evaluation
-- Fix: Use `date-fns-tz` with user timezone
+- Fix: Use `@isekai/shared/schedule` with the server's timezone (`TZ`)
 
 ### 4. State Synchronization
 

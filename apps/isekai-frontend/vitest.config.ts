@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+// The app must show server time in any browser, so test with a zone that no test uses as the server's
+process.env.TZ = 'America/Los_Angeles';
+
 export default defineConfig({
   plugins: [react()],
   test: {
@@ -24,19 +27,15 @@ export default defineConfig({
         'src/**/*.test.{js,ts}',
         'src/test-helpers/**',
         'src/**/*.d.ts',
-        'src/lib/api.ts', // Exclude API client (just HTTP calls, no business logic)
+        'src/lib/api/**', // Only HTTP calls
         'src/lib/env.ts', // Exclude env validation (mostly error logging, hard to test)
         'src/stores/**/*.ts', // Will add tests with mocked APIs
         'src/hooks/use-mobile.tsx', // Will add tests with mocked matchMedia
-        'src/hooks/useReviewCount.ts', // Will add tests with mocked API
         'src/hooks/use-toast.ts', // Reducer tested, exclude React hook wrapper
         'src/components/ui/**/*', // Exclude shadcn/ui components (third-party)
         'src/components/**/*Dialog.tsx', // Exclude dialog components (primarily Radix UI wrappers)
         'src/components/**/*Selector.tsx', // Exclude selector components (primarily Radix UI wrappers)
         'src/components/login-form.tsx', // Simple form, minimal logic
-        'src/components/nav-*.tsx', // Exclude nav components (Sidebar UI wrappers)
-        'src/components/app-sidebar.tsx', // Exclude sidebar (UI wrapper)
-        'src/components/site-header.tsx', // Exclude header (UI wrapper)
         'dist/**',
       ],
       thresholds: {

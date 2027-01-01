@@ -994,6 +994,18 @@ describe('deviantart', () => {
 
         expect(body).toContain('allow_free_download=true');
       });
+
+      it('sets a private copy back to the original size', async () => {
+        const { uploadToStash } = await import('./deviantart');
+        mockFetch.mockResolvedValue({ ok: true, json: async () => ({ itemid: '9' }) } as Response);
+        const sizeSent = async (itemId?: string) => {
+          await uploadToStash(mockFile, mockDeviation, 'token', itemId);
+          return (mockFetch.mock.lastCall![1]!.body as FormData).get('display_resolution');
+        };
+
+        expect(await sizeSent('9')).toBe('0');
+        expect(await sizeSent()).toBeNull();
+      });
     });
 
     describe('error handling', () => {

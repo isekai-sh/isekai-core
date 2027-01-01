@@ -32,10 +32,16 @@ function createHarness(overrides: Record<string, unknown> = {}) {
 
   const updateMany = vi.fn(async ({ where, data }: any) => {
     if (where.id !== state.id) return { count: 0 };
-    if (where.credentialVersion !== undefined && where.credentialVersion !== state.credentialVersion) {
+    if (
+      where.credentialVersion !== undefined &&
+      where.credentialVersion !== state.credentialVersion
+    ) {
       return { count: 0 };
     }
-    if (where.refreshLeaseOwner !== undefined && where.refreshLeaseOwner !== state.refreshLeaseOwner) {
+    if (
+      where.refreshLeaseOwner !== undefined &&
+      where.refreshLeaseOwner !== state.refreshLeaseOwner
+    ) {
       return { count: 0 };
     }
     if (data.refreshLeaseOwner && state.refreshLeaseOwner) return { count: 0 };
@@ -73,9 +79,9 @@ describe('getDeviantArtAccessToken', () => {
     const { prisma } = createHarness({ tokenExpiresAt: new Date(Date.now() + 600_000) });
     const fetchImpl = vi.fn();
 
-    await expect(getDeviantArtAccessToken('user-1', options(prisma, fetchImpl as any))).resolves.toBe(
-      'old-access'
-    );
+    await expect(
+      getDeviantArtAccessToken('user-1', options(prisma, fetchImpl as any))
+    ).resolves.toBe('old-access');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -84,7 +90,11 @@ describe('getDeviantArtAccessToken', () => {
     const fetchImpl = vi.fn(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       return new Response(
-        JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }),
+        JSON.stringify({
+          access_token: 'new-access',
+          refresh_token: 'new-refresh',
+          expires_in: 3600,
+        }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     });
@@ -104,11 +114,15 @@ describe('getDeviantArtAccessToken', () => {
 
   it('marks only a provider-confirmed invalid refresh credential for reconnect', async () => {
     const { prisma, state } = createHarness();
-    const fetchImpl = vi.fn(async () =>
-      new Response(
-        JSON.stringify({ error: 'invalid_request', error_description: 'The refresh_token is invalid.' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      )
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: 'invalid_request',
+            error_description: 'The refresh_token is invalid.',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )
     );
 
     await expect(
@@ -120,11 +134,12 @@ describe('getDeviantArtAccessToken', () => {
 
   it('does not blame an account when application credentials are rejected', async () => {
     const { prisma, state } = createHarness();
-    const fetchImpl = vi.fn(async () =>
-      new Response(JSON.stringify({ error: 'invalid_client' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      })
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'invalid_client' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })
     );
 
     await expect(
@@ -136,11 +151,12 @@ describe('getDeviantArtAccessToken', () => {
 
   it('preserves stored credentials on an incomplete success response', async () => {
     const { prisma, state } = createHarness();
-    const fetchImpl = vi.fn(async () =>
-      new Response(JSON.stringify({ access_token: 'new-access', expires_in: 3600 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ access_token: 'new-access', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
     );
 
     await expect(

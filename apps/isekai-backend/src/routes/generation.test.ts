@@ -30,6 +30,7 @@ vi.mock('../db/index.js', () => ({
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
     },
     generationRecipe: {
@@ -46,6 +47,8 @@ vi.mock('../db/index.js', () => ({
       findFirst: vi.fn(),
       createMany: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       count: vi.fn(),
     },
     deviation: { count: vi.fn() },
@@ -186,6 +189,7 @@ describe('generation routes', () => {
       where: { id: 'connection-1', userId: 'user-1' },
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
     const body = (response.json as any).mock.calls[0][0];
     expect(body.report).toMatchObject({
       connectionId: 'connection-1',
@@ -326,6 +330,24 @@ describe('generation routes', () => {
       cooldownMinutes: 7,
     });
     expect(response.status).toHaveBeenCalledWith(201);
+  });
+
+  it('refuses a number of images that would fill the memory', async () => {
+    const call = (path: string, body: object) =>
+      callRoute(
+        'POST',
+        path,
+        createMockRequest({ user: { id: 'user-1' } as any, params: { id: 'recipe-1' }, body }),
+        createMockResponse()
+      );
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue({
+      id: 'recipe-1',
+      connection: { enabled: true, unreachableSince: null },
+    });
+    await expect(call('/recipes/:id/run', { quantity: 10_001 })).rejects.toThrow('10000');
+    for (const field of ['scheduledQuantity', 'targetStock']) {
+      await expect(call('/recipes', { ...baseRecipeInput, [field]: 1e9 })).rejects.toThrow('10000');
+    }
   });
 
   it('creates immutable run snapshots for manual generation', async () => {
@@ -513,6 +535,7 @@ describe('generation routes', () => {
     await callRoute('GET', '/runs/:id/report', request, response);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       `http://10.0.0.5:8188/history/${promptId}`,
@@ -564,6 +587,151 @@ describe('generation routes', () => {
     expect((response.json as any).mock.calls[0][0].report).toMatchObject({
       state: 'failed',
       events: [{ type: 'failed', message: 'Upload node rejected an input' }],
+    });
+  });
+
+  describe('failures', () => {
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const offline = {
+      id: 'connection-1',
+      baseUrl: 'http://gpu.test:8188',
+      enabled: true,
+      unreachableSince: now,
+    };
+    const recipe = {
+      id: 'recipe-1',
+      userId: 'user-1',
+      workflow,
+      workflowHash: 'saved',
+      triggerMode: 'inventory',
+      connectionId: baseRecipeInput.connectionId,
+      connection: { ...offline, unreachableSince: null, createdAt: now, updatedAt: now },
+      lastTriggeredAt: null,
+      lastEvaluationLock: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const failedRun = {
+      id: 'run-1',
+      recipeId: 'recipe-1',
+      status: 'failed',
+      attempt: 1,
+      submittedAt: null,
+      completedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      recipe: { connection: recipe.connection },
+    };
+    const call = async (method: string, path: string, body: unknown = {}) => {
+      const response = createMockResponse();
+      const request = createMockRequest({
+        user: { id: 'user-1' } as any,
+        params: { id: 'some-id' },
+        body,
+      });
+      await callRoute(method, path, request, response);
+      return response;
+    };
+
+    beforeEach(() => {
+      (prisma.generationRecipe.findFirst as any).mockResolvedValue(recipe);
+      (prisma.generationRecipe.update as any).mockResolvedValue(recipe);
+      (prisma.generationRun.findFirst as any).mockResolvedValue(failedRun);
+      (prisma.generationRun.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.generationRun.findUniqueOrThrow as any).mockResolvedValue(failedRun);
+      (prisma.comfyConnection.findFirst as any).mockResolvedValue(recipe.connection);
+      (prisma.comfyConnection.updateMany as any).mockResolvedValue({ count: 1 });
+    });
+
+    it('counts up the attempt of a retried run, so it gets a new prompt id', async () => {
+      const response = await call('POST', '/runs/:id/retry');
+      expect(prisma.generationRun.updateMany).toHaveBeenCalledWith({
+        where: { id: 'run-1', status: 'failed', attempt: 1 },
+        data: expect.objectContaining({
+          status: 'queued',
+          attempt: { increment: 1 },
+          comfyPromptId: null,
+        }),
+      });
+      expect(queueGenerationRunNonFatal).toHaveBeenCalledWith('run-1');
+      expect(response.status).toHaveBeenCalledWith(202);
+    });
+
+    it('retries a run once when two requests arrive together', async () => {
+      (prisma.generationRun.updateMany as any).mockResolvedValue({ count: 0 });
+      await expect(call('POST', '/runs/:id/retry')).rejects.toMatchObject({ statusCode: 409 });
+      expect(queueGenerationRunNonFatal).not.toHaveBeenCalled();
+    });
+
+    it('queues nothing while ComfyUI is offline', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+      (prisma.generationRecipe.findFirst as any).mockResolvedValue({
+        ...recipe,
+        connection: offline,
+      });
+      (prisma.generationRun.findFirst as any).mockResolvedValue({
+        ...failedRun,
+        recipe: { connection: offline },
+      });
+      const refused = { statusCode: 409, message: expect.stringContaining('ComfyUI is offline') };
+      await expect(call('POST', '/recipes/:id/run')).rejects.toMatchObject(refused);
+      await expect(call('POST', '/runs/:id/retry')).rejects.toMatchObject(refused);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('resumes a paused generator with a clean count', async () => {
+      await call('POST', '/recipes/:id/resume');
+      expect(prisma.generationRecipe.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { pausedAt: null, pauseReason: null, consecutiveFailures: 0, nextAttemptAt: null },
+        })
+      );
+    });
+
+    it('keeps the saved workflow when an update leaves it out', async () => {
+      const { workflow: _workflow, ...withoutWorkflow } = baseRecipeInput;
+      await call('PUT', '/recipes/:id', withoutWorkflow);
+      const { data } = (prisma.generationRecipe.update as any).mock.calls[0][0];
+      expect(data).not.toHaveProperty('workflow');
+      expect(data).not.toHaveProperty('workflowHash');
+      expect(data.workflowVersion).toBeUndefined();
+    });
+
+    it('starts the count again when the workflow changes, and leaves the pause', async () => {
+      (prisma.generationRecipe.findFirst as any).mockResolvedValue({
+        ...recipe,
+        triggerMode: 'scheduled_batch',
+      });
+      await call('PUT', '/recipes/:id', {
+        ...baseRecipeInput,
+        triggerMode: 'scheduled_batch',
+        scheduleTime: '09:00',
+      });
+      const { data } = (prisma.generationRecipe.update as any).mock.calls[0][0];
+      expect(data).toMatchObject({ consecutiveFailures: 0, nextAttemptAt: null });
+      expect(data).not.toHaveProperty('pausedAt');
+    });
+
+    it('leaves the workflows out of the list and returns one with its generator', async () => {
+      (prisma.generationRecipe.findMany as any).mockResolvedValue([]);
+      await call('GET', '/recipes');
+      expect((prisma.generationRecipe.findMany as any).mock.calls[0][0].omit).toEqual({
+        workflow: true,
+      });
+      const response = await call('GET', '/recipes/:id');
+      expect((response.json as any).mock.calls[0][0].recipe.workflow).toEqual(workflow);
+    });
+
+    it('saves the result of a connection test', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 500 })));
+      await expect(call('POST', '/connections/:id/test')).rejects.toMatchObject({
+        statusCode: 502,
+      });
+      expect(prisma.comfyConnection.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ lastError: 'ComfyUI returned HTTP 500' }),
+        })
+      );
     });
   });
 });

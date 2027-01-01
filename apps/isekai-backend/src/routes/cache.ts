@@ -19,8 +19,12 @@ import { Router } from 'express';
 import { CacheStats } from '../lib/cache-stats.js';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { RedisCache } from '../lib/redis-cache.js';
+import { requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
+
+// The cache holds data of every account
+router.use(requireAdmin);
 
 /**
  * GET /cache/stats - Get detailed cache statistics
@@ -92,6 +96,10 @@ router.post('/invalidate', async (req, res) => {
 
     if (!pattern || typeof pattern !== 'string') {
       return res.status(400).json({ error: 'Pattern is required' });
+    }
+    // Redis also holds the logins and the jobs that publish
+    if (!/^(isekai|browse):/.test(pattern)) {
+      return res.status(400).json({ error: 'Only keys of the cache: isekai:... or browse:...' });
     }
 
     const deletedCount = await RedisCache.invalidate(pattern);

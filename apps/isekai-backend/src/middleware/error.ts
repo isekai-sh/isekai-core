@@ -16,54 +16,102 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { DeviantArtTokenError } from '@isekai/shared';
 import { isRedisUnavailable } from '@isekai/shared/redis';
+import { reportDatabaseOutage } from '@isekai/shared/service';
+import type { ApiErrorCode, AutomationRow, PostDetail } from '@isekai/shared/api';
 import { ZodError } from 'zod';
 import { describeValidationError } from '../lib/validation-error.js';
 
+/** What goes into the answer next to `error` and `message`. */
+export interface ErrorDetails {
+  code?: ApiErrorCode;
+  /** What is wrong, by the path of the field */
+  fields?: Record<string, string>;
+  /** With `other_account` */
+  accountId?: string;
+  /** With `changed`: the current version */
+  post?: PostDetail;
+  automation?: AutomationRow;
+  /** Sent as Retry-After */
+  retryAfterSeconds?: number;
+  upgradeRequired?: boolean;
+}
+
 export class AppError extends Error {
+  readonly details: ErrorDetails;
+
   constructor(
     public statusCode: number,
     message: string,
-    public upgradeRequired?: boolean
+    details: ErrorDetails | boolean = {}
   ) {
     super(message);
     this.name = 'AppError';
+    this.details = typeof details === 'boolean' ? { upgradeRequired: details } : details;
+  }
+
+  get code(): ApiErrorCode | undefined {
+    return this.details.code;
+  }
+
+  get upgradeRequired(): boolean | undefined {
+    return this.details.upgradeRequired;
   }
 }
+
+const RETRY_AFTER_SECONDS = 10;
 
 /** Something the request needs is down. Trying the same request again later works. */
 export class ServiceUnavailableError extends AppError {
   constructor() {
-    super(503, 'Isekai cannot reach a service it needs right now. Please try again in a minute.');
+    super(503, 'Isekai cannot reach a service it needs right now. Please try again in a minute.', {
+      code: 'unavailable',
+      retryAfterSeconds: RETRY_AFTER_SECONDS,
+    });
     this.name = 'Service Unavailable';
   }
 }
 
-const RETRY_AFTER_SECONDS = '10';
+/** What a login that DeviantArt refused, or did not answer, means for the person who waits. */
+function ofDeviantArt(error: DeviantArtTokenError): AppError {
+  return error.code === 'REFRESH_TOKEN_EXPIRED'
+    ? new AppError(409, 'DeviantArt has to be connected again. Press Reconnect, then try again.', {
+        code: 'reconnect_needed',
+      })
+    : new AppError(502, 'DeviantArt did not answer. Try again in a minute.');
+}
 
 export function errorHandler(
   error: Error,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): unknown {
   // The connection logs an outage itself, once instead of for every request
-  const err = isRedisUnavailable(error) ? new ServiceUnavailableError() : error;
-  if (!(err instanceof ServiceUnavailableError)) console.error('Error:', err);
+  const isOutage = isRedisUnavailable(error) || reportDatabaseOutage(error);
+  const err = isOutage
+    ? new ServiceUnavailableError()
+    : error instanceof DeviantArtTokenError
+      ? ofDeviantArt(error)
+      : error;
+  if (err instanceof AppError && err.statusCode < 500) {
+    // An answer to the person, such as being signed out, and no fault of the server
+    console.warn(`${err.statusCode} ${req.method} ${req.baseUrl}${req.path}: ${err.message}`);
+  } else if (!(err instanceof ServiceUnavailableError)) {
+    console.error('Error:', error);
+  }
 
   // Too late for an answer, for example when the session could not be saved after it
   if (res.headersSent) {
     if (!res.writableEnded) res.destroy();
     return;
   }
-  if (err instanceof ServiceUnavailableError) res.set('Retry-After', RETRY_AFTER_SECONDS);
 
   if (err instanceof AppError) {
-    return res.status(err.statusCode).json({
-      error: err.name,
-      message: err.message,
-      upgradeRequired: err.upgradeRequired,
-    });
+    const { retryAfterSeconds, ...details } = err.details;
+    if (retryAfterSeconds) res.set('Retry-After', String(retryAfterSeconds));
+    return res.status(err.statusCode).json({ error: err.name, message: err.message, ...details });
   }
 
   // Request input that fails its schema. Data from other services is parsed where it is read.

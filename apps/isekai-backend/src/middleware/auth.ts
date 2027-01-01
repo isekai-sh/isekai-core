@@ -16,18 +16,10 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
-import { prisma } from '../db/index.js';
 import type { User } from '../db/index.js';
-
-declare module 'express-session' {
-  interface SessionData {
-    userId?: string;
-    instanceUserRole?: string;
-    oauthState?: string;
-    oauthCodeVerifier?: string;
-    oauthReauthUserId?: string;
-  }
-}
+import { isInstanceAdmin } from '../lib/agent-access.js';
+import { namedAccount } from '../lib/session-accounts.js';
+import { AppError } from './error.js';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -38,66 +30,27 @@ declare global {
   }
 }
 
-export async function authMiddleware(req: Request, res: Response, next: NextFunction) {
-  const userId = req.session.userId;
-
-  if (!userId) {
-    return res.status(401).json({ error: 'Unauthorized', message: 'Please log in' });
-  }
-
+/** Needs an account that is signed in in this browser and named in the X-Isekai-Account header. */
+export async function authMiddleware(req: Request, _res: Response, next: NextFunction) {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      req.session.destroy(() => {});
-      return res.status(401).json({ error: 'Unauthorized', message: 'User not found' });
-    }
-
-    req.user = user;
-    next();
+    req.user = await namedAccount(req);
   } catch (error) {
-    console.error('Auth middleware error:', error);
-    return res.status(500).json({ error: 'Internal Server Error' });
+    return next(error);
   }
+  next();
 }
 
 /**
- * Middleware that requires admin role.
- * Must be used after authMiddleware.
+ * Needs an admin, after authMiddleware. The role is read for the named account every time: another
+ * account of the same browser can have another one.
  */
-export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  // First check session for cached role
-  if (req.session.instanceUserRole === 'admin') {
-    return next();
-  }
-
-  // Fallback: check database (handles session migration)
-  if (!req.user) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Authentication required',
-    });
-  }
-
+export async function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   try {
-    const instanceUser = await prisma.instanceUser.findUnique({
-      where: { daUserId: req.user.deviantartId },
-    });
-
-    if (!instanceUser || instanceUser.role !== 'admin') {
-      return res.status(403).json({
-        error: 'Forbidden',
-        message: 'Admin access required',
-      });
+    if (!req.user || !(await isInstanceAdmin(req.user.deviantartId))) {
+      throw new AppError(403, 'Only an admin can do this.');
     }
-
-    // Update session cache
-    req.session.instanceUserRole = instanceUser.role;
-    next();
   } catch (error) {
-    console.error('requireAdmin middleware error:', error);
-    return res.status(500).json({ error: 'Internal Server Error' });
+    return next(error);
   }
+  next();
 }

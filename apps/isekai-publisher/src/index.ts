@@ -49,8 +49,12 @@ import { startPastDueRecovery } from './jobs/past-due-recovery.js';
 import { startLockCleanup } from './jobs/lock-cleanup.js';
 import { startStashRefresh } from './jobs/stash-refresh.js';
 import { startAutoScheduler } from './jobs/auto-scheduler.js';
+import { startPauseResume } from './jobs/pause-resume.js';
 import { startTrashSweeper } from './jobs/trash-sweeper.js';
 import { startGenerationScheduler } from './jobs/generation-scheduler.js';
+import { startAgentActivityCleanup } from './jobs/agent-activity-cleanup.js';
+import { startAgentRequestExpiry } from './jobs/agent-request-expiry.js';
+import { startGenerationHistory } from './jobs/generation-history.js';
 import {
   countStorageDeletions,
   startStorageDeletions,
@@ -168,9 +172,13 @@ async function startPublisher() {
   startPastDueRecovery();
   startLockCleanup();
   startStashRefresh();
+  startPauseResume();
   startAutoScheduler();
   startTrashSweeper();
   startGenerationScheduler();
+  startAgentActivityCleanup();
+  startAgentRequestExpiry();
+  startGenerationHistory();
   startStorageDeletions();
   await scheduleTokenMaintenance(); // Waits for Redis
 

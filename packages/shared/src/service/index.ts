@@ -15,5 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+export * from './build-info.js';
+export * from './log-failure.js';
+export * from './outage.js';
 export * from './readiness.js';
 export * from './shutdown.js';

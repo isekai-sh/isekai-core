@@ -1,8 +1,12 @@
-# Production Docker Compose - Uses pre-built images from GHCR
+# Production Docker Compose - runs one release from ready-made images
 # Usage: docker compose -f docker-compose.prod.yml up -d
 #
-# Use this when deploying with pre-built images from the container registry.
-# Images are built and pushed by CI/CD on each release.
+# ISEKAI_VERSION in .env is the release, for all services. There is no default, so this file can
+# never start an old image on a newer database. The images come from the registry, which CI fills
+# for each release tag, or from scripts/build-images.sh. See docs/deployment.md.
+#
+# `migrate` updates the database and ends. Every other service waits for it. If it fails, they do
+# not start.
 
 # Health checks ask /ready, so `docker compose ps` and `up --wait` show whether a service can
 # work. Docker does not restart an unhealthy container, only one that exits, so an outage of
@@ -13,15 +17,24 @@
 # 5 seconds: 60 seconds for the backend and the media worker, 120 for the publisher
 # (SHUTDOWN_LIMIT_SECONDS). Otherwise Docker kills it in the middle of an upload or a post.
 
+# Docker keeps every log line for ever unless it is told to rotate: at most 250 MB per service
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 50m
+    max-file: '5'
+
 services:
   postgres:
-    image: postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+    logging: *logging
+    # Must be the major version that made the volume
+    image: ${POSTGRES_IMAGE:-postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685}
     environment:
       POSTGRES_USER: isekai
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-isekai}
       POSTGRES_DB: isekai
     ports:
-      - '${POSTGRES_PORT:-5433}:5432'
+      - '${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5433}:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -34,10 +47,12 @@ services:
       - isekai-network
 
   redis:
-    image: redis@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
-    command: redis-server --appendonly yes --appendfsync everysec
+    logging: *logging
+    image: ${REDIS_IMAGE:-redis@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf}
+    # Redis holds the job queue and the logins, so it must never drop keys to make room
+    command: redis-server --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
     ports:
-      - '${REDIS_PORT:-6379}:6379'
+      - '${REDIS_BIND:-127.0.0.1}:${REDIS_PORT:-6379}:6379'
     volumes:
       - redis_data:/data
     healthcheck:
@@ -50,11 +65,12 @@ services:
       - isekai-network
 
   minio:
-    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    logging: *logging
+    image: ${MINIO_IMAGE:-minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e}
     command: server /data --console-address ":9001"
     ports:
-      - '${MINIO_API_PORT:-9000}:9000' # S3 API
-      - '${MINIO_CONSOLE_PORT:-9001}:9001' # Web Console
+      - '${MINIO_API_PORT:-9000}:9000' # S3 API, which browsers use for uploads and images
+      - '${MINIO_CONSOLE_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001' # Web Console
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
@@ -71,7 +87,8 @@ services:
 
   # Creates the default bucket on startup
   minio-init:
-    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    logging: *logging
+    image: ${MINIO_MC_IMAGE:-minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727}
     depends_on:
       minio:
         condition: service_healthy
@@ -89,22 +106,32 @@ services:
     networks:
       - isekai-network
 
+  # Updates the database to this release, then ends
+  migrate:
+    logging: *logging
+    image: ${ISEKAI_IMAGE_PREFIX:-ghcr.io/isekai-sh}/isekai-backend:${ISEKAI_VERSION:?Set ISEKAI_VERSION in .env to the release to run}
+    working_dir: /app/packages/shared
+    command: ['./node_modules/.bin/prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-isekai}:${POSTGRES_PASSWORD:-isekai}@postgres:5432/${POSTGRES_DB:-isekai}
+      TZ: ${TZ:-UTC}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+    networks:
+      - isekai-network
+
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/isekai-sh/isekai-backend@sha256:da1ed33f92727b6bdf0c7dad0391fe5e034c592361d02856e7fd8ae06fdd6af4}
-    # Run the bundled Prisma CLI directly so migrations remain deterministic.
-    command:
-      - /bin/sh
-      - -c
-      - >-
-        cd /app/packages/shared &&
-        ./node_modules/.bin/prisma migrate deploy &&
-        exec node /app/apps/isekai-backend/dist/index.js
+    logging: *logging
+    image: ${ISEKAI_IMAGE_PREFIX:-ghcr.io/isekai-sh}/isekai-backend:${ISEKAI_VERSION:?Set ISEKAI_VERSION in .env to the release to run}
     ports:
       - '${BACKEND_PORT:-4000}:4000'
     environment:
       # Database & Cache
       DATABASE_URL: postgresql://${POSTGRES_USER:-isekai}:${POSTGRES_PASSWORD:-isekai}@postgres:5432/${POSTGRES_DB:-isekai}
       REDIS_URL: redis://redis:6379
+      TZ: ${TZ:-UTC}
 
       # URLs
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
@@ -141,12 +168,14 @@ services:
     env_file:
       - .env
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 75s
     networks:
@@ -160,18 +189,21 @@ services:
       start_period: 40s
 
   publisher:
-    image: ${PUBLISHER_IMAGE:-ghcr.io/isekai-sh/isekai-publisher@sha256:c7ebbae88c1910f4da5f691dc932aff5e4f2cfaaea11108596169bc4d7afad0b}
+    logging: *logging
+    image: ${ISEKAI_IMAGE_PREFIX:-ghcr.io/isekai-sh}/isekai-publisher:${ISEKAI_VERSION:?Set ISEKAI_VERSION in .env to the release to run}
     ports:
-      - '${PUBLISHER_HEALTH_PORT:-8000}:8000'
+      - '${PUBLISHER_HEALTH_BIND:-127.0.0.1}:${PUBLISHER_HEALTH_PORT:-8000}:8000'
     environment:
       # Database & Cache
       DATABASE_URL: postgresql://${POSTGRES_USER:-isekai}:${POSTGRES_PASSWORD:-isekai}@postgres:5432/${POSTGRES_DB:-isekai}
       REDIS_URL: redis://redis:6379
+      TZ: ${TZ:-UTC}
       NODE_ENV: production
 
       # DeviantArt OAuth (same credentials as backend)
       DEVIANTART_CLIENT_ID: ${DEVIANTART_CLIENT_ID}
       DEVIANTART_CLIENT_SECRET: ${DEVIANTART_CLIENT_SECRET}
+      DEVIANTART_REDIRECT_URI: ${DEVIANTART_REDIRECT_URI:-http://localhost:4000/api/auth/deviantart/callback}
 
       # S3-Compatible Storage (defaults to local MinIO, override for production)
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
@@ -213,12 +245,14 @@ services:
     env_file:
       - .env
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 135s
     networks:
@@ -232,11 +266,13 @@ services:
       start_period: 40s
 
   media-worker:
-    image: ${PUBLISHER_IMAGE:-ghcr.io/isekai-sh/isekai-publisher@sha256:c7ebbae88c1910f4da5f691dc932aff5e4f2cfaaea11108596169bc4d7afad0b}
+    logging: *logging
+    image: ${ISEKAI_IMAGE_PREFIX:-ghcr.io/isekai-sh}/isekai-publisher:${ISEKAI_VERSION:?Set ISEKAI_VERSION in .env to the release to run}
     command: ['node', 'dist/media-worker.js']
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-isekai}:${POSTGRES_PASSWORD:-isekai}@postgres:5432/${POSTGRES_DB:-isekai}
       REDIS_URL: redis://redis:6379
+      TZ: ${TZ:-UTC}
       NODE_ENV: production
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_REGION: ${S3_REGION:-us-east-1}
@@ -254,12 +290,14 @@ services:
     env_file:
       - .env
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 75s
     mem_limit: ${MEDIA_WORKER_MEMORY_LIMIT:-2g}
@@ -274,7 +312,8 @@ services:
       start_period: 40s
 
   frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/isekai-sh/isekai-frontend@sha256:98013e7af374938baa087fcebc37b137756d737eea0a43954d5ad9f8f0227c6b}
+    logging: *logging
+    image: ${ISEKAI_IMAGE_PREFIX:-ghcr.io/isekai-sh}/isekai-frontend:${ISEKAI_VERSION:?Set ISEKAI_VERSION in .env to the release to run}
     ports:
       - '${FRONTEND_PORT:-3000}:80'
     environment:
@@ -283,10 +322,11 @@ services:
       VITE_API_URL: ${VITE_API_URL:-http://localhost:4000/api}
       VITE_DEVIANTART_CLIENT_ID: ${DEVIANTART_CLIENT_ID}
       VITE_S3_PUBLIC_URL: ${S3_PUBLIC_URL:-http://localhost:9000/isekai-uploads}
-    env_file:
-      - .env
     depends_on:
-      - backend
+      migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
     restart: unless-stopped
     networks:
       - isekai-network

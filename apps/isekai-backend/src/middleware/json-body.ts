@@ -19,8 +19,9 @@ interface BodyParserError extends Error {
 // 100 KiB limit for every other JSON endpoint.
 export const generationJsonBodyParser = express.json({ limit: '2mb' });
 export const defaultJsonBodyParser = express.json();
-// A curation batch may name up to 5,000 ids, which is about 200 KB.
-const curationBatchJsonBodyParser = express.json({ limit: '512kb' });
+// A description may have 60,000 characters, and an Undo brings back those of 100 posts.
+const postsJsonBodyParser = express.json({ limit: '1mb' });
+const undoEditJsonBodyParser = express.json({ limit: '10mb' });
 
 export const jsonBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
   const parserError = error as BodyParserError;
@@ -47,7 +48,8 @@ export const jsonBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next
 /** Registers body parsing. The larger limits come first; a parsed body is not parsed again. */
 export function applyJsonBodyParsers(app: Express): void {
   app.use('/api/generation', generationJsonBodyParser);
-  app.use('/api/curation/batch-state', curationBatchJsonBodyParser);
+  app.use('/api/posts/undo-edit', undoEditJsonBodyParser);
+  app.use('/api/posts', postsJsonBodyParser);
   app.use(defaultJsonBodyParser);
   app.use(jsonBodyErrorHandler);
 }

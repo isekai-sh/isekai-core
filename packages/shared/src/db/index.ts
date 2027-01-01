@@ -18,11 +18,16 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+import { databaseOutage, reportDatabaseMessage } from '../service/outage.js';
 
 // Create PostgreSQL pool
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
 });
+
+// Log an outage once when it starts and once when it ends. Only a working connection is acquired.
+pool.on('error', (error) => databaseOutage.down(error.message));
+pool.on('acquire', databaseOutage.up);
 
 // Create Prisma adapter
 const adapter = new PrismaPg(pool);
@@ -32,12 +37,21 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
+function createClient(): PrismaClient {
+  const client = new PrismaClient({
     adapter,
-    log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+    log: [
+      { emit: 'event', level: 'error' },
+      ...(process.env.NODE_ENV === 'development' ? (['warn'] as const) : []),
+    ],
   });
+  client.$on('error', ({ message }) => {
+    if (!reportDatabaseMessage(message)) console.error('prisma:error', message);
+  });
+  return client;
+}
+
+export const prisma = globalForPrisma.prisma ?? createClient();
 
 if (process.env.NODE_ENV !== 'production') {
   globalForPrisma.prisma = prisma;

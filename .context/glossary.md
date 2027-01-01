@@ -78,53 +78,34 @@ Permission for users to download full-resolution file. Default: `false`. Set `al
 
 ## Automation System
 
-### Automation / Workflow
+### Automation
 
-A configured rule set that automatically schedules deviations from drafts. Each automation has:
+Posts by itself at planned times: "3 posts a day at 10:30, 15:30 and 20:30, for everyone, oldest
+first". Code: `Automation` with `AutomationScheduleRule` rows. See `features/automation.md`.
 
-- **Schedule Rules**: When to post (days, times, jitter)
-- **Default Values**: Metadata applied to selected deviations
-- **Draft Selection Strategy**: How to choose which drafts to schedule
+### Run
 
-### Schedule Rule
+One planned time of an automation, kept in the history with what was wanted, what was taken and why
+not more.
 
-Defines WHEN automation runs:
+### Ready, Review, Coming up
 
-- **daysOfWeek**: Which days to post (0-6, where 0=Sunday)
-- **timeRanges**: Time windows (24-hour format, e.g., `["09:00-12:00", "18:00-21:00"]`)
-- **jitterMinutes**: Random delay ±N minutes for natural posting patterns
-- **timezone**: User's local timezone for scheduling
+The app words for status `draft`, status `review`, and for what goes out and when (scheduled posts
+and planned runs).
 
-Example: Post Mon-Fri between 9am-12pm with ±30min jitter.
+### Pause
 
-### Default Values
-
-Metadata template applied to auto-scheduled deviations:
-
-- **tags**: Array of tags to add
-- **description**: Default description text
-- **categoryPath**: Category for the work
-- **galleryIds**: Which galleries to add to
-- **isMature**: Mature content flag
-- **matureLevel**: Mature content severity
-- **isAiGenerated**: AI artwork flag
-- **pricePresetId**: Pricing for exclusives
-
-### Draft Selection Strategy
-
-How automation chooses which drafts to schedule:
-
-- **oldest**: Oldest drafts first (FIFO queue)
-- **random**: Random selection from available drafts
-- **folder**: Select from specific DeviantArt folder
+Per account: nothing is published until resumed; automations skip their times.
 
 ### Execution Lock
 
-UUID-based optimistic lock preventing concurrent automation executions. Critical for preventing duplicate schedules. Format: `executionLockId: string`, `executionLockedAt: DateTime`, `executionVersion: int`
+Lock that keeps two publishers from working on the same post or automation.
 
-### Jitter
+### Random delay
 
-Random time offset (±N minutes) added to scheduled time to avoid predictable posting patterns and reduce rate limit risk. Stored as `jitterSeconds` on deviation.
+"Up to N minutes later" of an automation. Posts scheduled by hand have none.
+
+---
 
 ## Publisher System
 

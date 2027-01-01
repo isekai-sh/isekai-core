@@ -332,11 +332,11 @@ router.get('/deviation/:deviationId', async (req, res) => {
   try {
     const user = req.user!;
     const accessToken = await refreshTokenIfNeeded(user);
-    const { deviationId } = req.params;
+    const deviationId = encodeURIComponent(req.params.deviationId);
 
     // Use cache with request coalescing
     // Note: Download URLs are time-limited signed URLs, so we cache download availability but not the URL itself
-    const cacheKey = CacheKeys.browse.deviation(deviationId);
+    const cacheKey = CacheKeys.browse.deviation(user.id, deviationId);
     const result = await RedisCache.getOrFetch(
       cacheKey,
       async () => {
@@ -488,7 +488,10 @@ router.get('/:mode', async (req, res) => {
       offset,
     };
     const userId = isPerUserMode(mode) ? user.id : undefined;
-    const cacheKey = generateCacheKey(cacheParams, userId);
+    // Otherwise a short page or another day would be the list of everyone
+    const isUsual = limit === 24 && !date;
+    const cacheKey =
+      generateCacheKey(cacheParams, userId) + (isUsual ? '' : `:${limit}:${date ?? ''}`);
 
     // Check cache first
     const cachedResponse = await getCachedBrowseResponse(cacheKey, userId, false);

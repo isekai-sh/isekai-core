@@ -83,6 +83,16 @@ it('answers after two seconds when a check hangs, and does not pile them up', as
 it('is healthy whatever the state of other services', async () => {
   expect(await ask(healthHandler('test'))).toMatchObject({
     status: 200,
-    body: { status: 'healthy', service: 'test' },
+    body: { status: 'healthy', service: 'test', version: 'dev', commit: 'unknown' },
   });
+});
+
+it('says which build it is', async () => {
+  vi.stubEnv('BUILD_VERSION', '1.2.3');
+  vi.stubEnv('BUILD_COMMIT', 'abc123');
+  expect((await ask(healthHandler('test'))).body).toMatchObject({
+    version: '1.2.3',
+    commit: 'abc123',
+  });
+  vi.unstubAllEnvs();
 });

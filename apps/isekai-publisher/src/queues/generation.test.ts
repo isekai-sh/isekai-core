@@ -39,6 +39,7 @@ vi.mock('../db/index.js', () => ({
       findUnique: vi.fn(),
       updateMany: vi.fn(),
     },
+    comfyConnection: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     $transaction: vi.fn(),
   },
 }));
@@ -147,7 +148,9 @@ describe('ComfyUI server pool', () => {
   const run = {
     id: 'run-1',
     userId: 'user-1',
+    recipeId: 'recipe-1',
     status: 'queued',
+    attempt: 1,
     outputKey: 'run-1:0',
     outputPolicy: 'direct_to_draft' as const,
     storedWorkflow: { workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } } },
@@ -168,7 +171,7 @@ describe('ComfyUI server pool', () => {
     const tx = {
       $queryRaw: vi.fn().mockResolvedValue([{ lock_acquired: '' }]),
       generationRun: {
-        findUnique: vi.fn().mockResolvedValue({ status: 'queued' }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'queued', attempt: 1 }),
         findFirst: vi.fn().mockResolvedValueOnce(submitted).mockResolvedValueOnce(oldest),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
@@ -228,11 +231,49 @@ describe('ComfyUI server pool', () => {
 
     expect(fetchMock).toHaveBeenLastCalledWith(
       'http://gpu.local:8188/prompt',
-      expect.objectContaining({ method: 'POST' })
+      // To another address it would take the workflow with its keys along
+      expect.objectContaining({ method: 'POST', redirect: 'manual' })
     );
     expect(tx.generationRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'submitted' }) })
     );
+  });
+
+  it('submits a retry under its own prompt id', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue({ ...run, attempt: 2 } as any);
+    const tx = mockTransaction({});
+    tx.generationRun.findUnique.mockResolvedValue({ status: 'queued', attempt: 2 });
+    const prompts: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { body?: string }) => {
+        if (url.endsWith('/queue')) {
+          return Response.json({ queue_running: [], queue_pending: [] });
+        }
+        if (init?.body) {
+          prompts.push(JSON.parse(init.body).prompt_id);
+          return Response.json({ prompt_id: prompts[0] });
+        }
+        // The first try failed, and ComfyUI still remembers it
+        const error = { status: { status_str: 'error', messages: [] } };
+        return Response.json(url.endsWith('/run-1') ? { 'run-1': error } : {});
+      })
+    );
+
+    await expect(dispatchRun(mockJob())).resolves.toMatchObject({ kind: 'dispatched' });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toBe('run-1');
+  });
+
+  it('leaves a run queued when the database fails', async () => {
+    vi.mocked(prisma.generationRun.findUnique).mockResolvedValue(run as any);
+    const error = Object.assign(new Error('Transaction timed out'), {
+      name: 'PrismaClientKnownRequestError',
+    });
+    vi.mocked(prisma.$transaction).mockRejectedValue(error);
+
+    await expect(dispatchRun(mockJob())).rejects.toBe(error);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('does not bypass an older queued run from another account', async () => {

@@ -15,153 +15,53 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  getTimezoneAbbreviation,
-  getTimezoneName,
-  formatWithTimezone,
-  getUTCOffset,
-  formatJitterSeconds,
-  formatScheduleDateTime,
-  formatScheduleDateTimeShort,
+  formatServerDate,
+  formatServerDateTime,
+  formatServerTime,
+  fromInputValues,
+  parseClock,
+  serverZoneName,
+  setServerTimeZone,
+  toInputValues,
 } from './timezone';
 
-describe('getTimezoneAbbreviation', () => {
-  it('should return a timezone abbreviation', () => {
-    const result = getTimezoneAbbreviation();
-    expect(typeof result).toBe('string');
-    expect(result.length).toBeGreaterThan(0);
+describe('server time, in a browser in another zone', () => {
+  beforeEach(() => setServerTimeZone('Asia/Jakarta'));
+  afterEach(() => setServerTimeZone('UTC'));
+
+  it('is what times are shown in', () => {
+    expect(new Date().getTimezoneOffset()).not.toBe(-420);
+    const time = `${new Date().getFullYear()}-06-01T17:30:00Z`;
+    expect(formatServerDateTime(time)).toMatch(/^[A-Z][a-z]{2} 2 Jun, 00:30 WIB$/);
+    expect(formatServerDate(time)).toMatch(/ 2 Jun$/);
+    expect(formatServerTime(time)).toBe('00:30 WIB');
+    expect(serverZoneName()).toBe('WIB');
   });
 
-  it('should return fallback if timezone not found', () => {
-    const result = getTimezoneAbbreviation();
-    expect(result).toBeTruthy();
-  });
-});
-
-describe('getTimezoneName', () => {
-  it('should return a timezone name', () => {
-    const result = getTimezoneName();
-    expect(typeof result).toBe('string');
-    expect(result.length).toBeGreaterThan(0);
-    // Timezone can be "UTC" or "America/New_York" format
-    expect(result).toMatch(/^[A-Za-z_\/]+$/);
+  it('is what times are entered in', () => {
+    const time = fromInputValues('2027-01-02', '00:30');
+    expect(time.toISOString()).toBe('2027-01-01T17:30:00.000Z');
+    expect(toInputValues(time)).toEqual({ date: '2027-01-02', time: '00:30' });
   });
 });
 
-describe('formatWithTimezone', () => {
-  it('should format date with timezone', () => {
-    const date = new Date('2025-01-15T12:00:00Z');
-    const result = formatWithTimezone(date);
-    expect(typeof result).toBe('string');
-    expect(result.length).toBeGreaterThan(0);
-  });
+describe('a typed time', () => {
+  it.each([
+    ['1930', '19:30'],
+    ['19:30', '19:30'],
+    ['19.30', '19:30'],
+    ['905', '09:05'],
+    ['9', '09:00'],
+    ['0000', '00:00'],
+    [' 7:05 ', '07:05'],
+    ['7:30 pm', '19:30'],
+    ['12am', '00:00'],
+    ['12 p.m.', '12:00'],
+  ])('%s is %s', (typed, time) => expect(parseClock(typed)).toBe(time));
 
-  it('should accept string date', () => {
-    const result = formatWithTimezone('2025-01-15T12:00:00Z');
-    expect(typeof result).toBe('string');
-    expect(result.length).toBeGreaterThan(0);
-  });
-
-  it('should include timezone abbreviation', () => {
-    const date = new Date('2025-01-15T12:00:00Z');
-    const result = formatWithTimezone(date);
-    const tz = getTimezoneAbbreviation();
-    expect(result).toContain(tz);
-  });
-});
-
-describe('getUTCOffset', () => {
-  it('should return UTC offset string', () => {
-    const result = getUTCOffset();
-    expect(result).toMatch(/^UTC[+-]?\d+$/);
-  });
-
-  it('should include sign for positive offsets', () => {
-    const result = getUTCOffset();
-    expect(result.startsWith('UTC')).toBe(true);
-  });
-});
-
-describe('formatJitterSeconds', () => {
-  describe('zero seconds', () => {
-    it('should return 0s for zero', () => {
-      expect(formatJitterSeconds(0)).toBe('0s');
-    });
-  });
-
-  describe('seconds only', () => {
-    it('should format seconds without minutes', () => {
-      expect(formatJitterSeconds(30)).toBe('30s');
-      expect(formatJitterSeconds(59)).toBe('59s');
-      expect(formatJitterSeconds(1)).toBe('1s');
-    });
-  });
-
-  describe('minutes only', () => {
-    it('should format whole minutes', () => {
-      expect(formatJitterSeconds(60)).toBe('1m');
-      expect(formatJitterSeconds(120)).toBe('2m');
-      expect(formatJitterSeconds(300)).toBe('5m');
-    });
-  });
-
-  describe('minutes and seconds', () => {
-    it('should format mixed durations', () => {
-      expect(formatJitterSeconds(90)).toBe('1m 30s');
-      expect(formatJitterSeconds(125)).toBe('2m 5s');
-      expect(formatJitterSeconds(185)).toBe('3m 5s');
-    });
-  });
-});
-
-describe('formatScheduleDateTime', () => {
-  it('should format date with ISO-style format', () => {
-    const date = new Date('2025-12-31T23:00:00');
-    const result = formatScheduleDateTime(date);
-
-    expect(result).toContain('2025-12-31');
-    expect(result).toContain(',');
-  });
-
-  it('should accept string date', () => {
-    const result = formatScheduleDateTime('2025-12-31T23:00:00');
-    expect(result).toContain('2025-12-31');
-  });
-
-  it('should include timezone', () => {
-    const date = new Date('2025-12-31T23:00:00');
-    const result = formatScheduleDateTime(date);
-    const tz = getTimezoneAbbreviation();
-    expect(result).toContain(tz);
-  });
-
-  it('should include time with seconds', () => {
-    const date = new Date('2025-12-31T15:30:45');
-    const result = formatScheduleDateTime(date);
-    // Should contain time in some format
-    expect(result.length).toBeGreaterThan(20);
-  });
-});
-
-describe('formatScheduleDateTimeShort', () => {
-  it('should format date without seconds', () => {
-    const date = new Date('2025-12-31T23:00:00');
-    const result = formatScheduleDateTimeShort(date);
-
-    expect(result).toContain('2025-12-31');
-    expect(result).toContain(',');
-  });
-
-  it('should accept string date', () => {
-    const result = formatScheduleDateTimeShort('2025-12-31T23:00:00');
-    expect(result).toContain('2025-12-31');
-  });
-
-  it('should include timezone', () => {
-    const date = new Date('2025-12-31T23:00:00');
-    const result = formatScheduleDateTimeShort(date);
-    const tz = getTimezoneAbbreviation();
-    expect(result).toContain(tz);
-  });
+  it.each(['', '24:00', '1960', '7:5', 'noon', '19:30:00', '-1', '13pm'])('%s is none', (typed) =>
+    expect(parseClock(typed)).toBeNull()
+  );
 });

@@ -18,20 +18,26 @@
 import { describe, expect, it, vi } from 'vitest';
 import { markFailed, returnToDraft, stopPublishing } from './post-state.js';
 
-const unscheduled = { scheduledAt: null, actualPublishAt: null, jitterSeconds: 0 };
+const unscheduled = {
+  scheduledAt: null,
+  actualPublishAt: null,
+  jitterSeconds: 0,
+  scheduledByAgentKeyId: null,
+};
 
 describe('post state', () => {
   it('clears the schedule on every return to draft', () => {
     expect(returnToDraft('Queue is down')).toEqual({
       status: 'draft',
+      stashOnly: false,
       ...unscheduled,
       errorMessage: 'Queue is down',
     });
-    expect(returnToDraft(null)).toEqual({ status: 'draft', ...unscheduled, errorMessage: null });
+    expect(returnToDraft(null)).toMatchObject({ errorMessage: null });
   });
 
   it('leaves the saved error alone when none is given', () => {
-    expect(returnToDraft()).toEqual({ status: 'draft', ...unscheduled });
+    expect(returnToDraft()).not.toHaveProperty('errorMessage');
   });
 
   it('clears the schedule when a post fails', () => {
@@ -48,11 +54,13 @@ describe('post state', () => {
       const prisma = {
         deviation: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
         subscriptionQueue: { updateMany: vi.fn() },
+        automationExecutionLog: { updateMany: vi.fn() },
       };
       await stopPublishing(prisma as any, { id: 'post', stashOnly }, 'Title too long');
       return {
         post: prisma.deviation.updateMany.mock.calls[0][0].data,
         subscription: prisma.subscriptionQueue.updateMany.mock.calls[0]?.[0],
+        run: prisma.automationExecutionLog.updateMany.mock.calls[0]?.[0],
       };
     };
 
@@ -67,10 +75,12 @@ describe('post state', () => {
       expect(subscription).toBeUndefined();
     });
 
-    it('is a draft again if it only went to Sta.sh, with the reason on its subscription', async () => {
-      const { post, subscription } = await stop(true);
+    it('stays a private copy, which a retry does not make public, with the reason on its run', async () => {
+      const { post, subscription, run } = await stop(true);
 
-      expect(post).toMatchObject({ status: 'draft', stashOnly: false, ...unscheduled });
+      expect(post).toMatchObject({ status: 'failed', ...unscheduled });
+      expect(post).not.toHaveProperty('stashOnly');
+      expect(run.data).toMatchObject({ reasonCode: 'upload_failed' });
       expect(subscription).toMatchObject({
         where: { deviationId: 'post', status: 'pending' },
         data: { status: 'failed', errorMessage: 'Title too long' },

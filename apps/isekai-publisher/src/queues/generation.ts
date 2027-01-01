@@ -14,7 +14,16 @@
 
 import { createHash } from 'node:crypto';
 import { DelayedError, Job, Queue, Worker } from 'bullmq';
+import {
+  ComfyUnreachableError,
+  comfyPromptIdFor,
+  finishGenerationRun,
+  readComfyJson,
+  recordComfyAnswer,
+  recordComfyFailure,
+} from '@isekai/shared';
 import { logQueueError } from '@isekai/shared/redis';
+import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
 import { queueRedis } from '../lib/queue-redis.js';
@@ -45,6 +54,14 @@ function seedForRun(runId: string, nodeId: string): number {
 function poolLockKey(baseUrl: string): bigint {
   const digest = createHash('sha256').update(`comfy-pool:${baseUrl}`).digest('hex');
   return BigInt.asIntN(64, BigInt(`0x${digest.slice(0, 16)}`));
+}
+
+/** A proxy in front of ComfyUI answers with these while ComfyUI itself is down. */
+const GATEWAY_ERRORS = [502, 503, 504];
+
+/** The database failed, not the run. It stays queued and is dispatched again. */
+function isDatabaseError(error: unknown): boolean {
+  return error instanceof Error && error.name.startsWith('PrismaClient');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -119,6 +136,8 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
   if (!run) throw new Error(`Generation run ${job.data.runId} no longer exists`);
   if (run.status !== 'queued') return { skipped: true, status: run.status };
 
+  const promptId = comfyPromptIdFor(run.id, run.attempt);
+  let result;
   try {
     if (!run.recipe.connection.enabled) throw new Error('ComfyUI connection is disabled');
 
@@ -129,7 +148,7 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
       run.outputPolicy
     );
     const baseUrl = run.recipe.connection.baseUrl;
-    const result = await prisma.$transaction(
+    result = await prisma.$transaction(
       async (tx) => {
         // PostgreSQL's advisory-lock function returns `void`, which Prisma cannot
         // deserialize. Casting it preserves the blocking lock call and returns a
@@ -138,9 +157,9 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
 
         const current = await tx.generationRun.findUnique({
           where: { id: run.id },
-          select: { status: true },
+          select: { status: true, attempt: true },
         });
-        if (!current || current.status !== 'queued') {
+        if (!current || current.status !== 'queued' || current.attempt !== run.attempt) {
           return { kind: 'skipped' as const, status: current?.status ?? 'deleted' };
         }
 
@@ -156,58 +175,45 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
             where: {
               status: 'queued',
               recipe: { connection: { baseUrl } },
+              // An automatic run waits after a failure, and lets others go first
+              OR: [
+                { trigger: 'manual' },
+                { recipe: { nextAttemptAt: null } },
+                { recipe: { nextAttemptAt: { lte: new Date() } } },
+              ],
             },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             select: { id: true },
           }),
         ]);
         if (submittedRun || oldestQueuedRun?.id !== run.id) {
-          return { kind: 'deferred' as const, reason: 'another Core run owns this server' };
-        }
-
-        let historyResponse: Response;
-        let queueResponse: Response;
-        try {
-          [historyResponse, queueResponse] = await Promise.all([
-            fetch(`${baseUrl}/history/${encodeURIComponent(run.id)}`, {
-              signal: AbortSignal.timeout(5000),
-            }),
-            fetch(`${baseUrl}/queue`, { signal: AbortSignal.timeout(5000) }),
-          ]);
-        } catch {
-          return { kind: 'deferred' as const, reason: 'ComfyUI status is temporarily unavailable' };
-        }
-        if (!historyResponse.ok || !queueResponse.ok) {
-          return { kind: 'deferred' as const, reason: 'ComfyUI status is temporarily unavailable' };
+          return { kind: 'deferred' as const, reason: 'another Core run goes first' };
         }
 
         let history: unknown;
         let queue: unknown;
         try {
-          [history, queue] = await Promise.all([historyResponse.json(), queueResponse.json()]);
-        } catch {
+          [history, queue] = await Promise.all([
+            readComfyJson(baseUrl, `/history/${encodeURIComponent(promptId)}`),
+            readComfyJson(baseUrl, '/queue'),
+          ]);
+        } catch (error) {
+          if (!(error instanceof ComfyUnreachableError)) throw error;
+          await recordComfyFailure(prisma, baseUrl, error.message);
           return { kind: 'deferred' as const, reason: 'ComfyUI status is temporarily unavailable' };
         }
+        await recordComfyAnswer(prisma, baseUrl);
 
-        const historyOutcome = readComfyHistoryOutcome(history, run.id);
+        const historyOutcome = readComfyHistoryOutcome(history, promptId);
         if (historyOutcome) {
-          await tx.generationRun.updateMany({
-            where: { id: run.id, status: 'queued' },
-            data:
-              historyOutcome.status === 'completed'
-                ? {
-                    status: 'completed',
-                    comfyPromptId: run.id,
-                    completedAt: new Date(),
-                    errorMessage: null,
-                  }
-                : {
-                    status: 'failed',
-                    comfyPromptId: run.id,
-                    completedAt: new Date(),
-                    errorMessage: historyOutcome.errorMessage,
-                  },
-          });
+          await finishGenerationRun(
+            tx,
+            { id: run.id, recipeId: run.recipeId, where: { status: 'queued' } },
+            historyOutcome.status === 'completed'
+              ? historyOutcome
+              : { ...historyOutcome, countsAsFailure: true },
+            { data: { comfyPromptId: promptId } }
+          );
           return { kind: 'recovered' as const, status: historyOutcome.status };
         }
 
@@ -216,24 +222,26 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
         }
 
         let response: Response;
+        let responseText: string;
         try {
           response = await fetch(`${baseUrl}/prompt`, {
             method: 'POST',
+            redirect: 'manual',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt: workflow,
               client_id: `isekai-core-${run.userId}`,
-              prompt_id: run.id,
+              prompt_id: promptId,
             }),
             signal: AbortSignal.timeout(15000),
           });
+          responseText = await response.text();
         } catch {
           // A timed-out POST may still have reached ComfyUI. Keep the run queued;
           // the next attempt checks history by the same prompt ID before resubmitting.
           return { kind: 'deferred' as const, reason: 'ComfyUI submission is being verified' };
         }
 
-        const responseText = await response.text();
         let responseBody: Record<string, unknown> = {};
         try {
           responseBody = JSON.parse(responseText) as Record<string, unknown>;
@@ -241,6 +249,10 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
           // The status and bounded response text below are enough for a useful error.
         }
 
+        if (GATEWAY_ERRORS.includes(response.status)) {
+          await recordComfyFailure(prisma, baseUrl, `ComfyUI returned HTTP ${response.status}`);
+          return { kind: 'deferred' as const, reason: 'ComfyUI is temporarily unavailable' };
+        }
         if (!response.ok) {
           const detail =
             typeof responseBody.error === 'object'
@@ -248,7 +260,7 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
               : responseText.slice(0, 500);
           throw new Error(`ComfyUI returned HTTP ${response.status}: ${detail}`);
         }
-        if (responseBody.prompt_id !== run.id) {
+        if (responseBody.prompt_id !== promptId) {
           throw new Error('ComfyUI returned an unexpected prompt ID');
         }
 
@@ -256,31 +268,43 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
           where: { id: run.id, status: 'queued' },
           data: {
             status: 'submitted',
-            comfyPromptId: run.id,
+            comfyPromptId: promptId,
             submittedAt: new Date(),
             errorMessage: null,
           },
         });
 
-        return { kind: 'dispatched' as const, promptId: run.id };
+        return { kind: 'dispatched' as const, promptId };
       },
       { maxWait: 10_000, timeout: 30_000 }
     );
-
-    if (result.kind === 'deferred') {
-      await job.moveToDelayed(Date.now() + POOL_RETRY_DELAY_MS, job.token);
-      throw new DelayedError(`Waiting for ComfyUI pool: ${result.reason}`);
-    }
-    return result;
   } catch (error) {
-    if (error instanceof DelayedError) throw error;
+    if (isDatabaseError(error)) throw error;
     const message = error instanceof Error ? error.message : 'Unknown generation dispatch error';
-    await prisma.generationRun.updateMany({
-      where: { id: run.id, status: 'queued' },
-      data: { status: 'failed', errorMessage: message },
-    });
+    await prisma.$transaction((tx) =>
+      finishGenerationRun(
+        tx,
+        {
+          id: run.id,
+          recipeId: run.recipeId,
+          where: { status: 'queued', attempt: run.attempt },
+        },
+        {
+          status: 'failed',
+          errorMessage: message,
+          // Switching a connection off says nothing about the workflow
+          countsAsFailure: run.recipe.connection.enabled,
+        }
+      )
+    );
     throw error;
   }
+
+  if (result.kind === 'deferred') {
+    await job.moveToDelayed(Date.now() + POOL_RETRY_DELAY_MS, job.token);
+    throw new DelayedError(`Waiting for ComfyUI pool: ${result.reason}`);
+  }
+  return result;
 }
 
 export const generationWorker = new Worker<GenerationJobData>(
@@ -311,5 +335,5 @@ generationWorker.on('completed', (job) => {
 });
 
 generationWorker.on('failed', (job, error) => {
-  console.error(`[Generation] Failed to dispatch run ${job?.data.runId ?? 'unknown'}:`, error);
+  logFailure(`[Generation] Failed to dispatch run ${job?.data.runId ?? 'unknown'}:`, error);
 });

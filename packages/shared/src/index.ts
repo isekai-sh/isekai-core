@@ -455,127 +455,28 @@ export interface AdminStatsResponse {
 }
 
 // ============================================
-// User Dashboard Types
-// ============================================
-
-export interface DashboardCounts {
-  review: number;
-  uncurated: number;
-  curatedDrafts: number;
-  scheduled: number;
-  failed: number;
-  published24Hours: number;
-  published7Days: number;
-  salePending: number;
-  saleProcessing: number;
-  saleFailed: number;
-}
-
-export interface DashboardFileVariantSummary {
-  width: number;
-  format: string;
-  storageUrl: string;
-}
-
-export interface DashboardFileSummary {
-  storageUrl: string;
-  variants: DashboardFileVariantSummary[];
-}
-
-export interface DashboardDeviationSummary {
-  id: string;
-  title: string;
-  status: DeviationStatus;
-  ingestSource: DeviationIngestSource | null;
-  curationStatus: DraftCurationStatus;
-  curatedAt: string | null;
-  scheduledAt: string | null;
-  actualPublishAt: string | null;
-  createdAt: string;
-  files: DashboardFileSummary[];
-}
-
-export interface DashboardAutomationScheduleRule {
-  id: string;
-  type: string;
-  timeOfDay: string | null;
-  intervalMinutes: number | null;
-  deviationsPerInterval: number | null;
-  dailyQuota: number | null;
-  daysOfWeek: string[] | null;
-  priority: number;
-  enabled: boolean;
-}
-
-export interface DashboardAutomationExecution {
-  executedAt: string;
-  scheduledCount: number;
-  errorMessage: string | null;
-}
-
-export interface DashboardAutomationSummary {
-  id: string;
-  name: string;
-  color: string;
-  icon: string | null;
-  enabled: boolean;
-  isExecuting: boolean;
-  scheduleRules: DashboardAutomationScheduleRule[];
-  lastExecution: DashboardAutomationExecution | null;
-}
-
-export interface DashboardComfyConnectionSummary {
-  id: string;
-  name: string;
-  baseUrl: string;
-  enabled: boolean;
-  generatorCount: number;
-  enabledGeneratorCount: number;
-  activeRunCount: number;
-  runningRunCount: number;
-  runningOwnerUsername: string | null;
-}
-
-export interface DashboardGenerationRunSummary {
-  id: string;
-  status: 'queued' | 'submitted';
-  createdAt: string;
-  submittedAt: string | null;
-  generator: { id: string; name: string };
-  connection: { id: string; name: string };
-}
-
-export interface DashboardOverviewResponse {
-  counts: DashboardCounts;
-  automations: {
-    total: number;
-    enabled: number;
-  };
-  generation: {
-    connections: DashboardComfyConnectionSummary[];
-    activeRuns: DashboardGenerationRunSummary[];
-    connectionCount: number;
-    enabledConnectionCount: number;
-    generatorCount: number;
-    enabledGeneratorCount: number;
-    activeRunCount: number;
-    pooledRunningCount: number;
-  };
-  oldestPendingSaleAt: string | null;
-  generatedAt: string;
-}
-
-// ============================================
 // Publisher Module
 // ============================================
 
 export * from './publisher/index.js';
 
 // ============================================
+// Automations Module
+// ============================================
+
+export * from './automations/index.js';
+
+// ============================================
 // Storage Module
 // ============================================
 
 export * from './storage/index.js';
+
+// ============================================
+// Generation Module
+// ============================================
+
+export * from './generation/index.js';
 
 // ============================================
 // Configuration Module

@@ -77,8 +77,12 @@ export async function queueStorageDeletions(tx: Tx, keys: string[]): Promise<voi
   }
 }
 
-/** Remove files and have their objects deleted. Files that are already gone are ignored. */
-export async function deleteFiles(tx: Tx, fileIds: string[]): Promise<number> {
+/**
+ * Remove files and have their objects deleted. Files that are already gone are ignored.
+ *
+ * @param keep an object of theirs that something else needs from now on
+ */
+export async function deleteFiles(tx: Tx, fileIds: string[], keep?: string): Promise<number> {
   let count = 0;
   for (const ids of inBatches([...new Set(fileIds)].sort())) {
     // Waits for a thumbnail that is being recorded, and stops new ones
@@ -89,7 +93,10 @@ export async function deleteFiles(tx: Tx, fileIds: string[]): Promise<number> {
       where: { id: { in: ids } },
       select: { storageKey: true, variants: { select: { storageKey: true } } },
     });
-    await queueStorageDeletions(tx, files.flatMap(storedKeys));
+    await queueStorageDeletions(
+      tx,
+      files.flatMap(storedKeys).filter((key) => key !== keep)
+    );
     count += (await tx.deviationFile.deleteMany({ where: { id: { in: ids } } })).count;
   }
   return count;
@@ -118,12 +125,17 @@ export async function deletePosts(
     await lockPosts(tx, batch);
     const locked = await tx.deviation.findMany({
       where: { AND: [{ id: { in: batch } }, where] },
-      select: { id: true, files: { select: { id: true } } },
+      select: { id: true, thumbnailKey: true, files: { select: { id: true } } },
     });
     const ids = locked.map((post) => post.id);
     files += await deleteFiles(
       tx,
       locked.flatMap((post) => post.files.map((file) => file.id))
+    );
+    // The picture that stayed when the files of a published post were removed
+    await queueStorageDeletions(
+      tx,
+      locked.flatMap((post) => post.thumbnailKey ?? [])
     );
     await tx.deviation.deleteMany({ where: { id: { in: ids } } });
     postIds.push(...ids);

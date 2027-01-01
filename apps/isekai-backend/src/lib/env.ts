@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { parseBoolean } from '@isekai/shared/env';
+import { parseBoolean, serverTimeZone } from '@isekai/shared/env';
 import { z } from 'zod';
 
 /** An on/off setting. See parseBoolean for the accepted values. */
@@ -33,7 +33,22 @@ function booleanEnv(name: string) {
     });
 }
 
+/** The timezone of the instance. Checked here, so that an unknown one stops startup. */
+const timeZoneEnv = z
+  .string()
+  .optional()
+  .transform((raw, context) => {
+    try {
+      return serverTimeZone(raw);
+    } catch (error) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: (error as Error).message });
+      return z.NEVER;
+    }
+  });
+
 const envSchema = z.object({
+  TZ: timeZoneEnv,
+
   // Database & Cache
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
@@ -100,6 +115,22 @@ const envSchema = z.object({
   METRICS_ENABLED: booleanEnv('METRICS_ENABLED').transform((value) => value ?? true),
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+  // More host names for the MCP endpoint, separated by commas
+  MCP_ALLOWED_HOSTS: z
+    .string()
+    .default('')
+    .transform((list) => list.split(',').flatMap((host) => host.trim().toLowerCase() || []))
+    .pipe(
+      z.array(
+        z
+          .string()
+          .regex(
+            /^([a-z\d._-]+|\[[a-f\d:.]+\])$/,
+            'MCP_ALLOWED_HOSTS takes host names without http:// and port, separated by commas'
+          )
+      )
+    ),
 
   // Optional Features
   DISABLE_RATE_LIMIT: booleanEnv('DISABLE_RATE_LIMIT'),

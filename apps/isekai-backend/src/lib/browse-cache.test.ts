@@ -104,6 +104,13 @@ describe('browse-cache', () => {
       expect(key).toBe('browse:user-456:following:api:false:0');
     });
 
+    it('keeps a gallery for who asked, because its tiers depend on that', () => {
+      const params: BrowseCacheParams = { ...baseParams, mode: 'user-gallery', username: 'mira' };
+      expect(generateCacheKey(params, 'user-123')).toBe(
+        'browse:user-123:user-gallery:mira:api:false:0'
+      );
+    });
+
     it('should generate global cache key for popular mode', () => {
       const params: BrowseCacheParams = { ...baseParams, mode: 'popular' };
       const key = generateCacheKey(params);

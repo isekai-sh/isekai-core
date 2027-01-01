@@ -24,6 +24,7 @@
 | **Notes**      | NoteFolder, NoteLabel, NoteFolderLabel, NoteTemplate                               | DeviantArt notes management            |
 | **Templates**  | Template                                                                           | Reusable metadata templates            |
 | **Auth**       | ApiKey, AdminRole                                                                  | Authentication & authorization         |
+| **MCP agents** | AgentKey, AgentKeyAccount, AgentRequest, AgentActivity, AgentActivityAccount       | Keys, covered accounts, requests, log  |
 | **SaaS**       | InstanceUser, InstanceSettings                                                     | Multi-tenant support (v0.1.0-alpha.3+) |
 
 ---
@@ -143,7 +144,7 @@ model User {
   refreshTokenExpiredEmailSent Boolean   @default(false)
   lastRefreshTokenRefresh      DateTime?
 
-  // User preferences
+  // Not used any more: the server has one timezone, set with TZ
   timezone                     String    @default("UTC")
 
   createdAt                    DateTime  @default(now())
@@ -353,9 +354,9 @@ model AutomationScheduleRule {
   id           String @id @default(uuid())
   automationId String
 
-  type String  // "fixed_time", "fixed_interval", "daily_quota"
+  type String  // "fixed_time" or "fixed_interval"
 
-  // Fixed time (e.g., "14:00", "09:30" in user's timezone)
+  // Fixed time (e.g., "14:00", "09:30" in the server's timezone)
   timeOfDay String?
 
   // Fixed interval (e.g., every 4 hours)
@@ -366,10 +367,13 @@ model AutomationScheduleRule {
   dailyQuota Int?
 
   // Day filter (JSON: ["monday", "friday"])
-  daysOfWeek Json?
+  daysOfWeek Json?  // null: every day
 
   priority Int     @default(0)
   enabled  Boolean @default(true)
+
+  nextRunAt       DateTime?
+  nextRunTimezone String?    // The timezone nextRunAt was calculated in. Another one: calculate again
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -388,7 +392,6 @@ model AutomationScheduleRule {
 { "type": "fixed_interval", "intervalMinutes": 240, "deviationsPerInterval": 2 }
 
 // Maximum 5 posts per day
-{ "type": "daily_quota", "dailyQuota": 5 }
 ```
 
 ### AutomationDefaultValue
@@ -590,6 +593,24 @@ model ApiKey {
 **Format:** `isk_live_{random}` or `isk_test_{random}`
 **Security:** Only hash stored, never plain text
 
+### Agent keys
+
+| Model                  | One row per                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `AgentKey`             | Key, with permissions, limits, expiry and the posts used today. `userId` is who created it        |
+| `AgentKeyAccount`      | Account that a key covers. With `optedOutAt` the artist left, and the row keeps them out          |
+| `AgentRequest`         | Request with an id chosen by the agent, unique per key. Publish requests wait here for a decision |
+| `AgentActivity`        | Tool call, kept for 90 days                                                                       |
+| `AgentActivityAccount` | Account that a call touched, with the posts                                                       |
+
+`AgentRequest.details` holds what was asked for. For a publish request that is a fingerprint of each post,
+and a request whose posts changed can no longer be approved. `Deviation.trashedFrom` is `review` or `draft`,
+where a restore puts the post back.
+
+`Deviation.scheduledByAgentKeyId` names the key that scheduled a post. It is cleared when a person moves or
+unschedules the post. Removing a member deletes their
+keys and every row about their account in other keys.
+
 ### AdminRole (deprecated - use InstanceUser for SaaS)
 
 ```prisma
@@ -647,6 +668,22 @@ model InstanceSettings {
 ```
 
 **Singleton Pattern:** Only one row (id="singleton")
+
+---
+
+## Columns of the 2027-01 release
+
+Migration `20270101000000_reliability_release`. Rollback and checks: `docs/operations.md`.
+
+| Table                       | Added                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`                     | `posting_paused_at`, `posting_paused_until`, `helper_last_seen_at`                                                                                |
+| `deviations`                | `thumbnail_key` (kept picture after publishing), `upload_batch_id`, `automation_run_id`, `trashed_from`, `failed_at`, `scheduled_by_agent_key_id` |
+| `deviation_files`           | publish state per file, Sta.sh and DeviantArt ids                                                                                                 |
+| `automations`               | `notice`, `run_now_posts`, `run_now_log_id`                                                                                                       |
+| `automation_execution_logs` | `planned_for`, `planned_until`, `missed_count`, `requested_count`, `outcome`, `reason_code`, `is_manual`                                          |
+| `sale_queue`                | `currency`; `price_preset_id` may be empty                                                                                                        |
+| New tables                  | `storage_deletions`, `generation_workflows`, `agent_keys`, `agent_key_accounts`, `agent_requests`, `agent_activity`, `agent_activity_accounts`    |
 
 ---
 

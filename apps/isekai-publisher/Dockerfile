@@ -56,6 +56,8 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.title="Isekai Publisher" \
       org.opencontainers.image.description="Isekai publisher worker service" \
       org.opencontainers.image.licenses="AGPL-3.0"
+# /health reports them
+ENV BUILD_VERSION="${VERSION}" BUILD_COMMIT="${VCS_REF}"
 
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@9 --activate
@@ -96,5 +98,5 @@ USER nodejs
 # Set working directory to publisher
 WORKDIR /app/apps/isekai-publisher
 
-# Start the publisher (backend handles migrations)
+# Start the publisher (the migrate service in the compose files handles migrations)
 CMD ["node", "dist/index.js"]

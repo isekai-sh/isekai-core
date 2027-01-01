@@ -23,6 +23,8 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 vi.mock('../db/index.js', () => ({
   prisma: {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
+    generationRecipe: { updateMany: vi.fn() },
     deviation: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -296,28 +298,31 @@ describe('comfyui routes', () => {
       await expect(callUploadRoute(req, res)).rejects.toThrow('File size exceeds 50MB limit');
     });
 
-    it('should reject invalid tags format', async () => {
-      const req = createMockRequest({
-        user: mockUser,
-        file: {
-          originalname: 'test.jpg',
-          mimetype: 'image/jpeg',
-          size: 1024,
-          buffer: Buffer.from('image'),
-        },
-        body: {
-          tags: 'not-json-array',
-        },
-      });
-      const res = createMockResponse();
+    it.each(['not-json-array', '{"a":1}', '[1]', 'null'])(
+      'should reject tags like %s',
+      async (tags) => {
+        const req = createMockRequest({
+          user: mockUser,
+          file: {
+            originalname: 'test.jpg',
+            mimetype: 'image/jpeg',
+            size: 1024,
+            buffer: Buffer.from('image'),
+          },
+          body: {
+            tags,
+          },
+        });
+        const res = createMockResponse();
 
-      (validateFileType as any).mockReturnValue(true);
-      (validateFileSize as any).mockReturnValue(true);
+        (validateFileType as any).mockReturnValue(true);
+        (validateFileSize as any).mockReturnValue(true);
 
-      await expect(callUploadRoute(req, res)).rejects.toThrow(
-        'Invalid tags format (must be JSON array)'
-      );
-    });
+        await expect(callUploadRoute(req, res)).rejects.toThrow(
+          'Invalid tags format (must be JSON array)'
+        );
+      }
+    );
 
     it('should use filename as default title when not provided', async () => {
       const req = createMockRequest({
@@ -525,7 +530,7 @@ describe('comfyui routes', () => {
       });
     });
 
-    it('should handle sharp metadata extraction failure gracefully', async () => {
+    it('refuses an image that cannot be opened, before it is stored', async () => {
       const req = createMockRequest({
         user: mockUser,
         file: {
@@ -536,40 +541,19 @@ describe('comfyui routes', () => {
         },
         body: {},
       });
-      const res = createMockResponse();
-
       (validateFileType as any).mockReturnValue(true);
       (validateFileSize as any).mockReturnValue(true);
-      (generateStorageKey as any).mockReturnValue('deviations/user-123/test---abc123.jpg');
-      (uploadToStorage as any).mockResolvedValue(undefined);
-      (getPublicUrl as any).mockReturnValue(
-        'https://cdn.example.com/deviations/user-123/test---abc123.jpg'
-      );
-
-      const mockSharpInstance = {
+      (sharp as any).mockReturnValue({
         metadata: vi.fn().mockRejectedValue(new Error('Invalid image')),
-      };
-      (sharp as any).mockReturnValue(mockSharpInstance);
+      });
+      (uploadToStorage as any).mockClear();
 
-      (prisma.deviation.create as any).mockResolvedValue(mockDeviation);
-      (prisma.deviationFile.create as any).mockResolvedValue(mockDeviationFile);
-
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      await callUploadRoute(req, res);
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Failed to extract image metadata:',
-        expect.any(Error)
-      );
-      expect(prisma.deviationFile.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          width: null,
-          height: null,
-        }),
+      await expect(callUploadRoute(req, createMockResponse())).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining('damaged'),
       });
 
-      consoleErrorSpy.mockRestore();
+      expect(uploadToStorage).not.toHaveBeenCalled();
     });
 
     it('should skip metadata extraction for video files', async () => {
@@ -825,6 +809,10 @@ describe('comfyui routes', () => {
           errorMessage: null,
         },
       });
+      // A result ends the generator's failures in a row
+      expect(prisma.generationRecipe.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { consecutiveFailures: 0, nextAttemptAt: null } })
+      );
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith({
         success: true,

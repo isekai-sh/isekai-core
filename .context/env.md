@@ -154,12 +154,50 @@ S3_PATH_PREFIX=tenant-123/
 FRONTEND_URL=http://localhost:3000
 PORT=4000
 NODE_ENV=development
+TZ=UTC
 ```
+
+**TZ:** The timezone of everything the app shows and accepts, such as `Asia/Jakarta`. An unknown name
+stops startup. The backend, the publisher and the media worker need the same value; the compose files
+pass it to all three. Times are stored in UTC, so a change moves no stored time. Rules keep their hours,
+and their next runs are calculated again within a minute, none in the past. Leave PostgreSQL as it is.
 
 **NODE_ENV:**
 
 - `development` - Dev mode, verbose logging
 - `production` - Prod mode, HTTPS enforcement, secure cookies
+
+```bash
+MCP_ALLOWED_HOSTS=                  # isekai.example.com,192.0.2.10
+```
+
+More host names for the MCP endpoint, without `http://` and port. `localhost` and the hosts of
+`FRONTEND_URL` and `DEVIANTART_REDIRECT_URI` always work. A request to another host, or from a website on
+another host, gets a 403.
+
+---
+
+## Time Zone
+
+```bash
+TZ=UTC                              # Name such as Asia/Jakarta, one zone for the whole instance
+```
+
+The compose files pass it to `migrate`, the API, the publisher and the media worker. There is no setting per user. The database stores UTC.
+
+---
+
+## Compose Files
+
+```bash
+ISEKAI_VERSION=                     # Required by docker-compose.prod.yml, the release for all services
+ISEKAI_IMAGE_PREFIX=ghcr.io/isekai-sh
+POSTGRES_BIND=127.0.0.1             # Also REDIS_BIND, PUBLISHER_HEALTH_BIND, MINIO_CONSOLE_BIND
+REDIS_MAX_MEMORY=256mb              # docker-compose.yml only. When full, Redis refuses writes
+MEMORY_LIMIT_REDIS=512M             # Twice REDIS_MAX_MEMORY
+```
+
+The images set `BUILD_VERSION` and `BUILD_COMMIT`, which `/health` reports. Do not set them yourself. See `docs/deployment.md`.
 
 ---
 
@@ -320,6 +358,7 @@ SESSION_MAX_AGE_DAYS=30
 - **postgres** - PostgreSQL database
 - **redis** - Redis cache/sessions
 - **minio** - S3-compatible storage
+- **migrate** - Runs the migrations and ends; the services below wait for it
 - **backend** - Express API server
 - **frontend** - React SPA
 - **publisher** - BullMQ worker

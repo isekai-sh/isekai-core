@@ -313,8 +313,7 @@ export async function getDeviantArtAccessToken(
           refreshToken: responseBody.refresh_token,
           tokenExpiresAt: new Date(refreshedAt.getTime() + responseBody.expires_in * 1000),
           refreshTokenExpiresAt: new Date(
-            refreshedAt.getTime() +
-              (options.refreshTokenExpiryDays ?? 90) * 24 * 60 * 60 * 1000
+            refreshedAt.getTime() + (options.refreshTokenExpiryDays ?? 90) * 24 * 60 * 60 * 1000
           ),
           lastRefreshTokenRefresh: refreshedAt,
           lastTokenValidatedAt: refreshedAt,

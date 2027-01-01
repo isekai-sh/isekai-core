@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { readFileSync } from 'fs';
+import { fakeApi } from './dev/fake-api';
 
 // Read version from root package.json
 const rootPackageJson = JSON.parse(
@@ -13,7 +14,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(__dirname, '../../'), '');
 
   return {
-    plugins: [react()],
+    // `vite --mode fake`: made-up data, without the API
+    plugins: [react(), ...(mode === 'fake' ? [fakeApi()] : [])],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

@@ -11,6 +11,18 @@ jobs:
     name: Test & Build
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -39,10 +51,19 @@ jobs:
           DATABASE_URL: postgresql://user:password@localhost:5432/dbname
 
       - name: Run tests with coverage
-        run: pnpm test:coverage
+        # A database for each package, and one test file at a time: they empty the database they use
+        run: |
+          pnpm --filter isekai-frontend test:coverage
+          number=1
+          for package in @isekai/shared isekai-backend isekai-publisher; do
+            export DATABASE_URL="postgresql://postgres:password@localhost:5432/test_$number"
+            psql postgresql://postgres:password@localhost:5432/postgres -c "CREATE DATABASE test_$number"
+            pnpm --filter @isekai/shared exec prisma migrate deploy
+            INTEGRATION_DATABASE_URL="$DATABASE_URL" INTEGRATION_REDIS_URL="redis://localhost:6379/$number" \
+              pnpm --filter "$package" test:coverage --no-file-parallelism
+            number=$((number + 1))
+          done
         env:
-          # Required for tests
-          DATABASE_URL: postgresql://user:password@localhost:5432/dbname
           # Frontend env vars (optional - used as fallback during local dev)
           # Frontend now uses runtime config, but these are kept for backwards compatibility
           VITE_API_URL: http://localhost:3000

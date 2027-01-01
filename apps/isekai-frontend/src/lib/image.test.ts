@@ -8,115 +8,88 @@
  *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU Affero General Public License for more details.
  *
  * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from 'vitest';
-import { fallbackImageToOriginal, selectImageVariant } from './image';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ALLOWED_MIME_TYPES, MAX_FILE_SIZE } from '@isekai/shared/storage';
+import { MAX_UPLOAD_BYTES, sizeOf, UPLOAD_TYPES, uploadType, whyNotUsable } from './image';
 
-describe('selectImageVariant', () => {
-  const original = 'https://storage.example/original.png';
+const file = (name: string, type: string, size = 10) => {
+  const made = new File(['x'], name, { type });
+  Object.defineProperty(made, 'size', { value: size });
+  return made;
+};
 
-  it('falls back to storageUrl when variants are absent', () => {
-    expect(selectImageVariant({ storageUrl: original }, 400)).toBe(original);
-    expect(selectImageVariant({ storageUrl: original, variants: null }, 400)).toBe(original);
+describe('files that can be uploaded', () => {
+  it('are the same ones that the server takes', () => {
+    expect([...UPLOAD_TYPES].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
+    expect(MAX_UPLOAD_BYTES).toBe(MAX_FILE_SIZE);
   });
 
-  it('selects the smallest variant that satisfies the target width', () => {
-    const source = {
-      storageUrl: original,
-      variants: [
-        { width: 1200, format: 'webp', storageUrl: 'https://storage.example/1200.webp' },
-        { width: 128, format: 'webp', storageUrl: 'https://storage.example/128.webp' },
-        { width: 400, format: 'webp', storageUrl: 'https://storage.example/400.webp' },
-      ],
-    };
-
-    expect(selectImageVariant(source, 256)).toBe('https://storage.example/400.webp');
+  it('are known by their name if the system does not say the type', () => {
+    expect(uploadType(file('clip.MOV', ''))).toBe('video/quicktime');
+    expect(uploadType(file('notes', ''))).toBeNull();
   });
 
-  it('selects the largest variant when every variant is narrower than the target', () => {
-    const source = {
-      storageUrl: original,
-      variants: [
-        { width: 128, format: 'webp', storageUrl: 'https://storage.example/128.webp' },
-        { width: 400, format: 'webp', storageUrl: 'https://storage.example/400.webp' },
-      ],
-    };
-
-    expect(selectImageVariant(source, 1200)).toBe('https://storage.example/400.webp');
+  it.each([
+    [file('old.bmp', 'image/bmp'), 'wrong type', 'BMP is not supported. Save it as PNG or JPEG.'],
+    [file('a.heic', 'image/heic'), 'wrong type', 'HEIC is not supported. Save it as PNG or JPEG.'],
+    [file('a.pdf', 'application/pdf'), 'wrong type', /^PDF is not supported. Use PNG/],
+    [file('a.png', 'image/png', 0), 'empty', 'The file is empty.'],
+    [
+      file('a.png', 'image/png', MAX_UPLOAD_BYTES + 1),
+      'too large',
+      'It has 51 MB. The limit is 50 MB.',
+    ],
+  ])('a wrong one says why (FL7, H4)', (wrong, short, text) => {
+    expect(whyNotUsable(wrong)).toEqual({
+      short,
+      text: typeof text === 'string' ? text : expect.stringMatching(text),
+    });
   });
 
-  it('prefers modern formats when variants have the same width', () => {
-    const source = {
-      storageUrl: original,
-      variants: [
-        { width: 400, format: 'png', storageUrl: 'https://storage.example/400.png' },
-        { width: 400, format: 'webp', storageUrl: 'https://storage.example/400.webp' },
-        { width: 400, format: 'avif', storageUrl: 'https://storage.example/400.avif' },
-      ],
-    };
-
-    expect(selectImageVariant(source, 400)).toBe('https://storage.example/400.avif');
-  });
-
-  it('ignores unusable variants and safely handles invalid targets', () => {
-    const source = {
-      storageUrl: original,
-      variants: [
-        { width: 0, format: 'webp', storageUrl: 'https://storage.example/zero.webp' },
-        { width: 400, format: 'webp', storageUrl: '' },
-      ],
-    };
-
-    expect(selectImageVariant(source, 400)).toBe(original);
-    expect(selectImageVariant({ ...source, variants: [] }, Number.NaN)).toBe(original);
-  });
-
-  it('returns an empty URL when no source is available', () => {
-    expect(selectImageVariant(undefined, 400)).toBe('');
-    expect(selectImageVariant(null, 400)).toBe('');
+  it('a good one has no reason', () => {
+    expect(whyNotUsable(file('a.png', 'image/png', MAX_UPLOAD_BYTES))).toBeNull();
   });
 });
 
-describe('fallbackImageToOriginal', () => {
-  it('swaps a failed variant to the original URL only once', () => {
-    const image = document.createElement('img');
-    let assignedSrc = 'https://storage.example/400.webp';
-    let assignments = 0;
+describe('sizeOf (H5)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const stubImage = (behave: (image: any) => void) =>
+    vi.stubGlobal(
+      'Image',
+      class {
+        naturalWidth = 640;
+        naturalHeight = 480;
+        set src(_: string) {
+          queueMicrotask(() => behave(this));
+        }
+      }
+    );
 
-    image.setAttribute('src', assignedSrc);
-    Object.defineProperty(image, 'src', {
-      configurable: true,
-      get: () => assignedSrc,
-      set: (value: string) => {
-        assignments += 1;
-        assignedSrc = value;
-        image.setAttribute('src', value);
-      },
-    });
-
-    fallbackImageToOriginal(image, 'https://storage.example/original.png');
-    fallbackImageToOriginal(image, 'https://storage.example/original.png');
-
-    expect(assignments).toBe(1);
-    expect(image.getAttribute('src')).toBe('https://storage.example/original.png');
-    expect(image.dataset.originalFallbackUrl).toBe('https://storage.example/original.png');
+  it('reads width and height', async () => {
+    stubImage((image) => image.onload());
+    expect(await sizeOf('blob:1', 'image/png')).toEqual({ width: 640, height: 480 });
   });
 
-  it('allows a reused image element to retry a different file original', () => {
-    const image = document.createElement('img');
-    image.setAttribute('src', 'https://storage.example/first-variant.webp');
+  it('is null for a picture that cannot be opened', async () => {
+    stubImage((image) => image.onerror());
+    expect(await sizeOf('blob:1', 'image/png')).toBeNull();
+  });
 
-    fallbackImageToOriginal(image, 'https://storage.example/first-original.png');
-    image.setAttribute('src', 'https://storage.example/second-variant.webp');
-    fallbackImageToOriginal(image, 'https://storage.example/second-original.png');
-
-    expect(image.getAttribute('src')).toBe('https://storage.example/second-original.png');
-    expect(image.dataset.originalFallbackUrl).toBe('https://storage.example/second-original.png');
+  it('gives up after 10 seconds', async () => {
+    vi.useFakeTimers();
+    stubImage(() => {});
+    const size = sizeOf('blob:1', 'image/png');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await size).toEqual({});
   });
 });

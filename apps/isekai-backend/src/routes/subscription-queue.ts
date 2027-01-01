@@ -16,18 +16,32 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   SUBSCRIPTION_MULTI_TIER_CAPABILITY,
-  canonicalizeSubscriptionTierNames,
+  clearWaitingReason,
   makeSubscriptionIdempotencyKey,
   NO_FILE_WAS_PUBLISHED,
+  NOT_PAUSED,
+  queueForSubscribers,
   sameSubscriptionTierSet,
   stashUploadTitle,
 } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
+import { noteHelperSeen } from '../lib/helper-state.js';
+import { logger } from '../lib/logger.js';
+import { detailsToSave, isSentWhenChecked } from '../lib/subscriber-jobs.js';
 import { AppError } from '../middleware/error.js';
-import { publishDeviationNow } from '../queues/deviation-publisher.js';
 
 const router = Router();
+
+router.use(async (req, _res, next) => {
+  if (req.apiKeyAuth) {
+    await noteHelperSeen(req.apiKeyAuth.userId).catch((error) =>
+      logger.error('Could not save when the browser helper was seen', { error: String(error) })
+    );
+  }
+  next();
+});
+
 const LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
 /** Drafts whose Sta.sh item is there to submit: uploaded after the last edit, not published. */
@@ -52,17 +66,6 @@ const DRY_RUN_IS_DONE: Prisma.DeviationWhereInput = {
   ],
 };
 
-const tierNameSchema = z.string().trim().min(1).max(100);
-
-const fillSchema = z.object({
-  targetTierName: tierNameSchema,
-  targetTierId: z.string().trim().min(1).max(200).optional(),
-  targetTierNames: z.array(tierNameSchema).min(1).max(10).optional(),
-  quantity: z.number().int().min(1).max(50),
-  selectionMethod: z.enum(['random', 'fifo', 'lifo']).default('fifo'),
-  dryRun: z.boolean().default(true),
-});
-
 const clientSchema = z.object({
   clientId: z.string().trim().min(1).max(200),
 });
@@ -82,33 +85,6 @@ const failureSchema = clientSchema.extend({
   needsAttention: z.boolean().default(false),
 });
 
-function makeIdempotencyKey(
-  deviationId: string,
-  targetTierId: string | undefined,
-  targetTierName: string,
-  targetTierNames: readonly string[],
-  dryRun: boolean
-): string {
-  return makeSubscriptionIdempotencyKey({
-    deviationId,
-    targetTierId,
-    primaryTierName: targetTierName,
-    targetTierNames,
-    dryRun,
-  });
-}
-
-function resolveTargetTierNames(primaryTierName: string, targetTierNames?: string[]): string[] {
-  try {
-    return canonicalizeSubscriptionTierNames(
-      targetTierNames?.length ? targetTierNames : [primaryTierName],
-      primaryTierName
-    );
-  } catch (error) {
-    throw new AppError(400, error instanceof Error ? error.message : 'Invalid subscription tiers');
-  }
-}
-
 function reportedTierNames(
   result: Prisma.JsonValue | undefined,
   singletonName: string
@@ -127,15 +103,6 @@ function reportedTierNames(
 function makeStashUrl(stashItemId: string | null | undefined): string | undefined {
   if (!stashItemId || !/^\d+$/.test(stashItemId)) return undefined;
   return `https://www.deviantart.com/stash/0${BigInt(stashItemId).toString(36)}`;
-}
-
-function shuffle<T>(values: T[]): T[] {
-  const result = [...values];
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
 }
 
 function serializeJob(item: any, verifiedStashUrl?: string) {
@@ -221,178 +188,45 @@ router.get('/', async (req, res) => {
   });
 });
 
-// Select Core drafts, prepare fresh ones in Sta.sh, and create deterministic
-// browser jobs that remain unclaimable until their stash item ID is known.
-router.post('/fill', async (req, res) => {
-  const user = req.user!;
-  const input = fillSchema.parse(req.body);
-  const targetTierNames = resolveTargetTierNames(input.targetTierName, input.targetTierNames);
-  const requiresMultiTier = targetTierNames.length > 1;
-  const activeStatuses = ['pending', 'processing', 'completed'] as const;
-  const alreadyQueuedFilter = {
-    targetTierName: input.targetTierName,
-    targetTierNames: { equals: targetTierNames },
-    dryRun: input.dryRun,
-    status: { in: [...activeStatuses] },
+/** Jobs that the helper cannot finish say why, instead of waiting for ever without a word. */
+async function explainStuckJobs(
+  userId: string,
+  supportsMultiTier: boolean,
+  staleBefore: Date
+): Promise<void> {
+  const givenUp = {
+    userId,
+    status: 'processing' as const,
+    lockedAt: { lt: staleBefore },
+    attempts: { gte: MAX_ATTEMPTS },
   };
-  const readyWhere: Prisma.DeviationWhereInput = {
-    userId: user.id,
-    status: 'draft',
-    stashItemId: { not: null },
-    ...NO_FILE_WAS_PUBLISHED,
-    AND: [
-      { subscriptionQueues: { none: alreadyQueuedFilter } },
-      ...(input.dryRun
-        ? []
-        : [
-            {
-              subscriptionQueues: {
-                some: {
-                  targetTierName: input.targetTierName,
-                  targetTierNames: { equals: targetTierNames },
-                  dryRun: true,
-                  status: 'completed' as const,
-                },
-              },
-            },
-          ]),
-    ],
-  };
-
-  const readyCandidates = await prisma.deviation.findMany({
-    where: readyWhere,
-    orderBy:
-      input.selectionMethod === 'lifo'
-        ? { stashedAt: 'desc' }
-        : input.selectionMethod === 'fifo'
-          ? { stashedAt: 'asc' }
-          : { createdAt: 'asc' },
-    take: input.selectionMethod === 'random' ? 1000 : input.quantity * 3,
-    select: { id: true },
+  const ended = { processingBy: null, lockedAt: null };
+  await prisma.subscriptionQueue.updateMany({
+    where: { ...givenUp, dryRun: true },
+    data: {
+      ...ended,
+      status: 'failed',
+      errorMessage: `The browser helper stopped ${MAX_ATTEMPTS} times while it checked this image.`,
+    },
   });
-  const orderedReady =
-    input.selectionMethod === 'random' ? shuffle(readyCandidates) : readyCandidates;
-  const selectedReady = orderedReady.slice(0, input.quantity);
-
-  let created = 0;
-  let freshAvailable = 0;
-  for (const deviation of selectedReady) {
-    const result = await prisma.subscriptionQueue.createMany({
-      data: [
-        {
-          userId: user.id,
-          deviationId: deviation.id,
-          targetTierId: input.targetTierId,
-          targetTierName: input.targetTierName,
-          targetTierNames,
-          requiresMultiTier,
-          dryRun: input.dryRun,
-          idempotencyKey: makeIdempotencyKey(
-            deviation.id,
-            input.targetTierId,
-            input.targetTierName,
-            targetTierNames,
-            input.dryRun
-          ),
-        },
-      ],
-      skipDuplicates: true,
-    });
-    created += result.count;
-  }
-
-  // Dry-run jobs may start with an ordinary Core draft. Stage it for Sta.sh
-  // first; the browser claim endpoint will keep the queue item pending until
-  // the publisher stores the exact stash item ID.
-  if (input.dryRun && created < input.quantity) {
-    const freshWhere: Prisma.DeviationWhereInput = {
-      userId: user.id,
-      status: 'draft',
-      scheduledAt: null,
-      stashItemId: null,
-      files: { some: {}, ...NO_FILE_WAS_PUBLISHED.files },
-      subscriptionQueues: { none: alreadyQueuedFilter },
-    };
-    const freshCandidates = await prisma.deviation.findMany({
-      where: freshWhere,
-      orderBy: input.selectionMethod === 'lifo' ? { createdAt: 'desc' } : { createdAt: 'asc' },
-      take: input.selectionMethod === 'random' ? 1000 : (input.quantity - created) * 3,
-      select: { id: true, uploadMode: true },
-    });
-    freshAvailable = freshCandidates.length;
-    const orderedFresh =
-      input.selectionMethod === 'random' ? shuffle(freshCandidates) : freshCandidates;
-
-    for (const deviation of orderedFresh) {
-      if (created >= input.quantity) break;
-      const now = new Date();
-      const staged = await prisma.$transaction(async (tx) => {
-        const locked = await tx.deviation.updateMany({
-          where: {
-            id: deviation.id,
-            userId: user.id,
-            status: 'draft',
-            scheduledAt: null,
-            stashItemId: null,
-            ...NO_FILE_WAS_PUBLISHED,
-          },
-          data: {
-            status: 'scheduled',
-            stashOnly: true,
-            scheduledAt: now,
-            actualPublishAt: now,
-            retryCount: 0,
-            executionVersion: { increment: 1 },
-          },
-        });
-        if (locked.count === 0) return false;
-
-        await tx.subscriptionQueue.create({
-          data: {
-            userId: user.id,
-            deviationId: deviation.id,
-            targetTierId: input.targetTierId,
-            targetTierName: input.targetTierName,
-            targetTierNames,
-            requiresMultiTier,
-            dryRun: true,
-            idempotencyKey: makeIdempotencyKey(
-              deviation.id,
-              input.targetTierId,
-              input.targetTierName,
-              targetTierNames,
-              true
-            ),
-          },
-        });
-        return true;
-      });
-
-      if (!staged) continue;
-      created++;
-      try {
-        await publishDeviationNow(deviation.id, user.id, deviation.uploadMode);
-      } catch (error) {
-        // Past-due recovery sees the persisted scheduled row and retries the
-        // Redis enqueue without duplicating the local draft.
-        console.error(`Failed to enqueue Sta.sh preparation for ${deviation.id}:`, error);
-      }
-    }
-  }
-
-  res.status(201).json({
-    created,
-    requested: input.quantity,
-    available: readyCandidates.length + freshAvailable,
-    dryRun: input.dryRun,
-    message:
-      created > 0
-        ? `${created} draft(s) queued for ${input.dryRun ? 'Sta.sh preparation and dry-run inspection' : 'subscriber submission'}.`
-        : input.dryRun
-          ? 'No eligible drafts were available.'
-          : 'No dry-run-verified Sta.sh drafts were available.',
+  await prisma.subscriptionQueue.updateMany({
+    where: { ...givenUp, dryRun: false },
+    data: {
+      ...ended,
+      status: 'needs_attention',
+      errorMessage: `The browser helper stopped ${MAX_ATTEMPTS} times while it sent this image. Look on DeviantArt whether subscribers have it before you try again.`,
+    },
   });
-});
+  if (!supportsMultiTier) {
+    await prisma.subscriptionQueue.updateMany({
+      where: { userId, status: 'pending', requiresMultiTier: true, errorMessage: null },
+      data: {
+        errorMessage:
+          'This is for several tiers, which needs a newer version of the browser helper.',
+      },
+    });
+  }
+}
 
 // Claim one job for the API key's DeviantArt account. Conditional update keeps
 // two browser profiles from claiming the same item concurrently.
@@ -406,11 +240,13 @@ router.get('/next', async (req, res) => {
       .filter(Boolean)
   ).has(SUBSCRIPTION_MULTI_TIER_CAPABILITY);
   const staleBefore = new Date(Date.now() - LOCK_TIMEOUT_MS);
+  await explainStuckJobs(user.id, supportsMultiTier, staleBefore);
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const candidate = await prisma.subscriptionQueue.findFirst({
       where: {
         userId: user.id,
+        user: NOT_PAUSED,
         ...(supportsMultiTier ? {} : { requiresMultiTier: false }),
         AND: [
           { deviation: CURRENT_STASH_COPY },
@@ -433,6 +269,7 @@ router.get('/next', async (req, res) => {
       where: {
         id: candidate.id,
         userId: user.id,
+        user: NOT_PAUSED,
         deviation: CURRENT_STASH_COPY,
         OR: [{ status: 'pending' }, { status: 'processing', lockedAt: { lt: staleBefore } }],
       },
@@ -498,6 +335,28 @@ router.post('/:id/heartbeat', async (req, res) => {
   res.status(204).send();
 });
 
+/** Whether the automation is on and for the same tiers. Their order does not matter. */
+async function isStillWanted(
+  userId: string,
+  automationId: string,
+  job: { targetTierName: string; targetTierNames: string[] }
+): Promise<boolean> {
+  const automation = await prisma.automation.findFirst({
+    where: {
+      id: automationId,
+      userId,
+      kind: 'subscription',
+      enabled: true,
+      subscriptionTierName: job.targetTierName,
+    },
+    select: { subscriptionTargetTierNames: true },
+  });
+  return (
+    automation !== null &&
+    sameSubscriptionTierSet(automation.subscriptionTargetTierNames, job.targetTierNames)
+  );
+}
+
 router.post('/:id/complete', async (req, res) => {
   const user = req.user!;
   const input = completionSchema.parse(req.body);
@@ -524,26 +383,12 @@ router.post('/:id/complete', async (req, res) => {
     }
   }
 
-  const promotionAutomation =
-    item.dryRun && item.automationId
-      ? await prisma.automation.findFirst({
-          where: {
-            id: item.automationId,
-            userId: user.id,
-            kind: 'subscription',
-            enabled: true,
-            subscriptionDryRun: false,
-            subscriptionTierName: item.targetTierName,
-            subscriptionTargetTierNames: { equals: item.targetTierNames },
-          },
-          select: {
-            id: true,
-            subscriptionTierId: true,
-            subscriptionTierName: true,
-            subscriptionTargetTierNames: true,
-          },
-        })
-      : null;
+  // A check leads to the submission unless the automation was switched off or changed since. Then
+  // the image is Ready again, with its private copy.
+  const isWanted =
+    item.dryRun &&
+    (isSentWhenChecked(item) ||
+      (item.automationId !== null && (await isStillWanted(user.id, item.automationId, item))));
 
   await prisma.$transaction(async (tx) => {
     const completed = await tx.subscriptionQueue.updateMany({
@@ -581,28 +426,24 @@ router.post('/:id/complete', async (req, res) => {
         where: { deviationId: item.deviationId, stashItemId: submitted.stashItemId },
         data: { publishState: 'published' },
       });
-    } else if (promotionAutomation?.subscriptionTierName) {
-      await tx.subscriptionQueue.createMany({
-        data: [
-          {
-            userId: user.id,
-            deviationId: item.deviationId,
-            automationId: promotionAutomation.id,
-            targetTierId: promotionAutomation.subscriptionTierId,
-            targetTierName: item.targetTierName,
-            targetTierNames: item.targetTierNames,
-            requiresMultiTier: item.requiresMultiTier,
-            dryRun: false,
-            idempotencyKey: makeIdempotencyKey(
-              item.deviationId,
-              promotionAutomation.subscriptionTierId ?? undefined,
-              item.targetTierName,
-              item.targetTierNames,
-              false
-            ),
-          },
-        ],
-        skipDuplicates: true,
+      await clearWaitingReason(tx, item.deviationId);
+    } else if (isWanted) {
+      await queueForSubscribers(tx, {
+        userId: user.id,
+        deviationId: item.deviationId,
+        automationId: item.automationId,
+        targetTierId: item.targetTierId,
+        targetTierName: item.targetTierName,
+        targetTierNames: item.targetTierNames,
+        requiresMultiTier: item.requiresMultiTier,
+        dryRun: false,
+        idempotencyKey: makeSubscriptionIdempotencyKey({
+          deviationId: item.deviationId,
+          targetTierId: item.targetTierId,
+          primaryTierName: item.targetTierName,
+          targetTierNames: item.targetTierNames,
+          dryRun: false,
+        }),
       });
     }
   });
@@ -635,37 +476,13 @@ router.post('/:id/fail', async (req, res) => {
       processingBy: null,
       lockedAt: null,
       errorMessage: input.errorMessage,
-      ...(input.errorDetails ? { errorDetails: input.errorDetails as Prisma.InputJsonValue } : {}),
+      ...(input.errorDetails ? { errorDetails: detailsToSave(item, input.errorDetails) } : {}),
       screenshotKey: input.screenshotKey,
     },
   });
   if (failed.count === 0) throw new AppError(409, 'Subscription job lease was lost');
 
   res.json({ willRetry, needsAttention: input.needsAttention });
-});
-
-router.post('/:id/retry', async (req, res) => {
-  const user = req.user!;
-  const item = await prisma.subscriptionQueue.findFirst({
-    where: { id: req.params.id, userId: user.id },
-  });
-  if (!item) throw new AppError(404, 'Subscription queue item not found');
-  if (!['failed', 'needs_attention'].includes(item.status)) {
-    throw new AppError(409, 'Only failed or attention-required jobs can be retried');
-  }
-
-  const updated = await prisma.subscriptionQueue.update({
-    where: { id: item.id },
-    data: {
-      status: 'pending',
-      attempts: 0,
-      processingBy: null,
-      lockedAt: null,
-      errorMessage: null,
-      errorDetails: undefined,
-    },
-  });
-  res.json(updated);
 });
 
 export { router as subscriptionQueueRouter };

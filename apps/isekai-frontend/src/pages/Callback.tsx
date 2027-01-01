@@ -16,31 +16,66 @@
  */
 
 import { useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuthStore } from '@/stores/auth';
+import { useSearchParams } from 'react-router-dom';
+import { ExternalLink } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useLogin } from '@/hooks/useLogin';
+import { leaveTo } from '@/lib/account-address';
+import { loginError, needsSwitch } from '@/lib/login-errors';
+import { pageAfterLogin } from '@/lib/return-to';
 
+/**
+ * Where a login ends that did not work. One that worked goes on to its page at once. Without an
+ * account yet that is the login, which explains it. Else the person can go back to their page.
+ */
 export function Callback() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const { fetchUser } = useAuthStore();
+  const [params] = useSearchParams();
+  const code = params.get('error');
+  const intent = params.get('intent');
+  const accountId = params.get('accountId') ?? undefined;
+  const isSecondLogin = intent === 'add' || (intent === 'reconnect' && !!accountId);
+  const returnTo = pageAfterLogin(params);
+  const { start, isStarting } = useLogin();
 
   useEffect(() => {
-    const error = searchParams.get('error');
-    if (error) {
-      navigate('/login?error=' + encodeURIComponent(error));
-      return;
-    }
+    document.title = 'Sign in · Isekai';
+    if (!code) leaveTo('/');
+    else if (!isSecondLogin) leaveTo(`/login?${params}`);
+  }, [code, isSecondLogin, params]);
+  if (!code || !isSecondLogin) return null;
 
-    // Fetch user data after OAuth callback
-    fetchUser().then(() => {
-      navigate('/dashboard');
-    });
-  }, [searchParams, navigate, fetchUser]);
-
+  const { title, text } = loginError(code, params.get('name'));
   return (
-    <div className="flex flex-col items-center justify-center gap-4">
-      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      <p className="text-muted-foreground">Connecting to DeviantArt...</p>
+    <div role="alert" className="w-full max-w-sm space-y-4 p-4">
+      <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
+      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{text}</p>
+      <div className="flex flex-col gap-2">
+        {needsSwitch(code) && (
+          <Button asChild size="lg">
+            <a href="https://www.deviantart.com" target="_blank" rel="noreferrer">
+              Open DeviantArt to switch
+              <ExternalLink aria-hidden="true" />
+            </a>
+          </Button>
+        )}
+        <Button
+          size="lg"
+          variant={needsSwitch(code) ? 'outline' : 'default'}
+          disabled={isStarting}
+          onClick={() =>
+            void start({
+              intent: intent === 'add' ? 'add' : 'reconnect',
+              accountId: intent === 'add' ? undefined : accountId,
+              returnTo,
+            })
+          }
+        >
+          {needsSwitch(code) ? 'I switched, try again' : 'Try again'}
+        </Button>
+        <Button asChild size="lg" variant="ghost">
+          <a href={returnTo}>Back to Isekai</a>
+        </Button>
+      </div>
     </div>
   );
 }

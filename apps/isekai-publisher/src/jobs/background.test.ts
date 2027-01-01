@@ -45,6 +45,18 @@ it('goes on after a run that failed', async () => {
   expect(console.error).toHaveBeenCalledTimes(2);
 });
 
+it('does not repeat an outage of PostgreSQL with every run', async () => {
+  const work = vi.fn().mockRejectedValue(
+    Object.assign(new Error("Can't reach database server at db:5432"), {
+      name: 'PrismaClientKnownRequestError',
+    })
+  );
+  background.runEvery('Test', 1_000, work);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(work).toHaveBeenCalledTimes(5);
+  expect(console.error).toHaveBeenCalledTimes(1);
+});
+
 it('waits for the running work on a stop and starts nothing after it', async () => {
   let finish = () => {};
   const work = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));

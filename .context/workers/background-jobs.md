@@ -17,242 +17,30 @@
 
 **Jobs:**
 
-1. Auto-Scheduler (every 5 minutes)
+1. Auto-Scheduler (every minute)
 2. Stuck Job Recovery (every 5 minutes)
 3. Past-Due Recovery (every 10 minutes)
 4. Lock Cleanup (every 30 minutes)
 5. Storage Deletions (every 30 seconds)
+6. Agent Request Expiry (every 5 minutes): marks publish requests that nobody answered within 24 hours
 
 ---
 
 ## 1. Auto-Scheduler
 
-**File:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
-**Schedule:** Every 5 minutes (`*/5 * * * *`)
-**Purpose:** Execute automation workflows - select drafts and schedule them
+**File:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`, every minute.
 
-**See:** `.context/features/automation.md` for complete workflow details
+Ends pauses that are over and interrupted runs, plans rules that have no next run, runs what is due
+(claimed first, so a planned time runs at most once) and what "Run now" asked for. Images and their
+order come from `packages/shared/src/automations/select-images.ts`, which the forecast uses too.
+Every planned time writes a row of history with what was taken and why not more. See
+`.context/features/automation.md`.
 
-**High-Level Flow:**
-
-```
-1. Find all enabled automations (with active rules)
-2. For each automation:
-   a. Acquire execution lock (prevent concurrent runs)
-   b. Check schedule rules → should run now?
-   c. Determine how many deviations to schedule
-   d. Select drafts based on strategy (random, fifo, lifo)
-   e. Apply default values (tags, description, etc.)
-   f. Calculate schedule time + jitter
-   g. Update deviations → scheduled status
-   h. Queue for publishing (deviation-publisher)
-   i. Optionally add to sale queue
-   j. Release execution lock
-   k. Log execution results
-```
-
-**Execution Lock Pattern:**
-
-```typescript
-// Prevent concurrent automation execution
-const lockTimeout = 5 * 60 * 1000; // 5 minutes
-const lockCutoff = new Date(Date.now() - lockTimeout);
-
-const lockAcquired = await prisma.automation.updateMany({
-  where: {
-    id: automation.id,
-    OR: [
-      { isExecuting: false },
-      { lastExecutionLock: null },
-      { lastExecutionLock: { lt: lockCutoff } }, // Expired lock
-    ],
-  },
-  data: {
-    isExecuting: true,
-    lastExecutionLock: new Date(),
-  },
-});
-
-if (lockAcquired.count === 0) {
-  console.log('Automation already executing, skipping');
-  return;
-}
-
-try {
-  await executeAutomation(automation);
-} finally {
-  // Always release lock
-  await prisma.automation.update({
-    where: { id: automation.id },
-    data: { isExecuting: false },
-  });
-}
-```
-
-**Schedule Rule Evaluation:**
-
-### Fixed Time Rule
-
-```typescript
-// Rule: Post at 14:00 on Monday, Wednesday, Friday
-{
-  type: "fixed_time",
-  timeOfDay: "14:00",
-  daysOfWeek: ["monday", "wednesday", "friday"]
-}
-
-// Check if should trigger
-const now = new Date();
-const userTime = dateFnsTz.utcToZonedTime(now, user.timezone);
-const currentDay = dateFnsTz.format(userTime, 'EEEE').toLowerCase();
-const currentTime = dateFnsTz.format(userTime, 'HH:mm');
-
-const shouldTrigger =
-  rule.daysOfWeek.includes(currentDay) &&
-  currentTime === rule.timeOfDay;
-```
-
-### Fixed Interval Rule
-
-```typescript
-// Rule: Every 4 hours, schedule 2 deviations
-{
-  type: "fixed_interval",
-  intervalMinutes: 240,
-  deviationsPerInterval: 2
-}
-
-// Check when last executed
-const lastExecution = await prisma.automationExecutionLog.findFirst({
-  where: { automationId: automation.id },
-  orderBy: { executedAt: 'desc' }
-});
-
-const minutesSinceLastExecution =
-  (Date.now() - lastExecution.executedAt.getTime()) / 60000;
-
-if (minutesSinceLastExecution >= rule.intervalMinutes) {
-  return rule.deviationsPerInterval; // Schedule this many
-}
-```
-
-### Daily Quota Rule
-
-```typescript
-// Rule: Maximum 5 posts per day
-{
-  type: "daily_quota",
-  dailyQuota: 5
-}
-
-// Count scheduled today
-const startOfDay = dateFnsTz.startOfDay(
-  dateFnsTz.utcToZonedTime(new Date(), user.timezone)
-);
-
-const scheduledToday = await prisma.deviation.count({
-  where: {
-    automationId: automation.id,
-    status: { in: ['scheduled', 'uploading', 'publishing', 'published'] },
-    createdAt: { gte: startOfDay }
-  }
-});
-
-const remaining = rule.dailyQuota - scheduledToday;
-return Math.max(0, remaining);
-```
-
-**Draft Selection Strategies:**
-
-```typescript
-// Random
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  take: count * 2, // Get more, then shuffle
-});
-const selected = shuffleArray(drafts).slice(0, count);
-
-// FIFO (First In First Out)
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  orderBy: { createdAt: 'asc' },
-  take: count,
-});
-
-// LIFO (Last In First Out)
-const drafts = await prisma.deviation.findMany({
-  where: { userId, status: 'draft' },
-  orderBy: { createdAt: 'desc' },
-  take: count,
-});
-```
-
-**Apply Default Values:**
-
-```typescript
-for (const deviation of selectedDrafts) {
-  for (const defaultValue of automation.defaultValues) {
-    const currentValue = deviation[defaultValue.fieldName];
-
-    // Only apply if empty (or always if applyIfEmpty = false)
-    if (defaultValue.applyIfEmpty && currentValue != null) {
-      continue;
-    }
-
-    deviation[defaultValue.fieldName] = defaultValue.value;
-  }
-}
-```
-
-**Calculate Schedule Time with Jitter:**
-
-```typescript
-// Base schedule time (now or future based on rule)
-const scheduleTime = calculateScheduleTime(rule, user.timezone);
-
-// Add jitter (random offset)
-const jitterRange = automation.jitterMaxSeconds - automation.jitterMinSeconds;
-const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * jitterRange);
-
-const actualPublishAt = new Date(scheduleTime.getTime() + jitterSeconds * 1000);
-
-await prisma.deviation.update({
-  where: { id: deviation.id },
-  data: {
-    status: 'scheduled',
-    scheduledAt: scheduleTime,
-    jitterSeconds,
-    actualPublishAt,
-    automationId: automation.id,
-  },
-});
-```
-
-**Error Handling:**
-
-```typescript
-try {
-  const scheduledCount = await executeAutomation(automation);
-
-  await prisma.automationExecutionLog.create({
-    data: {
-      automationId: automation.id,
-      scheduledCount,
-      triggeredByRuleType: rule.type,
-    },
-  });
-} catch (error) {
-  await prisma.automationExecutionLog.create({
-    data: {
-      automationId: automation.id,
-      scheduledCount: 0,
-      errorMessage: error.message,
-      triggeredByRuleType: rule.type,
-    },
-  });
-  throw error;
-}
-```
+Other jobs of the publisher: `pause-resume.ts` (also every minute, so a long run does not delay the
+end of a pause), `past-due-recovery.ts`, `stuck-job-recovery.ts` (both skip paused accounts),
+`trash-sweeper.ts`, `storage-deletions.ts`, `generation-scheduler.ts`, `generation-history.ts`
+(failed runs without a result go after 30 days), `agent-request-expiry.ts` and
+`agent-activity-cleanup.ts` (90 days).
 
 ---
 
@@ -599,7 +387,7 @@ async function startPublisher() {
   // ... Redis connection, health checks ...
 
   // Start cron jobs
-  startAutoScheduler(); // Every 5 minutes
+  startAutoScheduler(); // Every minute
   startStuckJobRecovery(); // Every 5 minutes
   startPastDueRecovery(); // Every 10 minutes
   startLockCleanup(); // Every 30 minutes

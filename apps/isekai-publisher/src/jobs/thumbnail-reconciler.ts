@@ -1,5 +1,6 @@
 import { prisma } from '@isekai/shared/db';
 import { THUMBNAIL_VERSION } from '@isekai/shared/storage';
+import { logFailure } from '@isekai/shared/service';
 import { enqueueThumbnail } from '../lib/thumbnail-queue.js';
 
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -55,7 +56,7 @@ export function startThumbnailReconciler(): void {
   const tick = () => {
     currentRun ??= reconcileThumbnails()
       .then(() => undefined)
-      .catch((error) => console.error('[Thumbnails] Reconciliation failed', error))
+      .catch((error) => logFailure('[Thumbnails] Reconciliation failed', error))
       .finally(() => {
         currentRun = undefined;
       });

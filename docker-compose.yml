@@ -3,6 +3,8 @@
 #
 # This is the recommended way to run Isekai for self-hosting.
 # Includes MinIO for S3-compatible storage out of the box.
+#
+# `migrate` updates the database and ends. The application services wait for it.
 
 # Health checks ask /ready, so `docker compose ps` and `up --wait` show whether a service can
 # work. Docker does not restart an unhealthy container, only one that exits, so an outage of
@@ -13,8 +15,16 @@
 # 5 seconds: 60 seconds for the backend and the media worker, 120 for the publisher
 # (SHUTDOWN_LIMIT_SECONDS). Otherwise Docker kills it in the middle of an upload or a post.
 
+# Docker keeps every log line for ever unless it is told to rotate: at most 250 MB per service
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 50m
+    max-file: '5'
+
 services:
   postgres:
+    logging: *logging
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: isekai
@@ -36,7 +46,7 @@ services:
         reservations:
           memory: ${MEMORY_RESERVE_POSTGRES:-128M}
     ports:
-      - '5433:5432'
+      - '${POSTGRES_BIND:-127.0.0.1}:5433:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -47,12 +57,13 @@ services:
     restart: unless-stopped
 
   minio:
+    logging: *logging
     image: minio/minio:latest
     container_name: isekai-minio
     command: server /data --console-address ":9001"
     ports:
       - '9000:9000'   # S3 API
-      - '9001:9001'   # Web Console
+      - '${MINIO_CONSOLE_BIND:-127.0.0.1}:9001:9001' # Web Console
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
@@ -67,6 +78,7 @@ services:
 
   # Creates the default bucket on startup
   minio-init:
+    logging: *logging
     image: minio/mc:latest
     depends_on:
       minio:
@@ -80,19 +92,23 @@ services:
       "
 
   redis:
+    logging: *logging
     image: redis:7-alpine
+    # Redis holds the job queue and the logins, so it must never drop keys to make room. When it
+    # is full it refuses writes. Keep the container limit at twice maxmemory: Redis needs the rest
+    # while it rewrites its file.
     command: >
       redis-server
       --appendonly yes
       --appendfsync everysec
-      --maxmemory ${REDIS_MAX_MEMORY:-100mb}
-      --maxmemory-policy allkeys-lru
+      --maxmemory ${REDIS_MAX_MEMORY:-256mb}
+      --maxmemory-policy noeviction
     deploy:
       resources:
         limits:
-          memory: ${MEMORY_LIMIT_REDIS:-128M}
+          memory: ${MEMORY_LIMIT_REDIS:-512M}
     ports:
-      - '6379:6379'
+      - '${REDIS_BIND:-127.0.0.1}:6379:6379'
     volumes:
       - redis_data:/data
     healthcheck:
@@ -102,7 +118,24 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Updates the database to this version, then ends
+  migrate:
+    logging: *logging
+    build:
+      context: .
+      dockerfile: apps/isekai-backend/Dockerfile
+    working_dir: /app/packages/shared
+    command: ['./node_modules/.bin/prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://isekai:isekai@postgres:5432/isekai
+      TZ: ${TZ:-UTC}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+
   backend:
+    logging: *logging
     build:
       context: .
       dockerfile: apps/isekai-backend/Dockerfile
@@ -116,6 +149,7 @@ services:
       # Database & Cache
       DATABASE_URL: postgresql://isekai:isekai@postgres:5432/isekai
       REDIS_URL: redis://redis:6379
+      TZ: ${TZ:-UTC}
 
       # URLs
       FRONTEND_URL: http://localhost:3000
@@ -148,12 +182,14 @@ services:
     env_file:
       - .env
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 75s
     healthcheck:
@@ -165,6 +201,7 @@ services:
       start_period: 40s
 
   publisher:
+    logging: *logging
     build:
       context: .
       dockerfile: apps/isekai-publisher/Dockerfile
@@ -173,11 +210,12 @@ services:
         limits:
           memory: ${MEMORY_LIMIT_PUBLISHER:-256M}
     ports:
-      - '8000:8000' # Health check endpoint
+      - '${PUBLISHER_HEALTH_BIND:-127.0.0.1}:8000:8000' # Health check endpoint
     environment:
       # Database & Cache
       DATABASE_URL: postgresql://isekai:isekai@postgres:5432/isekai
       REDIS_URL: redis://redis:6379
+      TZ: ${TZ:-UTC}
       NODE_ENV: production
 
       # Node.js Memory (optional, for 1GB VPS use: --max-old-space-size=192)
@@ -189,6 +227,7 @@ services:
       # DeviantArt OAuth (same credentials as backend)
       DEVIANTART_CLIENT_ID: ${DEVIANTART_CLIENT_ID}
       DEVIANTART_CLIENT_SECRET: ${DEVIANTART_CLIENT_SECRET}
+      DEVIANTART_REDIRECT_URI: ${DEVIANTART_REDIRECT_URI:-http://localhost:4000/api/auth/deviantart/callback}
 
       # S3-Compatible Storage (defaults to local MinIO)
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
@@ -226,12 +265,14 @@ services:
     env_file:
       - .env
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 135s
     healthcheck:
@@ -243,6 +284,7 @@ services:
       start_period: 40s
 
   frontend:
+    logging: *logging
     build:
       context: .
       dockerfile: apps/isekai-frontend/Dockerfile
@@ -258,10 +300,11 @@ services:
       VITE_API_URL: ${VITE_API_URL:-http://localhost:4000/api}
       VITE_DEVIANTART_CLIENT_ID: ${DEVIANTART_CLIENT_ID}
       VITE_S3_PUBLIC_URL: ${S3_PUBLIC_URL:-http://localhost:9000/isekai-uploads}
-    env_file:
-      - .env
     depends_on:
-      - backend
+      migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
     restart: unless-stopped
 
 volumes:

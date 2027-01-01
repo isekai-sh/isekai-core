@@ -82,4 +82,29 @@ describe('normalizeComfyBaseUrl', () => {
     expect(() => normalizeComfyBaseUrl('http://user:pass@server:8188')).toThrow('not in the URL');
     expect(() => normalizeComfyBaseUrl('file:///tmp/comfy')).toThrow('HTTP or HTTPS');
   });
+
+  it.each(['http://nas/secret?', 'http://nas/secret#', 'http://nas/secret?a=1', 'http://nas/#?'])(
+    'rejects %s, which would be asked instead of the paths of ComfyUI',
+    (url) => {
+      expect(() => normalizeComfyBaseUrl(url)).toThrow('query string or fragment');
+    }
+  );
+
+  it.each([
+    'http://169.254.169.254',
+    'http://2852039166',
+    'http://[fe80::1]:8188',
+    'http://[::ffff:169.254.169.254]',
+  ])('rejects %s, where cloud servers give out credentials', (url) => {
+    expect(() => normalizeComfyBaseUrl(url)).toThrow('cannot be a ComfyUI server');
+  });
+
+  it.each([
+    'http://127.0.0.1:8188',
+    'http://192.168.1.5:8188',
+    'http://[fd00::5]:8188',
+    'https://fe80.test',
+  ])('takes %s', (url) => {
+    expect(normalizeComfyBaseUrl(url)).toBe(url);
+  });
 });

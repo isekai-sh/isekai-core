@@ -35,6 +35,11 @@ vi.mock('../db/index.js', () => ({
   },
 }));
 
+const noteHelperSeen = vi.hoisted(() => vi.fn());
+vi.mock('../lib/helper-state.js', () => ({ noteHelperSeen }));
+// Sessions are tested in auth.test.ts and accounts.test.ts
+vi.mock('./auth.js', () => ({ authMiddleware: vi.fn((_req, _res, next) => next()) }));
+
 // Mock api-key-utils
 vi.mock('../lib/api-key-utils.js', () => ({
   hashApiKey: vi.fn(),
@@ -42,12 +47,14 @@ vi.mock('../lib/api-key-utils.js', () => ({
 }));
 
 import { hybridAuthMiddleware } from './hybrid-auth.js';
+import { authMiddleware } from './auth.js';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';
 
 describe('hybridAuthMiddleware', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    noteHelperSeen.mockResolvedValue(undefined);
 
     // Restore default mock implementations after clearing
     (hashApiKey as any).mockImplementation((key: string) => `hashed_${key}`);
@@ -91,59 +98,40 @@ describe('hybridAuthMiddleware', () => {
       expect(prisma.user.findUnique).not.toHaveBeenCalled();
       expect(req.user?.id).toBe('api-user-123');
     });
+  });
 
-    it('should use session auth when Authorization header is missing', async () => {
-      const req = createMockRequest({
-        headers: {},
-        session: { userId: 'session-user-123' } as any,
-      });
-      const res = createMockResponse();
+  it.each([undefined, 'Basic abc123'])(
+    'leaves a request without a key (%s) to the session',
+    async (authorization) => {
+      const req = createMockRequest({ headers: authorization ? { authorization } : {} });
       const next = createMockNext();
-
-      const mockUser = {
-        id: 'session-user-123',
-        email: 'session@example.com',
-        deviantartUserId: 'da-456',
-        displayName: 'Session User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      // Should use session auth, not API key auth
-      expect(prisma.user.findUnique).toHaveBeenCalled();
+      await hybridAuthMiddleware(req as any, createMockResponse() as any, next);
+      expect(authMiddleware).toHaveBeenCalledWith(req, expect.anything(), next);
       expect(prisma.apiKey.findFirst).not.toHaveBeenCalled();
-      expect(req.user?.id).toBe('session-user-123');
+    }
+  );
+
+  it('works for the account of the key, whatever the browser says, and notes the helper', async () => {
+    const validKey = 'isk_' + 'a'.repeat(64);
+    const req = createMockRequest({
+      headers: { authorization: `Bearer ${validKey}`, 'x-isekai-account': 'other' },
+      session: { accounts: [{ userId: 'other', addedAt: new Date().toISOString() }] } as any,
     });
-
-    it('should use session auth when Authorization header does not start with Bearer', async () => {
-      const req = createMockRequest({
-        headers: { authorization: 'Basic abc123' },
-        session: { userId: 'session-user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      const mockUser = {
-        id: 'session-user-123',
-        email: 'session@example.com',
-        deviantartUserId: 'da-456',
-        displayName: 'Session User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      // Should fall back to session auth
-      expect(prisma.user.findUnique).toHaveBeenCalled();
-      expect(prisma.apiKey.findFirst).not.toHaveBeenCalled();
+    (prisma.apiKey.findFirst as any).mockResolvedValue({
+      id: 'key-1',
+      userId: 'mira',
+      user: { id: 'mira' },
     });
+    (prisma.apiKey.update as any).mockResolvedValue({});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    noteHelperSeen.mockRejectedValue(new Error('down'));
+    const next = createMockNext();
+    await hybridAuthMiddleware(req as any, createMockResponse() as any, next);
+    expect(req.user).toEqual({ id: 'mira' });
+    expect(noteHelperSeen).toHaveBeenCalledWith('mira');
+    expect(authMiddleware).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith();
+    vi.mocked(console.error).mockRestore();
   });
 
   describe('API key authentication path', () => {
@@ -247,97 +235,6 @@ describe('hybridAuthMiddleware', () => {
     });
   });
 
-  describe('session authentication path', () => {
-    it('should authenticate successfully with valid session', async () => {
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      const mockUser = {
-        id: 'user-123',
-        email: 'test@example.com',
-        deviantartUserId: 'da-123',
-        displayName: 'Test User',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      (prisma.user.findUnique as any).mockResolvedValue(mockUser);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(req.user).toEqual(mockUser);
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it('should return 401 when session has no userId', async () => {
-      const req = createMockRequest({
-        session: {} as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Unauthorized',
-        message: 'Please log in or provide an API key',
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
-    it('should return 401 when user not found', async () => {
-      const destroySpy = vi.fn((callback) => callback());
-      const req = createMockRequest({
-        session: {
-          userId: 'non-existent-user',
-          destroy: destroySpy,
-        } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(null);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(destroySpy).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Unauthorized',
-        message: 'User not found',
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
-    it('should return 500 on session database error', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest({
-        session: { userId: 'user-123' } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      const dbError = new Error('Database connection failed');
-      (prisma.user.findUnique as any).mockRejectedValue(dbError);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Internal Server Error',
-      });
-      expect(consoleErrorSpy).toHaveBeenCalledWith('Session auth error:', dbError);
-
-      consoleErrorSpy.mockRestore();
-    });
-  });
-
   describe('edge cases', () => {
     it('should prioritize API key when both API key and session are present', async () => {
       const validKey = 'isk_' + 'a'.repeat(64);
@@ -372,48 +269,6 @@ describe('hybridAuthMiddleware', () => {
       expect(req.user?.id).toBe('api-user-123');
       expect(prisma.apiKey.findFirst).toHaveBeenCalled();
       expect(prisma.user.findUnique).not.toHaveBeenCalled();
-    });
-
-    it('should return 401 when neither API key nor session is present', async () => {
-      const req = createMockRequest({
-        headers: {},
-        session: {} as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Unauthorized',
-        message: 'Please log in or provide an API key',
-      });
-    });
-
-    it('should handle session destroy errors gracefully', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const destroyError = new Error('Session store error');
-      const destroySpy = vi.fn((callback) => callback(destroyError));
-      const req = createMockRequest({
-        session: {
-          userId: 'user-123',
-          destroy: destroySpy,
-        } as any,
-      });
-      const res = createMockResponse();
-      const next = createMockNext();
-
-      (prisma.user.findUnique as any).mockResolvedValue(null);
-
-      await hybridAuthMiddleware(req as any, res as any, next);
-
-      expect(destroySpy).toHaveBeenCalled();
-      expect(consoleErrorSpy).toHaveBeenCalledWith('[Auth] Session destroy error:', destroyError);
-      expect(res.status).toHaveBeenCalledWith(401);
-
-      consoleErrorSpy.mockRestore();
     });
 
     it('should update lastUsedAt for API key auth', async () => {

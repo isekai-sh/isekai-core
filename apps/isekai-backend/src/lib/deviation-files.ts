@@ -45,10 +45,12 @@ export async function lockPostsWithFiles(
     where: { id: { in: postIds }, userId },
     include: { files: true },
   });
-  if (posts.some(isBeingPublished)) {
+  // Publish now sends the files that were there when somebody clicked it
+  if (posts.some((post) => isBeingPublished(post) || post.status === 'publishing')) {
     throw new AppError(
       409,
-      'This post is being published right now, so its files cannot be changed. Try again in a few minutes.'
+      'This post is being published right now, so its files cannot be changed. Try again in a few minutes.',
+      { code: 'being_published' }
     );
   }
   return posts;
@@ -61,8 +63,10 @@ export async function lockPostForEdit(
   userId: string
 ) {
   const [post] = await lockPostsWithFiles(tx, [postId], userId);
-  if (!post) throw new AppError(404, 'Deviation not found');
-  if (post.status === 'published') throw new AppError(400, 'Cannot edit published deviation');
+  if (!post) throw new AppError(404, 'This post was deleted.');
+  if (post.status === 'published') {
+    throw new AppError(400, 'This post is published, so its files cannot be changed.');
+  }
   if (post.status === 'trashed') {
     throw new AppError(409, 'This post is in the trash. Restore it first.');
   }

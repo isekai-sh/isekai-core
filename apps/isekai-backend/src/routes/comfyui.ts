@@ -39,6 +39,7 @@ import {
   reserveUpload,
   THUMBNAIL_VERSION,
 } from '@isekai/shared/storage';
+import { finishGenerationRun } from '@isekai/shared';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
 
 const router = Router();
@@ -182,7 +183,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   let tags: string[] = [];
   if (metadata.tags) {
     try {
-      tags = JSON.parse(metadata.tags);
+      tags = z.array(z.string()).parse(JSON.parse(metadata.tags));
     } catch {
       throw new AppError(400, 'Invalid tags format (must be JSON array)');
     }
@@ -198,8 +199,9 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       const imageMetadata = await sharp(file.buffer).metadata();
       width = imageMetadata.width || null;
       height = imageMetadata.height || null;
-    } catch (error) {
-      console.error('Failed to extract image metadata:', error);
+    } catch {
+      // An automation would otherwise send it, and DeviantArt would refuse it
+      throw new AppError(400, 'This image is damaged or of an unknown kind, so it was not added.');
     }
   }
 
@@ -266,19 +268,19 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         });
 
         if (generationRun) {
-          const completed = await tx.generationRun.updateMany({
-            where: {
+          const isCompleted = await finishGenerationRun(
+            tx,
+            {
               id: generationRun.id,
-              userId: user.id,
-              status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+              recipeId: generationRun.recipeId,
+              where: {
+                userId: user.id,
+                status: { in: ['queued', 'submitted', 'failed', 'timed_out'] },
+              },
             },
-            data: {
-              status: 'completed',
-              completedAt: new Date(),
-              errorMessage: null,
-            },
-          });
-          if (completed.count === 0) {
+            { status: 'completed' }
+          );
+          if (!isCompleted) {
             throw new AppError(409, 'Generation run can no longer accept an output');
           }
         }

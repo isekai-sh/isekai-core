@@ -1,4 +1,4 @@
-import { parseBoolean } from '@isekai/shared/env';
+import { parseBoolean, serverTimeZone } from '@isekai/shared/env';
 import { z } from 'zod';
 
 /** An on/off setting. See parseBoolean for the accepted values. */
@@ -16,7 +16,22 @@ function booleanEnv(name: string) {
     });
 }
 
+/** The timezone of the instance. Checked here, so that an unknown one stops startup. */
+const timeZoneEnv = z
+  .string()
+  .optional()
+  .transform((raw, context) => {
+    try {
+      return serverTimeZone(raw);
+    } catch (error) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: (error as Error).message });
+      return z.NEVER;
+    }
+  });
+
 const envSchema = z.object({
+  TZ: timeZoneEnv,
+
   // Database & Cache
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   REDIS_URL: z.string().min(1, 'REDIS_URL is required'),

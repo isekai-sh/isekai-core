@@ -25,9 +25,10 @@ vi.mock('@/components/login-form', () => ({
 
 describe('Login', () => {
   it('should render login page with background', () => {
-    render(<Login />);
+    const { container } = render(<Login />);
 
-    const backgroundImage = screen.getByAltText('Background');
+    // Decoration, so it has no name
+    const backgroundImage = container.querySelector('img[alt=""]');
     expect(backgroundImage).toHaveAttribute('src', '/featured.jpg');
   });
 

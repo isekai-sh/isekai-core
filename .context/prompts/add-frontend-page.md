@@ -29,208 +29,45 @@ Before starting, ensure you have:
 
 ```
 Purpose: Display list of user's automations
-Data: Automation[] from /api/automations
+Data: automations from /api/automations
 Interactions: Create, edit, delete automations
 Auth: Required
-Path: /automation
+Path: /automations
 ```
 
 ---
 
-## Step 2: Create Page Component
+## Step 2: Create the page
 
-**Location:** `apps/isekai-frontend/src/pages/MyPage.tsx`
+`apps/isekai-frontend/src/pages/<area>/<Name>Page.tsx`, default export. Use `PageHeader` for the
+title (it also names the browser tab), `ListSkeleton` while loading, `ErrorState` with Retry when
+loading failed and `EmptyState` with the button that fills the page. Reuse the components listed in
+`.context/ui/components.md`.
 
-**Template:**
+## Step 3: Add the route
 
-```tsx
-/*
- * Copyright (C) 2026 Isekai
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- */
+In `apps/isekai-frontend/src/App.tsx`, inside the route of `AccountGate` and `Frame`, with a lazy
+import. Paths are written without the account (`/my-page`).
 
-import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash, Edit } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { toast } from '@/hooks/use-toast';
-import { myEndpoint } from '@/lib/api';
+## Step 4: Add the API calls
 
-export function MyPage() {
-  const queryClient = useQueryClient();
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+One file per area in `apps/isekai-frontend/src/lib/api/`, on `request` from `lib/request.ts`, with
+types from `@isekai/shared/api`, and a fake in `src/fixtures/fake/` for `dev:fake`.
 
-  // Fetch data
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['my-endpoint'],
-    queryFn: () => myEndpoint.getAll(),
-  });
+What the shared pieces do:
 
-  // Delete mutation
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => myEndpoint.delete(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['my-endpoint'] });
-      toast({
-        title: 'Success',
-        description: 'Item deleted successfully.',
-      });
-    },
-    onError: (error) => {
-      toast({
-        title: 'Error',
-        description: error.message,
-        variant: 'destructive',
-      });
-    },
-  });
-
-  if (isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <Card>
-          <CardHeader>
-            <CardTitle>Error</CardTitle>
-            <CardDescription>{error.message}</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
-
-  return (
-    <div className="container mx-auto py-8">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-3xl font-bold">My Items</h1>
-          <p className="text-muted-foreground">Manage your items</p>
-        </div>
-        <Button onClick={() => setIsCreateDialogOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" />
-          Create Item
-        </Button>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {data?.items.map((item) => (
-          <Card key={item.id}>
-            <CardHeader>
-              <CardTitle>{item.name}</CardTitle>
-              <CardDescription>
-                Created {new Date(item.createdAt).toLocaleDateString()}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex justify-end space-x-2">
-              <Button variant="ghost" size="sm">
-                <Edit className="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => deleteMutation.mutate(item.id)}
-                disabled={deleteMutation.isPending}
-              >
-                <Trash className="h-4 w-4" />
-              </Button>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      {data?.items.length === 0 && (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <p className="text-muted-foreground mb-4">No items yet</p>
-            <Button onClick={() => setIsCreateDialogOpen(true)}>
-              <Plus className="mr-2 h-4 w-4" />
-              Create Your First Item
-            </Button>
-          </CardContent>
-        </Card>
-      )}
-    </div>
-  );
-}
-```
-
----
-
-## Step 3: Add Route
-
-**File:** `apps/isekai-frontend/src/App.tsx`
-
-```tsx
-import { MyPage } from '@/pages/MyPage';
-
-function App() {
-  return (
-    <Routes>
-      {/* ... existing routes ... */}
-
-      <Route
-        element={
-          <ProtectedRoute>
-            <AppLayout />
-          </ProtectedRoute>
-        }
-      >
-        <Route path="/my-page" element={<MyPage />} />
-      </Route>
-    </Routes>
-  );
-}
-```
-
----
-
-## Step 4: Add API Client Methods
-
-**File:** `apps/isekai-frontend/src/lib/api.ts`
-
-```typescript
-export const myEndpoint = {
-  async getAll() {
-    return fetchWithRetry<{ items: MyItem[] }>(`${API_URL}/my-endpoint`);
-  },
-
-  async getById(id: string) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint/${id}`);
-  },
-
-  async create(data: CreateMyItemRequest) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  },
-
-  async update(id: string, data: UpdateMyItemRequest) {
-    return fetchWithRetry<{ item: MyItem }>(`${API_URL}/my-endpoint/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  },
-
-  async delete(id: string) {
-    return fetchWithRetry<void>(`${API_URL}/my-endpoint/${id}`, {
-      method: 'DELETE',
-    });
-  },
-};
-```
+- `request` (`lib/request.ts`) stops after 30 seconds for a read and 60 for a change (`timeoutMs`
+  for slower work), repeats reads up to twice, and never repeats a change. Do not set `retry` on a
+  query. A 401 leads to the login if the session really ended.
+- `errorText(error)` is the text to show for any error.
+- `<ErrorState title error onRetry />` stands in for a list that could not be loaded. Check for it
+  before the empty state: `isLoading ? spinner : !data ? <ErrorState/> : empty ? ... : list`.
+  `compact` is for a popover or a dialog.
+- `<LoadMore {...query} />` loads the next page of an infinite query.
+- `...livePolling` (`lib/query-client.ts`) in a query refreshes on open, on focus and every 10
+  seconds while the tab is visible.
+- A key used in more than one file belongs in `lib/query-keys.ts`. One key, one shape of data.
+- The layouts catch rendering errors of a page, so the menu stays.
 
 ---
 
@@ -367,7 +204,7 @@ pnpm --filter isekai-frontend test
 
 4. **Direct API Calls**
    - ❌ `fetch("/api/my-endpoint")` in component
-   - ✅ Use API client methods from `lib/api.ts`
+   - ✅ Use the API client of the area in `lib/api/`
 
 5. **Missing Empty State**
    - ❌ Blank page when no data

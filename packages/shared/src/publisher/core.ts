@@ -33,6 +33,7 @@ import {
   MayBeLiveError,
 } from './file-state.js';
 import { notBeingPublished } from './execution-lock.js';
+import { NOT_PAUSED } from './pause.js';
 import { holdPost, letGoOfPost } from './held-posts.js';
 import {
   interruptedMessage,
@@ -71,6 +72,9 @@ const SAVE_FAILED_MESSAGE =
 /** How long to wait before looking for an unconfirmed post in the gallery again. */
 const CHECK_INTERVAL_MS = 2 * 60 * 1000;
 
+/** Clocks of two services differ a little, so a job that is this early is on time. */
+const EARLY_MS = 1000;
+
 /** In any other state the post was cancelled, trashed or finished, and its job is a leftover. */
 const PUBLISHABLE_STATUSES: DeviationStatus[] = ['scheduled', 'publishing'];
 
@@ -78,13 +82,14 @@ const PUBLISHABLE_STATUSES: DeviationStatus[] = ['scheduled', 'publishing'];
  * Acquire execution lock using optimistic locking
  *
  * Prevents concurrent execution of the same deviation publish job across multiple workers,
- * and publishing a post that is no longer meant to go out.
+ * and publishing a post that is no longer meant to go out, not yet, or not while its account is
+ * paused. A job can be left over from an earlier time of the post.
  * Uses updateMany with conditional WHERE clause to ensure atomic lock acquisition.
  *
  * @param deviationId - ID of the deviation to lock
  * @param lockId - Unique lock identifier (typically job.id + timestamp)
  * @param prisma - Prisma client instance
- * @returns true if lock acquired, false if already locked by another worker or not publishable
+ * @returns true if lock acquired, false if already locked by another worker or not to be published now
  */
 async function acquireExecutionLock(
   deviationId: string,
@@ -97,7 +102,16 @@ async function acquireExecutionLock(
       where: {
         id: deviationId,
         status: { in: PUBLISHABLE_STATUSES },
-        ...notBeingPublished(),
+        user: NOT_PAUSED,
+        AND: [
+          notBeingPublished(),
+          {
+            OR: [
+              { actualPublishAt: null },
+              { actualPublishAt: { lte: new Date(Date.now() + EARLY_MS) } },
+            ],
+          },
+        ],
       },
       data: {
         executionLockId: lockId,
@@ -147,6 +161,20 @@ async function releaseExecutionLock(
   }
 }
 
+/** End the job quietly. The post keeps its time and gets a new one when posting goes on. */
+async function holdWhilePaused(
+  deviationId: string,
+  prisma: PublisherDependencies['prisma'],
+  logger: any
+): Promise<PublishJobResult> {
+  logger.info('Posting is paused, so this post waits', { deviationId });
+  await prisma.deviation.updateMany({
+    where: { id: deviationId, status: 'publishing' },
+    data: { status: 'scheduled', updatedAt: new Date() },
+  });
+  return { success: true, isPaused: true, results: [] };
+}
+
 /**
  * Result for a job that could not take the lock. None of these are errors, so all
  * report success and BullMQ does not retry them.
@@ -158,7 +186,13 @@ async function resultWithoutLock(
 ): Promise<PublishJobResult> {
   const current = await prisma.deviation.findFirst({
     where: { id: deviationId },
-    select: { status: true, deviationId: true, deviationUrl: true },
+    select: {
+      status: true,
+      deviationId: true,
+      deviationUrl: true,
+      actualPublishAt: true,
+      user: { select: { postingPausedAt: true } },
+    },
   });
 
   if (current?.status === 'published') {
@@ -180,6 +214,11 @@ async function resultWithoutLock(
     });
     return { success: true, noLongerScheduled: true, results: [] };
   }
+
+  if (current.user.postingPausedAt) return holdWhilePaused(deviationId, prisma, logger);
+
+  const waitMs = Number(current.actualPublishAt ?? 0) - Date.now();
+  if (waitMs > EARLY_MS) throw new PublishDeferredError(waitMs, 'it has a later time now');
 
   logger.warn('Failed to acquire execution lock - job already running elsewhere', { deviationId });
   return { success: true, alreadyRunning: true, results: [] };
@@ -271,6 +310,10 @@ export async function publishDeviationJob(
     // the limit of tries. This is the one way into publishing, for first tries, retries and
     // recovered posts alike.
     let deviation = await loadPost(deps.prisma, job.data);
+    // The pause was saved in the moment the lock was taken
+    if (deviation.user.postingPausedAt) {
+      return await holdWhilePaused(deviationId, deps.prisma, logger);
+    }
     if (mayBeLive(deviation.files)) {
       const outcome = await deps.reconcile(deviation, deviation.user);
       if (outcome === 'wait') return await checkAgainLater(deviationId, deps.prisma);
@@ -326,7 +369,6 @@ export async function publishDeviationJob(
           where: { id: deviationId },
           data: {
             ...returnToDraft(null),
-            stashOnly: false,
             stashedAt: deviation.stashedAt ?? new Date(),
             updatedAt: new Date(),
           },
@@ -364,7 +406,6 @@ export async function publishDeviationJob(
           where: { id: deviationId },
           data: {
             ...returnToDraft(null),
-            stashOnly: false,
             stashedAt: new Date(),
             publishedAt: null,
             stashItemId: primaryResult.deviationId, // The result contains stashItemId in deviationId field

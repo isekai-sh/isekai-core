@@ -21,23 +21,6 @@ import * as matchers from '@testing-library/jest-dom/matchers';
 
 expect.extend(matchers);
 
-// Mock useSidebar hook globally to avoid SidebarProvider requirement
-vi.mock('@/components/ui/sidebar', async () => {
-  const actual = await vi.importActual('@/components/ui/sidebar');
-  return {
-    ...actual,
-    useSidebar: () => ({
-      state: 'expanded',
-      open: true,
-      setOpen: vi.fn(),
-      openMobile: false,
-      setOpenMobile: vi.fn(),
-      isMobile: false,
-      toggleSidebar: vi.fn(),
-    }),
-  };
-});
-
 beforeAll(() => {
   // Mock environment variables for tests
   vi.stubGlobal('import.meta', {
@@ -84,6 +67,7 @@ beforeAll(() => {
 
   // Mock scrollIntoView
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  window.scrollTo = () => {};
 
   // Mock IntersectionObserver for infinite scroll components
   global.IntersectionObserver = class IntersectionObserver {
@@ -104,19 +88,20 @@ beforeAll(() => {
     unobserve() {}
   } as any;
 
-  // Mock matchMedia for responsive components
+  // A narrow screen. No vi.fn: restoreAllMocks would leave nothing behind.
+  const noop = () => {};
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
-    value: vi.fn().mockImplementation((query) => ({
+    value: (query: string) => ({
       matches: false,
       media: query,
       onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
+      addListener: noop,
+      removeListener: noop,
+      addEventListener: noop,
+      removeEventListener: noop,
+      dispatchEvent: () => false,
+    }),
   });
 });
 

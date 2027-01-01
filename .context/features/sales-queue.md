@@ -129,159 +129,20 @@ const finalPrice = minPrice + Math.floor(Math.random() * (range + 1));
 
 ## API Endpoints
 
-### List Queue Items
+The app uses `/api/sales` (paged, with totals per state and the browser helper's state, selling with
+a typed or saved price, changing, retrying and removing). The browser helper uses
+`/api/sale-queue` (`/next`, `/:id/heartbeat`, `/:id/complete`, `/:id/fail`, `/cleanup`) with an upload
+key; a job goes to one helper at a time with a 30 minute lease, and a result without a client id is
+accepted only while that lease is valid. A sale can have no saved price; `currency` is stored on the
+row. See `.context/api/endpoints.md`.
 
-**GET /api/sale-queue**
+---
 
-**Query Params:**
+## Price Preset Management
 
-```typescript
-{
-  status?: "pending" | "processing" | "completed" | "failed" | "skipped",
-  page?: number = 1,
-  limit?: number = 50  // Max 100
-}
-```
-
-**Response:**
-
-```json
-{
-  "items": [
-    {
-      "id": "queue-uuid",
-      "deviationId": "deviation-uuid",
-      "pricePresetId": "preset-uuid",
-      "price": 5000,
-      "status": "pending",
-      "attempts": 0,
-      "errorMessage": null,
-      "errorDetails": null,
-      "screenshotKey": null,
-      "processingBy": null,
-      "lockedAt": null,
-      "lastAttemptAt": null,
-      "completedAt": null,
-      "createdAt": "2025-01-10T14:00:00Z",
-      "updatedAt": "2025-01-10T14:00:00Z",
-      "deviation": {
-        "id": "deviation-uuid",
-        "title": "My Artwork",
-        "deviationUrl": "https://www.deviantart.com/...",
-        "publishedAt": "2025-01-09T10:00:00Z"
-      },
-      "pricePreset": {
-        "id": "preset-uuid",
-        "name": "Standard Pricing",
-        "price": 5000,
-        "minPrice": null,
-        "maxPrice": null,
-        "currency": "USD"
-      }
-    }
-  ],
-  "total": 10,
-  "page": 1,
-  "limit": 50
-}
-```
-
-### Add to Queue
-
-**POST /api/sale-queue**
-
-**Body:**
-
-```json
-{
-  "deviationIds": ["deviation-uuid-1", "deviation-uuid-2"],
-  "pricePresetId": "preset-uuid"
-}
-```
-
-**Validation:**
-
-- Max 50 deviations per request (batch limit)
-- Deviations must be published (`status: "published"`)
-- Deviations must have `deviationUrl` (DeviantArt URL)
-- Deviations must belong to requesting user
-- Price preset must belong to requesting user
-
-**Response:**
-
-```json
-{
-  "created": 2,
-  "skipped": 0,
-  "message": "Added 2 deviation(s) to sale queue"
-}
-```
-
-**De-Duplication:**
-
-- Existing queue entries for same deviation are skipped
-- Only new deviations are added
-
-**Price Calculation:**
-
-```typescript
-let finalPrice: number;
-if (preset.minPrice !== null && preset.maxPrice !== null) {
-  // Variable pricing
-  const range = preset.maxPrice - preset.minPrice;
-  finalPrice = preset.minPrice + Math.floor(Math.random() * (range + 1));
-} else {
-  // Fixed pricing
-  finalPrice = preset.price;
-}
-
-// Create queue entries
-await prisma.saleQueue.createMany({
-  data: deviationIds.map((deviationId) => ({
-    userId,
-    deviationId,
-    pricePresetId,
-    price: finalPrice, // Same price for all in batch
-  })),
-});
-```
-
-**Note:** All deviations in a single batch get the **same** random price (if variable pricing). To get different prices, add deviations one-by-one.
-
-### Update Status
-
-**PATCH /api/sale-queue/:id**
-
-**Body:**
-
-```json
-{
-  "status": "completed",
-  "errorMessage": null,
-  "errorDetails": null,
-  "screenshotKey": "sale-queue/queue-uuid/proof.png"
-}
-```
-
-**Use Cases:**
-
-- Mark as completed after manual pricing
-- Mark as skipped to skip processing
-- Update error message after failed attempt
-
-**Automatic Fields:**
-
-```typescript
-{
-  completedAt: data.status === 'completed' ? new Date() : null;
-}
-```
-
-### Delete from Queue
-
-**DELETE /api/sale-queue/:id**
-
-**Use Case:** Remove from queue before processing.
+Saved prices are managed in a window of the Sales page (`/sales?prices=1`); a fixed price or a
+range. A preset with past sales is archived (`archivedAt`) instead of deleted, and every reader
+filters it out.
 
 ---
 

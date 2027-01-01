@@ -30,8 +30,8 @@ function startTestServer() {
   applyJsonBodyParsers(app);
   app.post('/api/generation/recipes', (req, res) => res.json({ length: req.body.value.length }));
   app.post('/api/other', (_req, res) => res.sendStatus(204));
-  app.post('/api/curation/batch-state', (req, res) =>
-    res.json({ count: req.body.deviationIds.length })
+  app.post(['/api/posts/edit', '/api/posts/undo-edit'], (req, res) =>
+    res.json({ length: req.body.value.length })
   );
 
   const server = app.listen(0);
@@ -84,20 +84,19 @@ describe('JSON body parsing', () => {
     });
   });
 
-  it('accepts a curation batch of 5,000 ids and refuses an oversized one', async () => {
+  it('accepts long descriptions, and takes back an edit of 100 posts', async () => {
     const baseUrl = startTestServer();
-    const post = (deviationIds: string[]) =>
-      fetch(`${baseUrl}/api/curation/batch-state`, {
+    const post = (path: string, size: number) =>
+      fetch(`${baseUrl}/api/posts${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ selection: 'ids', state: 'curated', deviationIds }),
+        body: JSON.stringify({ value: 'x'.repeat(size) }),
       });
 
-    const accepted = await post(Array(5000).fill('00000000-0000-0000-0000-000000000000'));
-    expect(accepted.status).toBe(200);
-    await expect(accepted.json()).resolves.toEqual({ count: 5000 });
+    expect((await post('/edit', 240_000)).status).toBe(200);
+    expect((await post('/undo-edit', 6_500_000)).status).toBe(200);
 
-    const refused = await post(Array(20000).fill('00000000-0000-0000-0000-000000000000'));
+    const refused = await post('/edit', 6_500_000);
     expect(refused.status).toBe(413);
     await expect(refused.json()).resolves.toEqual({
       error: 'Request body too large',

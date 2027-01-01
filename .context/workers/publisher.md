@@ -44,10 +44,11 @@ Main Process (apps/isekai-publisher/src/index.ts)
 │   └─ r2-cleanup (concurrency: 2, planned)
 │
 ├─ Background Jobs (node-cron)
-│   ├─ auto-scheduler (every 5 minutes)
+│   ├─ auto-scheduler (every minute)
 │   ├─ stuck-job-recovery (every 5 minutes)
 │   ├─ past-due-recovery (every 10 minutes)
-│   └─ lock-cleanup (every 30 minutes)
+│   ├─ lock-cleanup (every 30 minutes)
+│   └─ agent-request-expiry (every 5 minutes)
 │
 └─ Shutdown (see below)
     └─ up to 120 seconds to finish running jobs
@@ -194,53 +195,14 @@ refresh tokens that expire within 60 days.
 
 ### 1. Auto-Scheduler
 
-**Schedule:** Every 5 minutes
+**Schedule:** Every minute
 **Location:** `apps/isekai-publisher/src/jobs/auto-scheduler.ts`
 
-**Purpose:** Execute automation workflows - select drafts and schedule them
+**Purpose:** Run automations at their planned times and end pauses. See
+`.context/features/automation.md` and `.context/workers/background-jobs.md`.
 
-**See:** `.context/features/automation.md` for detailed workflow
-
-**Brief Flow:**
-
-```
-1. Find enabled automations
-2. For each automation:
-   a. Acquire execution lock
-   b. Check schedule rules (should run now?)
-   c. Select drafts based on strategy (random, fifo, lifo)
-   d. Apply default values (tags, description, etc.)
-   e. Calculate schedule time + jitter
-   f. Update deviations → scheduled status
-   g. Optionally add to sale queue
-   h. Release execution lock
-   i. Log execution
-```
-
-**Execution Lock:**
-
-```typescript
-// Prevent concurrent automation runs
-if (automation.isExecuting) {
-  console.log('Automation already executing, skipping');
-  return;
-}
-
-await prisma.automation.update({
-  where: { id: automation.id },
-  data: { isExecuting: true, lastExecutionLock: new Date() },
-});
-
-try {
-  // Execute automation logic
-  await scheduleDeviations(automation);
-} finally {
-  await prisma.automation.update({
-    where: { id: automation.id },
-    data: { isExecuting: false },
-  });
-}
-```
+Each rule stores its next run. A run is claimed in one transaction before images are taken, so a planned
+time runs at most once, also with several publishers.
 
 ### 2. Stuck Job Recovery
 
@@ -337,6 +299,16 @@ Safety net for locks that weren't properly released (unexpected crashes, bugs).
 
 **Conservative Timeout:**
 1 hour ensures legitimate long-running jobs aren't interrupted.
+
+### 5. Generation
+
+**Schedule:** generators every minute, unfinished runs every 5 seconds, history daily at 03:41
+**Location:** `generation-scheduler.ts` and `generation-history.ts` in `apps/isekai-publisher/src/jobs/`, rules in `packages/shared/src/generation/`
+
+- **Failures:** every run ends through `finishGenerationRun`, which counts failures in a row on the generator, whatever the error. An automatic generator waits 5 minutes after the first and 30 after the second. After the third it is paused with the reason, the rest of its batch is cancelled, and it stays paused until Resume. A completed run ends the count.
+- **Offline servers:** every enabled server is asked once a minute, and the connection keeps when it last answered and since when it has not. Meanwhile no runs are created. Waiting runs become `timed_out` after the generator's `timeoutMinutes` (180), which does not count as a failure. A run that ComfyUI accepted but does not finish in that time does count.
+- **Prompt ids:** `comfyPromptIdFor(runId, attempt)`. The first try uses the run id. Every retry gets a new id, because ComfyUI answers a known one with its old result.
+- **History:** failed, timed-out and cancelled runs are deleted after 30 days, in batches of 500. Completed runs and runs linked to a post stay. A workflow is stored once per user and hash, and deleted when no run or generator uses it.
 
 ---
 

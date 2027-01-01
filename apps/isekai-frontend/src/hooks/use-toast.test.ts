@@ -33,7 +33,7 @@ describe('toast reducer', () => {
       expect(newState.toasts[0]).toEqual(toast);
     });
 
-    it('should add toast to beginning and respect limit', () => {
+    it('adds the newest at the end', () => {
       const existingState = {
         toasts: [{ id: '1', title: 'First', open: true }],
       };
@@ -44,24 +44,34 @@ describe('toast reducer', () => {
         toast: newToast,
       });
 
-      // Since TOAST_LIMIT is 1, only the new toast should remain
-      expect(newState.toasts).toHaveLength(1);
-      expect(newState.toasts[0]).toEqual(newToast);
+      expect(newState.toasts.map(({ id }) => id)).toEqual(['1', '2']);
     });
 
-    it('should respect TOAST_LIMIT of 1', () => {
-      const existingState = {
-        toasts: [{ id: '1', title: 'First', open: true }],
-      };
-      const newToast = { id: '2', title: 'Second', open: true };
-
-      const newState = reducer(existingState, {
-        type: 'ADD_TOAST',
-        toast: newToast,
-      });
-
-      expect(newState.toasts).toHaveLength(1);
-      expect(newState.toasts[0].id).toBe('2');
+    it.each([
+      // The oldest goes, but an error stays until it is closed
+      [
+        ['default', 'default', 'default'],
+        ['2', '3', 'new'],
+      ],
+      [
+        ['destructive', 'default', 'default'],
+        ['1', '3', 'new'],
+      ],
+      [
+        ['destructive', 'destructive', 'destructive'],
+        ['2', '3', 'new'],
+      ],
+    ] as const)('shows three at most: %s', (variants, left) => {
+      const toasts = variants.map((variant, index) => ({
+        id: `${index + 1}`,
+        variant,
+        open: true,
+      }));
+      const { toasts: shown } = reducer(
+        { toasts },
+        { type: 'ADD_TOAST', toast: { id: 'new', open: true } }
+      );
+      expect(shown.map(({ id }) => id)).toEqual(left);
     });
   });
 

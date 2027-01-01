@@ -1,4 +1,11 @@
-import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import {
+  interruptedMessage,
+  isFullyLive,
+  mayBeLive,
+  NOT_PAUSED,
+  stopPublishing,
+} from '@isekai/shared';
+import { logFailure } from '@isekai/shared/service';
 import { prisma, type Deviation, type DeviationFile } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
@@ -39,8 +46,9 @@ async function recoverPastDueDeviations(): Promise<void> {
         status: { in: ['scheduled', 'publishing'] },
         actualPublishAt: { lt: cutoffTime },
         // Accounts waiting for a reconnect would fail at once and fill the batch,
-        // hiding everyone else's posts. Reconnecting queues their posts again.
-        user: { deviantArtAuthState: 'active' },
+        // hiding everyone else's posts. Reconnecting queues their posts again. Posts of a paused
+        // account wait, and get new times when posting goes on.
+        user: { deviantArtAuthState: 'active', ...NOT_PAUSED },
         // Don't recover actively locked jobs (avoid interfering with running workers)
         OR: [
           { executionLockId: null },
@@ -103,7 +111,7 @@ async function recoverPastDueDeviations(): Promise<void> {
           console.log(`[Past Due Recovery] Recovered deviation ${deviation.id} (no job found)`);
         }
       } catch (error) {
-        console.error(`[Past Due Recovery] Failed to recover deviation ${deviation.id}:`, error);
+        logFailure(`[Past Due Recovery] Failed to recover deviation ${deviation.id}:`, error);
         failed++;
 
         // Update deviation with error message
@@ -142,7 +150,7 @@ async function recoverPastDueDeviations(): Promise<void> {
       );
     }
   } catch (error) {
-    console.error('[Past Due Recovery] Critical error in recovery process:', error);
+    logFailure('[Past Due Recovery] Critical error in recovery process:', error);
   }
 }
 

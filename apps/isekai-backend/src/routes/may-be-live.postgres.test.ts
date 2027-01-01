@@ -16,8 +16,7 @@
  */
 
 /**
- * The routes around failed posts, posts that may be live and drafts staged for subscribers,
- * on a real Postgres. Needs an empty, migrated database:
+ * The routes around posts that may be live and drafts staged for subscribers, on a real Postgres. Needs an empty, migrated database:
  *   INTEGRATION_DATABASE_URL=postgresql://... pnpm --filter isekai-backend exec vitest run may-be-live
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -45,10 +44,8 @@ vi.mock('../lib/upload-service.js', () => ({
 }));
 vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('../middleware/rate-limit.js', () => ({
-  scheduleRateLimit: vi.fn(),
-  batchRateLimit: vi.fn(),
-}));
+vi.mock('../middleware/rate-limit.js', () => ({ limitPosts: vi.fn() }));
+vi.mock('../lib/pause.js', () => ({ assertNotPaused: vi.fn() }));
 
 const LINK = 'https://www.deviantart.com/artist/art/Picture-123';
 
@@ -120,9 +117,8 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
   beforeAll(async () => {
     ({ prisma } = await import('../db/index.js'));
     routers = {
-      posts: (await import('./deviations.js')).deviationsRouter,
-      dashboard: (await import('./dashboard.js')).dashboardRouter,
-      curation: (await import('./curation.js')).curationRouter,
+      posts: (await import('./posts.js')).postsRouter,
+      answers: (await import('./deviations.js')).deviationsRouter,
       uploads: (await import('./uploads.js')).uploadsRouter,
       subscriptions: (await import('./subscription-queue.js')).subscriptionQueueRouter,
     };
@@ -153,84 +149,10 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     await prisma.$disconnect();
   });
 
-  describe('a failed post', () => {
-    const listIds = async (status: string, page = 1, limit = 20) =>
-      (
-        await call('posts', 'get', '/', { query: { status, page: `${page}`, limit: `${limit}` } })
-      ).body.deviations.map((post: any) => post.id);
-
-    it('is on the Failed page and in the count, not in curation, until it is retried', async () => {
-      const id = await addPost({
-        status: 'failed',
-        errorMessage: 'HTTP 503',
-        failedAt: new Date(),
-      });
-      const countFailed = async () =>
-        (await call('dashboard', 'get', '/overview')).body.counts.failed;
-      expect(await listIds('failed')).toEqual([id]);
-      expect(await countFailed()).toBe(1);
-      expect((await call('curation', 'get', '/')).body.total).toBe(0);
-
-      const retried = await call('posts', 'post', '/:id/publish-now', { params: { id } });
-
-      expect(retried.body).toMatchObject({ status: 'publishing', retryCount: 0 });
-      expect(queue.publishDeviationNow).toHaveBeenCalledWith(id, 'artist', 'single');
-      expect(await listIds('failed')).toEqual([]);
-      expect(await countFailed()).toBe(0);
-      expect(await listIds('scheduled,publishing,uploading')).toEqual([id]);
-    });
-
-    it('is listed by when it failed, without repeats across pages', async () => {
-      const at = (minute: number) => ({
-        status: 'failed',
-        failedAt: new Date(2030, 0, 1, 0, minute),
-      });
-      const first = await addPost(at(1));
-      const same = [await addPost(at(5)), await addPost(at(5)), await addPost(at(5))];
-      const last = await addPost(at(9));
-      await prisma.deviation.update({ where: { id: first }, data: { title: 'Edited later' } });
-
-      const pages = [
-        ...(await listIds('failed', 1, 2)),
-        ...(await listIds('failed', 2, 2)),
-        ...(await listIds('failed', 3, 2)),
-      ];
-
-      expect(pages[0]).toBe(last);
-      expect(pages[4]).toBe(first);
-      expect(new Set(pages)).toEqual(new Set([last, ...same, first]));
-    });
-
-    it('is either deleted or retried, not both', async () => {
-      const id = await addPost({ status: 'failed' });
-
-      const [deleted, retried] = await Promise.all([
-        call('posts', 'post', '/batch-delete', { body: { deviationIds: [id] } }),
-        call('posts', 'post', '/:id/publish-now', { params: { id } }),
-      ]);
-
-      const isDeleted = deleted.body.deletedCount === 1;
-      expect(retried.code).toBe(isDeleted ? 409 : 200);
-      expect(await getPost(id)).toEqual(
-        isDeleted ? null : expect.objectContaining({ status: 'publishing' })
-      );
-      // The image and its five thumbnails
-      expect(await prisma.storageDeletion.count()).toBe(isDeleted ? 6 : 0);
-    });
-
-    it('goes back to drafts', async () => {
-      const id = await addPost({ status: 'failed', errorMessage: 'HTTP 503' });
-
-      await call('posts', 'post', '/batch-return-to-draft', { body: { deviationIds: [id] } });
-
-      expect(await getPost(id)).toMatchObject({ status: 'draft', errorMessage: null });
-    });
-  });
-
   it.each(['confirm-live', 'publish-again'])('hides %s from other accounts', async (answer) => {
     const id = await addPost({ status: 'failed' }, [{ publishState: 'unknown' }]);
 
-    const { code } = await call('posts', 'post', `/:id/${answer}`, {
+    const { code } = await call('answers', 'post', `/:id/${answer}`, {
       params: { id },
       body: { url: LINK },
       userId: 'other',
@@ -245,8 +167,8 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     const request = { params: { id }, body: { url: LINK } };
 
     const results = await Promise.all([
-      call('posts', 'post', '/:id/confirm-live', request),
-      call('posts', 'post', '/:id/publish-again', request),
+      call('answers', 'post', '/:id/confirm-live', request),
+      call('answers', 'post', '/:id/publish-again', request),
     ]);
 
     expect(results.map(({ code }) => code).sort()).toEqual([200, 409]);
@@ -258,11 +180,11 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     const id = await addPost({ status: 'failed' }, [{ publishState: 'unknown' }]);
     const again = await addPost({ status: 'failed' }, [{ publishState: 'unknown' }]);
 
-    const first = await call('posts', 'post', '/:id/confirm-live', {
+    const first = await call('answers', 'post', '/:id/confirm-live', {
       params: { id },
       body: { url: LINK },
     });
-    const second = await call('posts', 'post', '/:id/confirm-live', {
+    const second = await call('answers', 'post', '/:id/confirm-live', {
       params: { id: again },
       body: { url: LINK },
     });
@@ -287,14 +209,6 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
     async (publishState) => {
       const staged = { stashItemId: '900', stashedAt: new Date() };
       const id = await addPost(staged, [{ stashItemId: '900', publishState }]);
-      await addPost({}, [{ publishState }]); // Not staged yet
-
-      const { body } = await call('subscriptions', 'post', '/fill', {
-        body: { targetTierName: 'Gold', quantity: 5 },
-      });
-      expect(body.created).toBe(0);
-
-      // Nor one that was queued before
       await prisma.subscriptionQueue.create({
         data: {
           userId: 'artist',
@@ -328,7 +242,10 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
       ],
     });
 
-    const edit = await call('posts', 'patch', '/:id', { params: { id }, body: { title: 'New' } });
+    const edit = await call('posts', 'patch', '/:id', {
+      params: { id },
+      body: { title: 'New', version: (await getPost(id)).updatedAt.toISOString() },
+    });
 
     expect(edit.code).toBe(200);
     const edited = await getPost(id);
@@ -400,7 +317,7 @@ describe.skipIf(!databaseUrl)('posts that may be live and staged drafts', () => 
       {},
     ]);
 
-    await call('posts', 'patch', '/:id/files/reorder', {
+    await call('answers', 'patch', '/:id/files/reorder', {
       params: { id },
       body: { fileIds: [`${id}-2`, `${id}-1`] },
     });

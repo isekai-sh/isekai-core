@@ -16,6 +16,7 @@
  */
 
 import { Router } from 'express';
+import { z } from 'zod';
 import { prisma } from '../db/index.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { logger } from '../lib/logger.js';
@@ -123,7 +124,7 @@ router.delete('/team/:id', async (req, res) => {
     }
 
     if (instanceUser.role === 'admin') {
-      throw new AppError(400, 'Cannot remove admin');
+      throw new AppError(400, 'An admin cannot be removed. Make them a member first.');
     }
 
     const cleanup = await removeMember(instanceUser, {
@@ -134,7 +135,7 @@ router.delete('/team/:id', async (req, res) => {
     logger.info('Team member removed', {
       instanceUserId: req.params.id,
       daUsername: instanceUser.daUsername,
-      removedBy: req.session.userId,
+      removedBy: req.user!.id,
       cleanup,
     });
 
@@ -160,6 +161,38 @@ router.delete('/team/:id', async (req, res) => {
     const message = 'Failed to remove team member. Try again.';
     res.status(500).json({ error: message, message });
   }
+});
+
+const roleSchema = z.object({ role: z.enum(['admin', 'member']) }).strict();
+
+// PATCH /api/admin/team/:id - Make somebody an admin or a member. There is always an admin.
+router.patch('/team/:id', async (req, res) => {
+  const { role } = roleSchema.parse(req.body);
+  const { id } = req.params;
+  await prisma.$transaction(async (tx) => {
+    // One change at a time, or two admins could take the role from each other at once
+    await tx.$queryRaw`SELECT id FROM instance_users WHERE role = 'admin' ORDER BY id FOR UPDATE`;
+    const admins = await tx.instanceUser.findMany({ where: { role: 'admin' } });
+    // The check before this route can be older than the change of another admin
+    if (!admins.some(({ daUserId }) => daUserId === req.user!.deviantartId)) {
+      throw new AppError(403, 'Only an admin can do this.');
+    }
+    if (role === 'member' && admins.length === 1 && admins[0].id === id) {
+      throw new AppError(409, 'This is the only admin. Make somebody else an admin first.');
+    }
+    const { count } = await tx.instanceUser.updateMany({ where: { id }, data: { role } });
+    if (count === 0) throw new AppError(404, 'This person is not here any more.');
+    if (role === 'member') {
+      // Only admins may let a key publish without asking
+      const { daUserId } = await tx.instanceUser.findUniqueOrThrow({ where: { id } });
+      await tx.agentKey.updateMany({
+        where: { creator: { deviantartId: daUserId }, publishNeedsApproval: false },
+        data: { publishNeedsApproval: true },
+      });
+    }
+  });
+  logger.info('Role changed', { instanceUserId: id, role, changedBy: req.user!.id });
+  res.json({ id, role });
 });
 
 // GET /api/admin/instance - Get instance info
@@ -235,7 +268,7 @@ router.patch('/settings', async (req, res) => {
 
     logger.info('Instance settings updated', {
       teamInvitesEnabled: settings.teamInvitesEnabled,
-      updatedBy: req.session.userId,
+      updatedBy: req.user!.id,
     });
 
     res.json({

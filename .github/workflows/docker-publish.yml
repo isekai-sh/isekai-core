@@ -4,8 +4,8 @@ on:
   push:
     tags:
       - 'v*.*.*'  # Triggers on version tags like v0.1.0, v1.2.3, etc.
-  release:
-    types: [published]
+  # Not on a published release too: its tag already starts a build, and a second one would
+  # replace the images of the version with others
   workflow_dispatch:  # Allows manual triggering
     inputs:
       tag:
@@ -42,6 +42,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # package.json is the one place for the version. /health and the image labels report it.
+      - name: Check that the tag is the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but package.json says $VERSION"
+            exit 1
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

@@ -100,6 +100,29 @@ enum AutomationKind {
   subscription
 }
 
+/// How one planned time of an automation went. Same names as RunOutcome in src/api.
+enum AutomationRunOutcome {
+  working
+  done
+  partly
+  nothing
+  skipped
+  missed
+}
+
+/// Why a run posted less than it should. Same names as RunReason in src/api.
+enum AutomationRunReason {
+  no_images
+  waiting_for_check
+  helper_silent
+  upload_failed
+  paused
+  reconnect
+  server_off
+  interrupted
+  other
+}
+
 enum SubscriptionQueueStatus {
   pending
   processing
@@ -177,10 +200,15 @@ model User {
   refreshLeaseOwner     String?             @map("refresh_lease_owner")
   refreshLeaseExpiresAt DateTime?           @map("refresh_lease_expires_at")
 
-  // Timezone for scheduling. `timezoneConfirmedAt` stays empty until the user has
-  // chosen or accepted one; until then the value is only the default.
-  timezone            String    @default("UTC")
-  timezoneConfirmedAt DateTime? @map("timezone_confirmed_at")
+  // Unused: the whole server has one timezone, from TZ. Kept so that older versions still run.
+  timezone String @default("UTC")
+
+  // While `postingPausedAt` is set nothing of the account goes out. `postingPausedUntil` is
+  // empty until somebody resumes.
+  postingPausedAt    DateTime? @map("posting_paused_at")
+  postingPausedUntil DateTime? @map("posting_paused_until")
+  // The last request of the browser helper, saved at most once a minute
+  helperLastSeenAt   DateTime? @map("helper_last_seen_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -203,6 +231,13 @@ model User {
   generationRecipes   GenerationRecipe[]
   generationRuns      GenerationRun[]
   generationWorkflows GenerationWorkflow[]
+
+  // MCP agents
+  agentKeys        AgentKey[]
+  agentKeyAccounts AgentKeyAccount[]
+  agentRequests    AgentRequest[]         @relation("AgentRequestAccount")
+  decidedRequests  AgentRequest[]         @relation("AgentRequestDecider")
+  agentActivity    AgentActivityAccount[]
 
   @@index([deviantArtAuthState])
   @@index([tokenExpiresAt])
@@ -233,6 +268,8 @@ model Deviation {
   categoryPath        String?  @map("category_path")
   galleryIds          String[] @map("gallery_ids")
   automationId        String?  @map("automation_id") // Track which automation scheduled this deviation
+  automationRunId     String?  @map("automation_run_id") // The run that took it
+  uploadBatchId       String?  @map("upload_batch_id") // The same for everything added together
   generationRunId     String?  @unique @map("generation_run_id")
   generationOutputKey String?  @unique @map("generation_output_key")
   generationQa        Json?    @map("generation_qa")
@@ -259,10 +296,12 @@ model Deviation {
   publishedAt     DateTime? @map("published_at")
 
   // Results
-  stashItemId  String? @map("stash_item_id")
-  deviationId  String? @map("deviation_id")
-  deviationUrl String? @map("deviation_url")
-  errorMessage String? @map("error_message")
+  stashItemId  String?   @map("stash_item_id")
+  deviationId  String?   @map("deviation_id")
+  deviationUrl String?   @map("deviation_url")
+  // A small picture that stays when the files are removed after publishing
+  thumbnailKey String?   @map("thumbnail_key")
+  errorMessage String?   @map("error_message")
   // When it last failed. `updatedAt` also moves when a failed post is edited.
   failedAt     DateTime? @map("failed_at")
 
@@ -282,14 +321,20 @@ model Deviation {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user               User                @relation(fields: [userId], references: [id])
-  automation         Automation?         @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  user               User                    @relation(fields: [userId], references: [id])
+  automation         Automation?             @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  automationRun      AutomationExecutionLog? @relation(fields: [automationRunId], references: [id], onDelete: SetNull)
   files              DeviationFile[]
   saleQueue          SaleQueue?
   subscriptionQueues SubscriptionQueue[]
-  generationRun      GenerationRun?      @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
+  generationRun      GenerationRun?          @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
+
+  // The MCP agent key that scheduled the post, if one did
+  scheduledByAgentKeyId String?   @map("scheduled_by_agent_key_id")
+  scheduledByAgentKey   AgentKey? @relation(fields: [scheduledByAgentKeyId], references: [id], onDelete: SetNull)
 
   @@unique([deviationId], name: "unique_published_deviation") // Prevent duplicate DeviantArt IDs
+  @@index([scheduledByAgentKeyId])
   // Indexes for performance
   @@index([userId, status])
   @@index([userId, status, curatedAt, createdAt])
@@ -298,6 +343,12 @@ model Deviation {
   @@index([status, actualPublishAt]) // For past due recovery queries
   @@index([executionLockId, status]) // For lock cleanup and recovery
   @@index([automationId]) // For automation-related queries
+  @@index([automationRunId])
+  @@index([userId, status, createdAt])
+  @@index([userId, status, actualPublishAt])
+  @@index([userId, status, publishedAt])
+  @@index([userId, uploadBatchId])
+  @@index([thumbnailKey]) // Before a stored object is deleted
   @@map("deviations")
 }
 
@@ -336,6 +387,7 @@ model DeviationFile {
   deviation Deviation              @relation(fields: [deviationId], references: [id], onDelete: Cascade)
   variants  DeviationFileVariant[]
 
+  @@index([deviationId])
   @@index([thumbnailStatus, thumbnailVersion, thumbnailNextAttemptAt, createdAt, id])
   @@map("deviation_files")
 }
@@ -599,7 +651,8 @@ model SaleQueue {
   id            String          @id @default(uuid())
   userId        String          @map("user_id")
   deviationId   String          @unique @map("deviation_id")
-  pricePresetId String          @map("price_preset_id")
+  pricePresetId String?         @map("price_preset_id") // Empty: the price was typed
+  currency      String          @default("USD")
   price         Int // Calculated price in cents (INT) - either fixed or random from preset range
   status        SaleQueueStatus @default(pending)
 
@@ -619,9 +672,10 @@ model SaleQueue {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   // Relations
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  deviation   Deviation   @relation(fields: [deviationId], references: [id], onDelete: Cascade)
-  pricePreset PricePreset @relation(fields: [pricePresetId], references: [id])
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviation   Deviation    @relation(fields: [deviationId], references: [id], onDelete: Cascade)
+  // Restrict: a saved price of a past sale is archived, not deleted
+  pricePreset PricePreset? @relation(fields: [pricePresetId], references: [id], onDelete: Restrict)
 
   @@index([userId, status])
   @@index([status, createdAt])
@@ -674,6 +728,10 @@ model GenerationRecipe {
   scheduledQuantity Int     @default(1) @map("scheduled_quantity")
   scheduleTime      String? @map("schedule_time")
   daysOfWeek        Json?   @map("days_of_week")
+
+  // As on an automation rule. Only used by the scheduled trigger modes.
+  nextRunAt       DateTime? @map("next_run_at")
+  nextRunTimezone String?   @map("next_run_timezone")
 
   maxPerRun       Int @default(5) @map("max_per_run")
   maxPerDay       Int @default(20) @map("max_per_day")
@@ -731,7 +789,7 @@ model GenerationRun {
   workflowVersion Int                    @map("workflow_version")
   outputPolicy    GenerationOutputPolicy @map("output_policy")
 
-  attempt       Int       @default(1) // Manual retries count up from 1
+  attempt       Int       @default(1) // Every retry counts up, and has its own prompt id
   comfyPromptId String?   @unique @map("comfy_prompt_id")
   errorMessage  String?   @map("error_message")
   submittedAt   DateTime? @map("submitted_at")
@@ -774,12 +832,12 @@ model Automation {
   draftSelectionMethod String  @map("draft_selection_method") // "random", "fifo", "lifo"
   stashOnlyByDefault   Boolean @default(false) @map("stash_only_by_default")
 
-  // Subscription workflow configuration. Dry-run is intentionally the default
-  // so a newly created workflow cannot mutate DeviantArt through the browser.
+  // Subscription workflow configuration
   subscriptionTierId          String?  @map("subscription_tier_id")
   subscriptionTierName        String?  @map("subscription_tier_name")
   subscriptionTargetTierNames String[] @default([]) @map("subscription_target_tier_names")
-  subscriptionDryRun          Boolean  @default(true) @map("subscription_dry_run")
+  // Always false. Kept so that older versions still run.
+  subscriptionDryRun          Boolean  @default(false) @map("subscription_dry_run")
 
   // Jitter configuration
   jitterMinSeconds Int @default(0) @map("jitter_min_seconds")
@@ -792,6 +850,13 @@ model Automation {
   // Sale queue integration
   autoAddToSaleQueue Boolean @default(false) @map("auto_add_to_sale_queue")
   saleQueuePresetId  String? @map("sale_queue_preset_id")
+
+  // What an update changed, shown until it is dismissed or the automation is saved
+  notice String?
+
+  // A run asked for with "Run now": how many posts, and its log entry. The publisher clears them.
+  runNowPosts Int?    @map("run_now_posts")
+  runNowLogId String? @map("run_now_log_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -844,6 +909,7 @@ model SubscriptionQueue {
   @@index([userId, status, createdAt])
   @@index([status, lockedAt])
   @@index([automationId])
+  @@index([deviationId])
   @@map("subscription_queue")
 }
 
@@ -852,7 +918,7 @@ model AutomationScheduleRule {
   automationId String @map("automation_id")
 
   // Rule type
-  type String // "fixed_time", "fixed_interval", "daily_quota"
+  type String // "fixed_time" or "fixed_interval"
 
   // Fixed time fields (e.g., "14:00", "09:30")
   timeOfDay String? @map("time_of_day")
@@ -861,14 +927,17 @@ model AutomationScheduleRule {
   intervalMinutes       Int? @map("interval_minutes")
   deviationsPerInterval Int? @map("deviations_per_interval") // How many to schedule per interval
 
-  // Daily quota fields
-  dailyQuota Int? @map("daily_quota") // Total per day
+  // Only on times that the 2027-01 release made from a daily number: that number. Nothing reads
+  // it but the script that moves typed times to the server's timezone, which must skip these.
+  dailyQuota Int? @map("daily_quota")
 
   // Day of week filter (optional, JSON array like ["monday", "friday"])
   daysOfWeek Json? @map("days_of_week")
 
-  // Next planned run in UTC. Empty means "calculate from now", never "overdue".
-  nextRunAt DateTime? @map("next_run_at")
+  // Next planned run, and the timezone it was calculated in. Empty, or another zone than the
+  // server's, means "calculate from now", never "overdue".
+  nextRunAt       DateTime? @map("next_run_at")
+  nextRunTimezone String?   @map("next_run_timezone")
 
   // Order/priority
   priority Int     @default(0)
@@ -889,6 +958,8 @@ model AutomationScheduleOccurrence {
   id           String   @id @default(uuid())
   ruleId       String   @map("rule_id")
   scheduledFor DateTime @map("scheduled_for")
+  // Empty for runs of older versions, which were planned in UTC
+  timezone     String?
   claimedAt    DateTime @default(now()) @map("claimed_at")
 
   rule AutomationScheduleRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
@@ -924,6 +995,17 @@ model AutomationExecutionLog {
   id           String @id @default(uuid())
   automationId String @map("automation_id")
 
+  // The planned time. A row of missed ones ends at `plannedUntil`.
+  plannedFor   DateTime  @default(now()) @map("planned_for")
+  plannedUntil DateTime? @map("planned_until")
+  missedCount  Int       @default(0) @map("missed_count")
+
+  // Empty on runs of older versions, which did not keep it
+  requestedCount Int?                  @map("requested_count")
+  outcome        AutomationRunOutcome?
+  reasonCode     AutomationRunReason?  @map("reason_code")
+  isManual       Boolean               @default(false) @map("is_manual")
+
   // Execution details
   executedAt     DateTime @default(now()) @map("executed_at")
   scheduledCount Int      @default(0) @map("scheduled_count") // How many scheduled
@@ -935,8 +1017,154 @@ model AutomationExecutionLog {
 
   automation Automation              @relation(fields: [automationId], references: [id], onDelete: Cascade)
   rule       AutomationScheduleRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  posts      Deviation[]
 
+  @@index([automationId, plannedFor, id])
   @@index([automationId, executedAt])
   @@index([ruleId, executedAt])
   @@map("automation_execution_logs")
+}
+
+// ============================================================================
+// MCP AGENTS
+// ============================================================================
+
+/// What a key may do besides reading, which every key can.
+enum AgentPermission {
+  edit
+  schedule
+  publish
+  automations
+}
+
+enum AgentRequestKind {
+  publish_now
+  upload
+}
+
+enum AgentRequestState {
+  waiting
+  approved
+  refused
+  expired
+  cancelled
+  done
+  failed
+}
+
+enum AgentCallResult {
+  running // Also what a call keeps that was cut off by a crash
+  done
+  partial // Some posts were refused
+  refused
+  failed
+}
+
+/// A key for MCP clients. Separate from ApiKey: neither works in place of the other.
+model AgentKey {
+  id          String            @id @default(uuid())
+  userId      String            @map("user_id") // Who created it
+  name        String
+  keyHash     String            @unique @map("key_hash")
+  keyPrefix   String            @map("key_prefix")
+  permissions AgentPermission[]
+
+  callsPerMinute       Int     @default(120) @map("calls_per_minute")
+  postsPerDay          Int     @default(50) @map("posts_per_day")
+  publishNeedsApproval Boolean @default(true) @map("publish_needs_approval")
+
+  // Posts scheduled or published on the last day it was used for that, in server time
+  postsUsed   Int       @default(0) @map("posts_used")
+  postsUsedOn DateTime? @map("posts_used_on") @db.Date
+
+  expiresAt  DateTime  @map("expires_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  creator        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accounts       AgentKeyAccount[]
+  requests       AgentRequest[]
+  activity       AgentActivity[]
+  scheduledPosts Deviation[]
+
+  @@index([userId])
+  @@map("agent_keys")
+}
+
+/// An account that a key covers.
+model AgentKeyAccount {
+  keyId      String    @map("key_id")
+  userId     String    @map("user_id")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  // The artist took the account out of the key. The row stays so that it cannot be put back.
+  optedOutAt DateTime? @map("opted_out_at")
+
+  key  AgentKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([keyId, userId])
+  @@index([userId])
+  @@map("agent_key_accounts")
+}
+
+/// Something an agent asked for under its own request id, so that asking twice acts once.
+/// Publishing waits here until a person decides.
+model AgentRequest {
+  id          String            @id @default(uuid())
+  keyId       String            @map("key_id")
+  userId      String            @map("user_id") // The account it is about
+  requestId   String            @map("request_id") // Chosen by the agent
+  kind        AgentRequestKind
+  state       AgentRequestState @default(waiting)
+  postIds     String[]          @map("post_ids")
+  details     Json? // What exactly was asked for, to compare and carry out later
+  result      Json? // Why it ended, if nobody refused it
+  expiresAt   DateTime          @map("expires_at")
+  decidedById String?           @map("decided_by_id")
+  decidedAt   DateTime?         @map("decided_at")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  key       AgentKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  user      User     @relation("AgentRequestAccount", fields: [userId], references: [id], onDelete: Cascade)
+  decidedBy User?    @relation("AgentRequestDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([keyId, requestId])
+  @@index([userId, state])
+  @@index([state, expiresAt])
+  @@map("agent_requests")
+}
+
+/// One row per call, kept for 90 days.
+model AgentActivity {
+  id         String          @id @default(uuid())
+  keyId      String          @map("key_id")
+  tool       String
+  result     AgentCallResult @default(running)
+  message    String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+  finishedAt DateTime?       @map("finished_at")
+
+  key      AgentKey               @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  accounts AgentActivityAccount[]
+
+  @@index([keyId, createdAt])
+  @@index([createdAt])
+  @@map("agent_activity")
+}
+
+/// What a call did to one account. Separate, so that artists see only their own posts and
+/// removing a member leaves nothing of them behind.
+model AgentActivityAccount {
+  activityId     String   @map("activity_id")
+  userId         String   @map("user_id")
+  postIds        String[] @map("post_ids")
+  refusedPostIds String[] @map("refused_post_ids")
+
+  activity AgentActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([activityId, userId])
+  @@index([userId])
+  @@map("agent_activity_accounts")
 }

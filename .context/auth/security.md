@@ -142,6 +142,91 @@ await prisma.apiKey.update({
 
 ---
 
+## Agent Keys
+
+Keys for MCP agents (`lib/agent-access.ts`, `lib/agent-keys.ts`). Format `isa_` and 64 hex characters;
+only the SHA-256 hash is stored. `agentAuthMiddleware` signs an agent in and sets `req.agent`. Every
+failure gets the same 401, and an address with 30 of them in 15 minutes gets a 429.
+
+What a key may do is read again on every request, so a change or a revocation works at once. A key
+whose creator is no longer an admin covers only the creator's own account.
+
+### MCP tools
+
+Tools are in `src/mcp/tools`, one or a few per file. To add one:
+
+1. Make it with `readTool`, or with `writeTool` if it changes something. Both run it inside
+   `runAgentCall`, refuse wrong arguments, hide internal errors and set the hints for clients.
+   `writeTool` also needs `permission`, `destructive` and `idempotent`.
+2. Add it to the list in `tools/index.ts`.
+3. Add a call to `callsFor` in `mcp.postgres.test.ts`, or in `mcp-write.postgres.test.ts` if it changes
+   something. That tries it with both protocols, a key for another account, without its permission, and with
+   an expired and a revoked key.
+
+```typescript
+export const renamePost = writeTool({
+  name: 'rename_post',
+  title: 'Rename a post',
+  description: 'Change the title of a draft.',
+  permission: 'edit',
+  destructive: true,
+  idempotent: true,
+  input: {
+    post_id: idInput.describe('From search_posts'),
+    title: z.string().min(1).describe('New title'),
+  },
+  async run({ post_id, title }, call) {
+    const post = await findPost(call, post_id, {}); // 404 unless the key covers its account
+    if (post.status !== 'draft') throw new AppError(409, 'Only drafts can be renamed.');
+    // ...
+    return { id: post.id, title };
+  },
+});
+```
+
+- `find.ts` finds posts and accounts within the key. Never look one up by an id alone.
+- `text.ts`: `clip` long text, and `problemText` for saved errors. End the description with `TEXT_IS_DATA` if
+  the answer has text from posts. Never open an address that comes from a post or an agent.
+- `time.ts`: `formatTime` for every time that goes out, `timeInput` for every one that comes in.
+- `paging.ts`: `pageInput` and `loadPage` for every list.
+- `batch.ts`: `forEachPost` for a tool that changes several posts. It finds them, logs them and gives a result
+  for each. Call `refuseMayBeLive` before anything that could send a post again.
+- Agents never publish within the hour without a person: check new times against `agentEarliest()`.
+- Put the change itself in `src/lib`, shared with the route that does the same for people.
+
+**Every tool runs inside `runAgentCall`**, which checks the permission and the calls per minute and
+writes the activity log. `run` gets the `call`:
+
+```typescript
+await runAgentCall(req.agent!, { tool: 'schedule_posts', permission: 'schedule' }, async (call) => {
+  // Look posts up by these accounts, so that others are simply not found
+  const posts = await findPosts(ids, call.agent.accountIds);
+  for (const post of posts) {
+    try {
+      await withDailyPost(call.agent.keyId, () => schedulePost(post, date));
+      call.done(post.userId, [post.id]);
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      call.refused(error.message, post.userId, post.id);
+    }
+  }
+});
+```
+
+- `permission: null` is for tools that only read.
+- `call.requireAccount(id)` checks an account that the agent named.
+- `withDailyPost` counts one scheduled or published post, by the server's day, and gives it back if the
+  work throws. `withDailyPosts` does that for several. Never call them inside a transaction that holds the
+  key: they update it on another connection and would wait for each other.
+- `assertStillAllowed(tx, keyId, { permission, accountId })` checks a key again in a transaction. Use it
+  to create an approval request and to carry one out, because the key may have changed meanwhile.
+- Lock the key first, then the request, then the posts. Everything that ends requests does.
+- An `AgentRefusal` has a `reason`, a message for the agent and sometimes `retryAfterSeconds`.
+
+The activity log is kept for 90 days. It holds ids and the messages of an `AppError`, never other errors.
+
+---
+
 ## Session Security
 
 **Cookie Settings:**

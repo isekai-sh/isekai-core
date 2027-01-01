@@ -1,6 +1,5 @@
 {
   "name": "@isekai/shared",
-  "version": "0.1.0-alpha.7",
   "private": true,
   "license": "AGPL-3.0",
   "type": "module",
@@ -11,6 +10,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./api": {
+      "types": "./dist/api/index.d.ts",
+      "import": "./dist/api/index.js"
+    },
+    "./automation-text": {
+      "types": "./dist/automation-text.d.ts",
+      "import": "./dist/automation-text.js"
+    },
     "./db": {
       "types": "./dist/db/index.d.ts",
       "import": "./dist/db/index.js"
@@ -19,6 +26,14 @@
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"
     },
+    "./schedule": {
+      "types": "./dist/schedule.d.ts",
+      "import": "./dist/schedule.js"
+    },
+    "./post-text": {
+      "types": "./dist/post-text.d.ts",
+      "import": "./dist/post-text.js"
+    },
     "./redis": {
       "types": "./dist/redis.d.ts",
       "import": "./dist/redis.js"
@@ -26,6 +41,10 @@
     "./service": {
       "types": "./dist/service/index.d.ts",
       "import": "./dist/service/index.js"
+    },
+    "./spread": {
+      "types": "./dist/spread.d.ts",
+      "import": "./dist/spread.js"
     },
     "./storage": {
       "types": "./dist/storage/index.d.ts",

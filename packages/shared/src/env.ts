@@ -29,6 +29,25 @@ export function parseBoolean(name: string, raw: string | undefined): boolean | u
   throw new Error(`${name} must be true, false, 1 or 0 (got "${raw}")`);
 }
 
+/**
+ * The timezone of the whole instance, from the standard TZ variable. Every schedule is calculated
+ * in it and every time in the app is shown in it. Times are stored in UTC whatever it is.
+ *
+ * An unknown zone throws: Node would silently use UTC and everything would run hours off.
+ */
+export function serverTimeZone(raw = process.env.TZ): string {
+  const value = raw?.trim();
+  if (!value) return 'UTC';
+  try {
+    // Plain offsets such as +07:00 have no name to show and no daylight saving time
+    if (!/^[A-Za-z]/.test(value)) throw new RangeError();
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return value;
+  } catch {
+    throw new Error(`TZ must be a timezone name such as Asia/Jakarta or UTC (got "${raw}")`);
+  }
+}
+
 /** Reads an on/off setting from process.env. */
 export function envFlag(name: string, defaultValue: boolean): boolean {
   return parseBoolean(name, process.env[name]) ?? defaultValue;

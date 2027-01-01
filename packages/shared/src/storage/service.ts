@@ -16,6 +16,7 @@
  */
 
 import {
+  CopyObjectCommand,
   S3Client,
   PutObjectCommand,
   DeleteObjectCommand,
@@ -145,6 +146,15 @@ export class S3StorageService implements StorageService {
     }
   }
 
+  async copy(from: string, to: string, options: RequestOptions = {}): Promise<void> {
+    const command = new CopyObjectCommand({
+      Bucket: this.bucket,
+      Key: to,
+      CopySource: encodeURI(`${this.bucket}/${from}`),
+    });
+    await this.client.send(command, sendOptions(options));
+  }
+
   async delete(key: string, options: RequestOptions = {}): Promise<void> {
     const command = new DeleteObjectCommand({
       Bucket: this.bucket,
@@ -170,7 +180,10 @@ export class S3StorageService implements StorageService {
       ContentLength: contentLength,
     });
     // Use presignedClient which may have a browser-accessible endpoint
-    return getSignedUrl(this.presignedClient, command, { expiresIn });
+    // The type has to be named to be part of the signature. Without it a link for a picture would
+    // also store a web page, under the address of the bucket.
+    const signableHeaders = new Set(['content-type']);
+    return getSignedUrl(this.presignedClient, command, { expiresIn, signableHeaders });
   }
 
   getPublicUrl(key: string): string {

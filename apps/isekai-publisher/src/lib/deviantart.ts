@@ -151,6 +151,7 @@ export async function uploadToStash(
     formData.append('artist_comments', deviation.description ?? '');
     if (!deviation.isMature) formData.append('is_mature', 'false');
     if (!deviation.isAiGenerated) formData.append('is_ai_generated', 'false');
+    if (!deviation.displayResolution) formData.append('display_resolution', '0');
   } else if (deviation.description) {
     formData.append('artist_comments', deviation.description);
   }

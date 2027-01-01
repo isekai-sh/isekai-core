@@ -20,6 +20,7 @@ vi.mock('../db/index.js', () => ({
   prisma: {
     $queryRaw: vi.fn(),
     $transaction: vi.fn(),
+    comfyConnection: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
     generationRecipe: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     generationWorkflow: { createMany: vi.fn() },
     generationRun: {
@@ -39,7 +40,6 @@ import {
   countIsekaiUploadNodes,
   findPromptInComfyQueue,
   isInventoryCheckDue,
-  isScheduledNow,
   readComfyHistoryOutcome,
   reconcileSubmittedRuns,
   runGenerationScheduler,
@@ -47,16 +47,26 @@ import {
 
 const submittedRun = {
   id: 'run-1',
+  recipeId: 'recipe-1',
+  attempt: 1,
   comfyPromptId: 'run-1',
   submittedAt: new Date('2026-09-06T09:00:00.000Z'),
   storedWorkflow: { workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } } },
-  recipe: { connection: { baseUrl: 'http://gpu.local:8188' } },
+  recipe: { timeoutMinutes: 180, connection: { baseUrl: 'http://gpu.local:8188' } },
 };
 
 describe('ComfyUI restart recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(prisma.generationRun.updateMany).mockResolvedValue({ count: 1 } as never);
+    vi.mocked(prisma.comfyConnection.updateMany).mockResolvedValue({ count: 1 } as never);
+    vi.mocked(prisma.$transaction).mockImplementation(((callback: any) =>
+      callback(prisma)) as never);
+    vi.mocked(prisma.generationRecipe.update).mockResolvedValue({
+      consecutiveFailures: 1,
+      triggerMode: 'inventory',
+      pausedAt: null,
+    } as never);
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -77,7 +87,12 @@ describe('ComfyUI restart recovery', () => {
     expect(prisma.generationRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'run-1', status: 'submitted', comfyPromptId: 'run-1' },
-        data: expect.objectContaining({ status: 'queued', comfyPromptId: null, submittedAt: null }),
+        data: expect.objectContaining({
+          status: 'queued',
+          attempt: { increment: 1 },
+          comfyPromptId: null,
+          submittedAt: null,
+        }),
       })
     );
     expect(queueGenerationRun).toHaveBeenCalledWith('run-1');
@@ -117,6 +132,18 @@ describe('ComfyUI restart recovery', () => {
     );
     expect(queueGenerationRun).not.toHaveBeenCalled();
   });
+
+  it('ends an overdue run of an offline server without counting a failure', async () => {
+    vi.mocked(prisma.generationRun.findMany).mockResolvedValue([submittedRun] as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+
+    await reconcileSubmittedRuns(new Date('2026-09-06T12:00:00.000Z'));
+
+    expect(prisma.generationRun.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'timed_out' }) })
+    );
+    expect(prisma.generationRecipe.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled runs', () => {
@@ -125,6 +152,7 @@ describe('scheduled runs', () => {
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) =>
       callback(prisma)) as never);
     vi.mocked(prisma.generationRecipe.updateMany).mockResolvedValue({ count: 1 } as never);
+    vi.mocked(prisma.$queryRaw).mockResolvedValue([{ paused_at: null }]);
     vi.mocked(prisma.generationRun.count).mockResolvedValue(0);
     vi.mocked(prisma.deviation.count).mockResolvedValue(0);
     const workflow = { upload: { class_type: 'IsekaiUpload', inputs: {} } };
@@ -142,7 +170,6 @@ describe('scheduled runs', () => {
         workflowHash: 'hash-1',
         workflowVersion: 2,
         outputPolicy: 'direct_to_draft',
-        user: { timezone: 'UTC' },
       },
     ] as never);
 
@@ -158,6 +185,19 @@ describe('scheduled runs', () => {
       expect(run).toMatchObject({ userId: 'user-1', workflowHash: 'hash-1' });
       expect(run).not.toHaveProperty('workflow');
     }
+  });
+
+  it('leaves out paused generators and offline servers', async () => {
+    vi.mocked(prisma.generationRecipe.findMany).mockResolvedValue([]);
+    await runGenerationScheduler();
+    expect(prisma.generationRecipe.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          pausedAt: null,
+          connection: { enabled: true, unreachableSince: null },
+        }),
+      })
+    );
   });
 });
 
@@ -222,28 +262,6 @@ describe('isInventoryCheckDue', () => {
     expect(isInventoryCheckDue(5, now, null)).toBe(true);
     expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:06:00.000Z'))).toBe(false);
     expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:05:00.000Z'))).toBe(true);
-  });
-});
-
-describe('isScheduledNow', () => {
-  it('matches the configured local time and runs only once per local day', () => {
-    const now = new Date('2026-09-04T02:01:00.000Z'); // 09:01 Asia/Jakarta, Friday
-    expect(isScheduledNow('09:00', ['friday'], 'Asia/Jakarta', now, null)).toBe(true);
-    expect(
-      isScheduledNow('09:00', ['friday'], 'Asia/Jakarta', now, new Date('2026-09-04T01:00:00.000Z'))
-    ).toBe(false);
-  });
-
-  it('does not match a different configured day', () => {
-    expect(
-      isScheduledNow(
-        '09:00',
-        ['monday'],
-        'Asia/Jakarta',
-        new Date('2026-09-04T02:01:00.000Z'),
-        null
-      )
-    ).toBe(false);
   });
 });
 

@@ -79,7 +79,7 @@ See `.context/auth/overview.md` for complete flow.
 - User authorized
 - Tokens stored
 - Session created
-- Redirect to frontend dashboard
+- Redirect to the page the login started from
 
 **Error Codes:**
 

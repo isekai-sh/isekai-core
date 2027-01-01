@@ -58,20 +58,12 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.description="Isekai frontend service with runtime configuration" \
       org.opencontainers.image.licenses="AGPL-3.0"
 
-# Copy custom nginx config for SPA support
-RUN echo 'server { \
-    listen 80; \
-    server_name _; \
-    root /usr/share/nginx/html; \
-    index index.html; \
-    location / { \
-        try_files $uri $uri/ /index.html; \
-    } \
-    location /config.js { \
-        expires -1; \
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0"; \
-    } \
-}' > /etc/nginx/conf.d/default.conf
+# What /health answers, like the other services
+RUN printf '{"status":"healthy","service":"isekai-frontend","version":"%s","commit":"%s"}\n' \
+    "${VERSION}" "${VCS_REF:-unknown}" > /etc/nginx/health.json
+
+# Copy custom nginx config for SPA support and caching
+COPY apps/isekai-frontend/nginx.conf /etc/nginx/conf.d/default.conf
 
 # Copy built files from builder stage
 COPY --from=builder /app/apps/isekai-frontend/dist /usr/share/nginx/html

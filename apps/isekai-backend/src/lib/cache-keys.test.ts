@@ -315,13 +315,13 @@ describe('CacheKeys.browse', () => {
 
   describe('deviation', () => {
     it('should generate deviation cache key', () => {
-      const key = CacheKeys.browse.deviation('deviation123');
-      expect(key).toBe('isekai:v1:deviation:global:deviation123');
+      const key = CacheKeys.browse.deviation('user1', 'deviation123');
+      expect(key).toBe('isekai:v1:deviation:user:user1:deviation123');
     });
 
-    it('should use global scope', () => {
-      const key = CacheKeys.browse.deviation('dev456');
-      expect(key).toContain(':global:');
+    it('should not be shared between accounts', () => {
+      const key = CacheKeys.browse.deviation('user1', 'dev456');
+      expect(key).not.toBe(CacheKeys.browse.deviation('user2', 'dev456'));
     });
   });
 

@@ -16,15 +16,18 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { reportDatabaseOutage } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { hashApiKey, isValidApiKeyFormat } from '../lib/api-key-utils.js';
-import type { User } from '../db/index.js';
+import { noteHelperSeen } from '../lib/helper-state.js';
+import { authMiddleware } from './auth.js';
 
 /**
  * Hybrid authentication middleware
  * Supports both:
- * 1. Session authentication (for web frontend)
- * 2. API key authentication (for API access)
+ * 1. Session authentication (for web frontend), which needs the account header
+ * 2. API key authentication (for API access), only for the account of the key. The account header
+ *    and the session are ignored.
  */
 export async function hybridAuthMiddleware(req: Request, res: Response, next: NextFunction) {
   // Try API key authentication first (Authorization header)
@@ -35,7 +38,7 @@ export async function hybridAuthMiddleware(req: Request, res: Response, next: Ne
   }
 
   // Fall back to session authentication
-  return await sessionAuth(req, res, next);
+  return await authMiddleware(req, res, next);
 }
 
 /**
@@ -81,6 +84,10 @@ async function apiKeyAuth(req: Request, res: Response, next: NextFunction) {
         data: { lastUsedAt: new Date() },
       })
       .catch((err) => console.error('Failed to update lastUsedAt:', err));
+    // On these routes a key means the browser helper
+    noteHelperSeen(apiKeyRecord.userId).catch((err) =>
+      console.error('Failed to save when the browser helper was seen:', err)
+    );
 
     // Attach user to request (same as session auth)
     req.user = apiKeyRecord.user;
@@ -91,43 +98,8 @@ async function apiKeyAuth(req: Request, res: Response, next: NextFunction) {
 
     next();
   } catch (error) {
+    if (reportDatabaseOutage(error)) return next(error);
     console.error('API key auth error:', error);
-    return res.status(500).json({ error: 'Internal Server Error' });
-  }
-}
-
-/**
- * Session authentication
- */
-async function sessionAuth(req: Request, res: Response, next: NextFunction) {
-  const userId = req.session.userId;
-
-  if (!userId) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Please log in or provide an API key',
-    });
-  }
-
-  try {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      req.session.destroy((err) => {
-        if (err) console.error('[Auth] Session destroy error:', err);
-      });
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'User not found',
-      });
-    }
-
-    req.user = user;
-    next();
-  } catch (error) {
-    console.error('Session auth error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
   }
 }

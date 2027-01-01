@@ -16,7 +16,7 @@
  */
 
 import { create } from 'zustand';
-import { config, type WhitelabelConfig } from '@/lib/api';
+import { config, type WhitelabelConfig } from '@/lib/api/server';
 
 interface WhitelabelState {
   config: WhitelabelConfig | null;
@@ -59,9 +59,9 @@ export const useWhitelabelStore = create<WhitelabelState>((set, get) => ({
     const { config: whitelabelConfig } = get();
     if (!whitelabelConfig) return;
 
-    // Update document title
+    // The pages name the tab themselves, and may have done so before this answer came
     const productName = whitelabelConfig.productName || DEFAULT_PRODUCT_NAME;
-    document.title = `${productName} - DeviantArt Scheduler`;
+    if (document.title === DEFAULT_PRODUCT_NAME) document.title = productName;
 
     // Update favicon if custom one is provided
     if (whitelabelConfig.faviconUrl) {
