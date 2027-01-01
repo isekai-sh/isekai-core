@@ -18,7 +18,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  agentKey: { findUnique: vi.fn(), updateMany: vi.fn() },
+  agentKey: { findUnique: vi.fn(), updateMany: vi.fn(), fields: { postsPerDay: 'limit' } },
+  $queryRaw: vi.fn(),
   agentActivity: { create: vi.fn(), update: vi.fn() },
   instanceUser: { findUnique: vi.fn() },
 }));
@@ -27,10 +28,12 @@ vi.mock('./logger.js', () => ({ logger: { warn: vi.fn(), error: vi.fn() } }));
 
 import { AppError } from '../middleware/error.js';
 import {
+  assertStillAllowed,
   authenticateAgent,
   generateAgentKey,
   runAgentCall,
   serverDay,
+  withDailyPost,
   type Agent,
 } from './agent-access.js';
 
@@ -150,6 +153,61 @@ describe('agent keys', () => {
     const { key, hash } = generateAgentKey();
     expect(await authenticateAgent(key)).toBeNull();
     expect(mocks.agentKey.findUnique.mock.calls[0][0].where).toEqual({ keyHash: hash });
+  });
+
+  const row = (fields: object = {}) => ({
+    id: 'k1',
+    userId: 'u1',
+    permissions: ['publish'],
+    postsPerDay: 2,
+    expiresAt: new Date(Date.now() + 1e6),
+    revokedAt: null,
+    creator: { deviantartId: 'da-1' },
+    accounts: [{ userId: 'u1' }, { userId: 'u2' }],
+    ...fields,
+  });
+
+  it('work until they expire or are revoked, for others only if an admin made them', async () => {
+    mocks.agentKey.updateMany.mockResolvedValue({ count: 1 });
+    const signIn = (fields: object = {}) => {
+      mocks.agentKey.findUnique.mockResolvedValueOnce(row(fields));
+      return authenticateAgent(generateAgentKey().key);
+    };
+    mocks.instanceUser.findUnique.mockResolvedValue({ role: 'admin' });
+    expect(await signIn()).toMatchObject({ keyId: 'k1', accountIds: ['u1', 'u2'] });
+    expect(await signIn({ expiresAt: new Date() })).toBeNull();
+    expect(await signIn({ revokedAt: new Date() })).toBeNull();
+    mocks.instanceUser.findUnique.mockResolvedValue(null);
+    expect(await signIn()).toMatchObject({ accountIds: ['u1'] });
+  });
+
+  it('are checked again before a request is carried out', async () => {
+    const check = (accountId: string, fields: object = {}) => {
+      mocks.agentKey.findUnique.mockResolvedValueOnce(row(fields));
+      return assertStillAllowed(mocks as never, 'k1', { permission: 'publish', accountId });
+    };
+    expect(await check('u1')).toMatchObject({ keyId: 'k1' });
+    await expect(check('u2')).rejects.toMatchObject({ reason: 'account_not_covered' });
+    await expect(check('u1', { revokedAt: new Date() })).rejects.toMatchObject({
+      reason: 'key_invalid',
+    });
+  });
+
+  it('give a post back if the work fails, and refuse one over the limit', async () => {
+    const { updateMany, findUnique } = mocks.agentKey;
+    updateMany.mockReset().mockResolvedValue({ count: 1 });
+    await expect(
+      withDailyPost('k1', () => Promise.reject(new Error('not a draft')))
+    ).rejects.toThrow('not a draft');
+    expect(updateMany.mock.calls.at(-1)?.[0].data).toEqual({ postsUsed: { decrement: 1 } });
+
+    updateMany.mockResolvedValue({ count: 0 });
+    findUnique.mockResolvedValueOnce(row());
+    const work = vi.fn();
+    await expect(withDailyPost('k1', work)).rejects.toMatchObject({ reason: 'daily_limit' });
+    findUnique.mockResolvedValueOnce(null);
+    await expect(withDailyPost('k1', work)).rejects.toMatchObject({ reason: 'key_invalid' });
+    expect(work).not.toHaveBeenCalled();
   });
 
   it('count days on the clock of the server', () => {
