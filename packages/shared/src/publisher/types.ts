@@ -84,6 +84,7 @@ export interface PublishJobResult {
   success: boolean;
   alreadyPublished?: boolean;
   alreadyRunning?: boolean; // Lock was already held by another worker
+  noLongerScheduled?: boolean; // Cancelled, trashed or deleted since the job was queued
   results?: PublishResult[];
 }
 

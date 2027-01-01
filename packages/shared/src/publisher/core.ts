@@ -16,6 +16,7 @@
  */
 
 import type { Job } from 'bullmq';
+import type { DeviationStatus } from '@prisma/client';
 import { UnrecoverableError } from 'bullmq';
 import type {
   PublisherDependencies,
@@ -25,16 +26,20 @@ import type {
 } from './types.js';
 import { returnToDraft } from './post-state.js';
 
+/** In any other state the post was cancelled, trashed or finished, and its job is a leftover. */
+const PUBLISHABLE_STATUSES: DeviationStatus[] = ['scheduled', 'publishing'];
+
 /**
  * Acquire execution lock using optimistic locking
  *
- * Prevents concurrent execution of the same deviation publish job across multiple workers.
+ * Prevents concurrent execution of the same deviation publish job across multiple workers,
+ * and publishing a post that is no longer meant to go out.
  * Uses updateMany with conditional WHERE clause to ensure atomic lock acquisition.
  *
  * @param deviationId - ID of the deviation to lock
  * @param lockId - Unique lock identifier (typically job.id + timestamp)
  * @param prisma - Prisma client instance
- * @returns true if lock acquired, false if already locked by another worker
+ * @returns true if lock acquired, false if already locked by another worker or not publishable
  */
 async function acquireExecutionLock(
   deviationId: string,
@@ -46,6 +51,7 @@ async function acquireExecutionLock(
     const result = await prisma.deviation.updateMany({
       where: {
         id: deviationId,
+        status: { in: PUBLISHABLE_STATUSES },
         OR: [
           { executionLockId: null }, // No lock exists
           { executionLockedAt: { lt: new Date(Date.now() - 30 * 60 * 1000) } }, // Stale lock (30 min)
@@ -97,6 +103,44 @@ async function releaseExecutionLock(
     console.error('[Lock] Failed to release execution lock:', error);
     // Non-fatal - stale lock cleanup will handle this
   }
+}
+
+/**
+ * Result for a job that could not take the lock. None of these are errors, so all
+ * report success and BullMQ does not retry them.
+ */
+async function resultWithoutLock(
+  deviationId: string,
+  prisma: PublisherDependencies['prisma'],
+  logger: any
+): Promise<PublishJobResult> {
+  const current = await prisma.deviation.findFirst({
+    where: { id: deviationId },
+    select: { status: true, deviationId: true, deviationUrl: true },
+  });
+
+  if (current?.status === 'published' && current.deviationId) {
+    logger.info('Deviation already published, skipping', {
+      deviationId: current.deviationId,
+      deviationUrl: current.deviationUrl,
+    });
+    return {
+      success: true,
+      alreadyPublished: true,
+      results: [{ deviationId: current.deviationId, url: current.deviationUrl! }],
+    };
+  }
+
+  if (!current || !PUBLISHABLE_STATUSES.includes(current.status)) {
+    logger.warn('Deviation is no longer scheduled, skipping leftover job', {
+      deviationId,
+      status: current?.status ?? 'deleted',
+    });
+    return { success: true, noLongerScheduled: true, results: [] };
+  }
+
+  logger.warn('Failed to acquire execution lock - job already running elsewhere', { deviationId });
+  return { success: true, alreadyRunning: true, results: [] };
 }
 
 /**
@@ -218,17 +262,7 @@ export async function publishDeviationJob(
   const lockAcquired = await acquireExecutionLock(deviationId, lockId, deps.prisma);
 
   if (!lockAcquired) {
-    logger.warn('Failed to acquire execution lock - job already running elsewhere', {
-      deviationId,
-      lockId,
-    });
-    // This is NOT an error - just means another worker is handling it
-    // Return success to prevent retry
-    return {
-      success: true,
-      alreadyRunning: true,
-      results: [],
-    };
+    return resultWithoutLock(deviationId, deps.prisma, logger);
   }
 
   logger.info('Acquired execution lock', { lockId });
@@ -294,25 +328,7 @@ export async function publishDeviationJob(
     }
 
     try {
-      // STEP 3: Idempotency check - prevent duplicate publish on retry
-      if (deviation.status === 'published' && deviation.deviationId) {
-        logger.info('Deviation already published, skipping', {
-          deviationId: deviation.deviationId,
-          deviationUrl: deviation.deviationUrl,
-        });
-        return {
-          success: true,
-          alreadyPublished: true,
-          results: [
-            {
-              deviationId: deviation.deviationId,
-              url: deviation.deviationUrl!,
-            },
-          ],
-        };
-      }
-
-      // STEP 3.5: Check for Sta.sh-only mode (only submit to Sta.sh, don't publish)
+      // STEP 3: Check for Sta.sh-only mode (only submit to Sta.sh, don't publish)
       if (deviation.stashOnly && deviation.stashItemId) {
         // Already submitted to Sta.sh. Keep the local record in Drafts while
         // the browser-side subscription workflow is pending.
