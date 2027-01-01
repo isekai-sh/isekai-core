@@ -74,6 +74,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   answers = {
     '/auth/me': signedIn,
+    '/config/instance': () => [200, { tier: 'self-hosted', timezone: 'Asia/Jakarta' }],
     '/deviations': () => [200, { deviations: [draft], total: 1 }],
     '/review': () => [200, { deviations: [], total: 0 }],
     '/galleries/all': () => [
