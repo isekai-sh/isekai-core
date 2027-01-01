@@ -39,7 +39,6 @@ import {
   countIsekaiUploadNodes,
   findPromptInComfyQueue,
   isInventoryCheckDue,
-  isScheduledNow,
   readComfyHistoryOutcome,
   reconcileSubmittedRuns,
   runGenerationScheduler,
@@ -160,7 +159,6 @@ describe('scheduled runs', () => {
         workflowHash: 'hash-1',
         workflowVersion: 2,
         outputPolicy: 'direct_to_draft',
-        user: { timezone: 'UTC' },
       },
     ] as never);
 
@@ -240,28 +238,6 @@ describe('isInventoryCheckDue', () => {
     expect(isInventoryCheckDue(5, now, null)).toBe(true);
     expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:06:00.000Z'))).toBe(false);
     expect(isInventoryCheckDue(5, now, new Date('2026-09-04T10:05:00.000Z'))).toBe(true);
-  });
-});
-
-describe('isScheduledNow', () => {
-  it('matches the configured local time and runs only once per local day', () => {
-    const now = new Date('2026-09-04T02:01:00.000Z'); // 09:01 Asia/Jakarta, Friday
-    expect(isScheduledNow('09:00', ['friday'], 'Asia/Jakarta', now, null)).toBe(true);
-    expect(
-      isScheduledNow('09:00', ['friday'], 'Asia/Jakarta', now, new Date('2026-09-04T01:00:00.000Z'))
-    ).toBe(false);
-  });
-
-  it('does not match a different configured day', () => {
-    expect(
-      isScheduledNow(
-        '09:00',
-        ['monday'],
-        'Asia/Jakarta',
-        new Date('2026-09-04T02:01:00.000Z'),
-        null
-      )
-    ).toBe(false);
   });
 });
 

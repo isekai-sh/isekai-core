@@ -17,8 +17,16 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { canonicalizeSubscriptionTierNames } from '@isekai/shared';
+import { canonicalizeSubscriptionTierNames, isRunning, startAutomation } from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
 import { prisma } from '../db/index.js';
+import type { Automation, Prisma } from '../db/index.js';
+import {
+  earliestRun,
+  isActive,
+  listUpcomingRuns,
+  serializeRule,
+} from '../lib/automation-schedule.js';
 import { AppError } from '../middleware/error.js';
 
 const router = Router();
@@ -36,6 +44,17 @@ function resolveTargetTierNames(
   } catch (error) {
     throw new AppError(400, error instanceof Error ? error.message : 'Invalid subscription tiers');
   }
+}
+
+/** Save changes. What an automation missed while it was off is not run when it is switched on. */
+async function saveAutomation(automation: Automation, data: Prisma.AutomationUpdateInput) {
+  return prisma.$transaction(async (tx) => {
+    const saved = await tx.automation.update({ where: { id: automation.id }, data });
+    if (saved.enabled && !automation.enabled) {
+      await startAutomation(tx, saved.id, new Date(), serverTimeZone());
+    }
+    return saved;
+  });
 }
 
 // Zod schemas
@@ -131,17 +150,27 @@ router.get('/', async (req, res) => {
   });
 
   res.json({
-    automations: automations.map((automation) => ({
-      ...automation,
-      createdAt: automation.createdAt.toISOString(),
-      updatedAt: automation.updatedAt.toISOString(),
-      scheduleRules: automation.scheduleRules.map((rule) => ({
-        ...rule,
-        createdAt: rule.createdAt.toISOString(),
-        updatedAt: rule.updatedAt.toISOString(),
-      })),
-    })),
+    automations: automations.map((automation) => {
+      const scheduleRules = automation.scheduleRules.map((rule) =>
+        serializeRule(rule, isActive(automation, req.user!))
+      );
+      return {
+        ...automation,
+        createdAt: automation.createdAt.toISOString(),
+        updatedAt: automation.updatedAt.toISOString(),
+        nextRunAt: earliestRun(scheduleRules),
+        scheduleRules,
+      };
+    }),
   });
+});
+
+// The coming runs of all automations, in order (must come before /:id routes)
+router.get('/upcoming', async (req, res) => {
+  const { limit } = z
+    .object({ limit: z.coerce.number().int().min(1).max(50).default(10) })
+    .parse(req.query);
+  res.json({ runs: await listUpcomingRuns(req.user!, limit) });
 });
 
 // Reorder automations (must come before /:id routes)
@@ -199,16 +228,17 @@ router.get('/:id', async (req, res) => {
     throw new AppError(404, 'Automation not found');
   }
 
+  const scheduleRules = automation.scheduleRules.map((rule) =>
+    serializeRule(rule, isActive(automation, req.user!))
+  );
+
   res.json({
     automation: {
       ...automation,
       createdAt: automation.createdAt.toISOString(),
       updatedAt: automation.updatedAt.toISOString(),
-      scheduleRules: automation.scheduleRules.map((rule) => ({
-        ...rule,
-        createdAt: rule.createdAt.toISOString(),
-        updatedAt: rule.updatedAt.toISOString(),
-      })),
+      nextRunAt: earliestRun(scheduleRules),
+      scheduleRules,
       defaultValues: automation.defaultValues.map((value) => ({
         ...value,
         createdAt: value.createdAt.toISOString(),
@@ -309,7 +339,7 @@ router.patch('/:id', async (req, res) => {
   }
 
   // Prevent updates while automation is executing
-  if (automation.isExecuting) {
+  if (isRunning(automation)) {
     throw new AppError(
       409,
       'Cannot update automation while it is executing. Please try again in a moment.'
@@ -386,10 +416,7 @@ router.patch('/:id', async (req, res) => {
     }
   }
 
-  const updated = await prisma.automation.update({
-    where: { id },
-    data: { ...data, subscriptionTargetTierNames },
-  });
+  const updated = await saveAutomation(automation, { ...data, subscriptionTargetTierNames });
 
   res.json({
     automation: {
@@ -415,7 +442,7 @@ router.delete('/:id', async (req, res) => {
   }
 
   // Prevent deletion while automation is executing
-  if (automation.isExecuting) {
+  if (isRunning(automation)) {
     throw new AppError(
       409,
       'Cannot delete automation while it is executing. Please try again in a moment.'
@@ -456,10 +483,7 @@ router.post('/:id/toggle', async (req, res) => {
     }
   }
 
-  const updated = await prisma.automation.update({
-    where: { id },
-    data: { enabled: newEnabledState },
-  });
+  const updated = await saveAutomation(automation, { enabled: newEnabledState });
 
   res.json({
     automation: {

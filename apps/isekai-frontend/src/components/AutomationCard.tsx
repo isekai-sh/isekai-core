@@ -27,7 +27,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Clock, Calendar, MoreVertical, Edit, Copy, Trash2 } from 'lucide-react';
-import { formatNextRunTime } from '@/lib/automation-utils';
+import { formatNextRun } from '@/lib/automation-utils';
 
 interface AutomationCardProps {
   automation: any;
@@ -102,7 +102,7 @@ export function AutomationCard({ automation, onEdit, onDuplicate, onDelete }: Au
 
           <div className="flex items-center gap-2 text-muted-foreground">
             <Clock className="h-4 w-4" />
-            <span>Next: {formatNextRunTime(automation)}</span>
+            <span>Next: {formatNextRun(automation.nextRunAt)}</span>
           </div>
         </div>
 

@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
 import { curation, deviations, type CurationScope } from '@/lib/api';
+import { formatServerDateTime } from '@/lib/timezone';
 import type { Deviation } from '@isekai/shared';
 
 const PAGE_SIZE = 50;
@@ -104,7 +105,7 @@ export function CurationWorkspace({ onExit }: CurationWorkspaceProps) {
       ? focusedDeviation.purgeStartedAt
         ? 'Permanent deletion has started. This draft can no longer be restored.'
         : focusedDeviation.purgeAfter
-          ? `Restore before ${new Date(focusedDeviation.purgeAfter).toLocaleString()} to prevent permanent deletion.`
+          ? `Restore before ${formatServerDateTime(focusedDeviation.purgeAfter)} to prevent permanent deletion.`
           : 'This discarded draft is waiting for its retention deadline.'
       : undefined;
 

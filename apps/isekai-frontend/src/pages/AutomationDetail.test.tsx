@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@/test-helpers/test-utils';
+import { fireEvent, render, screen, waitFor, within } from '@/test-helpers/test-utils';
 import { AutomationDetail } from './AutomationDetail';
 import { useParams } from 'react-router-dom';
 import {
@@ -208,8 +208,39 @@ describe('AutomationDetail', () => {
       { timeout: 3000 }
     );
 
-    expect(screen.getByText('Process 1 at 09:00')).toBeInTheDocument();
-    expect(screen.getByText('Mon, Wed, Fri')).toBeInTheDocument();
+    expect(
+      screen.getByText('Every Monday, Wednesday and Friday at 09:00 UTC: 1 post')
+    ).toBeInTheDocument();
+    unmount();
+  });
+
+  it('should send no weekdays as an empty list, which means every day', async () => {
+    vi.mocked(automations.get).mockResolvedValue({ automation: mockAutomation });
+    vi.mocked(automationScheduleRules.list).mockResolvedValue({ rules: mockRules });
+    vi.mocked(automationScheduleRules.update).mockResolvedValue({ rule: mockRules[0] });
+    vi.mocked(automationDefaultValues.list).mockResolvedValue({ values: [] });
+    vi.mocked(pricePresets.list).mockResolvedValue({ presets: [] });
+    vi.mocked(automations.getLogs).mockResolvedValue({ logs: [] });
+    const { unmount } = render(<AutomationDetail />);
+
+    const rule = (await screen.findByText(/^Every Monday, Wednesday and Friday/)).closest(
+      '.border'
+    ) as HTMLElement;
+    fireEvent.click(within(rule).getAllByRole('button')[0]);
+    const dialog = await screen.findByRole('dialog');
+    within(dialog)
+      .getAllByRole('checkbox')
+      .filter((day) => day.getAttribute('aria-checked') === 'true')
+      .forEach((day) => fireEvent.click(day));
+    expect(within(dialog).getByText('Every day at 09:00 UTC')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /save|update/i }));
+
+    await waitFor(() =>
+      expect(automationScheduleRules.update).toHaveBeenCalledWith(
+        'rule1',
+        expect.objectContaining({ daysOfWeek: [] })
+      )
+    );
     unmount();
   });
 

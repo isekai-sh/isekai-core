@@ -19,6 +19,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
+import { formatServerDateTime } from '@/lib/timezone';
 import {
   DollarSign,
   ExternalLink,
@@ -538,14 +539,7 @@ function PublishedTableRow({
       {/* Published Date */}
       <TableCell className="py-1">
         <span className="text-sm text-muted-foreground">
-          {publishedDate &&
-            publishedDate.toLocaleString('en-US', {
-              weekday: 'short',
-              month: 'short',
-              day: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-            })}
+          {publishedDate && formatServerDateTime(publishedDate)}
         </span>
       </TableCell>
 

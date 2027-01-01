@@ -33,6 +33,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { browse, type BrowseDeviation, type DeviationDetail } from '@/lib/api';
+import { formatServerDate } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
 
@@ -145,11 +146,7 @@ export function DeviationDetailModal({
                     {details?.publishedTime && (
                       <p className="text-xs text-muted-foreground flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
-                        {new Date(details.publishedTime).toLocaleDateString(undefined, {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric',
-                        })}
+                        {formatServerDate(details.publishedTime)}
                       </p>
                     )}
                   </div>

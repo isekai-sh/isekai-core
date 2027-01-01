@@ -15,52 +15,71 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import {
+  formatDate,
+  formatDateTime,
+  formatTime,
+  fromZoned,
+  toZoned,
+  zoneName,
+  type ZonedFields,
+} from '@isekai/shared/schedule';
+
 /**
- * Get the user's timezone abbreviation (e.g., "PST", "EST", "WIB")
+ * Times in the app are shown and entered in the server's timezone, never in the browser's.
+ * App loads it with the public config before it shows a page (see stores/server-time.ts).
  */
-export function getTimezoneAbbreviation(): string {
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const date = new Date();
+let timeZone = 'UTC';
 
-  // Get the short timezone name
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    timeZoneName: 'short',
-  });
-
-  const parts = formatter.formatToParts(date);
-  const timeZonePart = parts.find((part) => part.type === 'timeZoneName');
-
-  return timeZonePart?.value || 'Local';
+export function setServerTimeZone(value: string): void {
+  timeZone = value;
 }
 
-/**
- * Get the user's full timezone name (e.g., "Asia/Jakarta", "America/New_York")
- */
-export function getTimezoneName(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+export function serverTimeZone(): string {
+  return timeZone;
 }
 
-/**
- * Format a date with timezone indicator
- */
-export function formatWithTimezone(
-  date: Date | string,
-  options?: Intl.DateTimeFormatOptions
-): string {
-  const dateObj = typeof date === 'string' ? new Date(date) : date;
-  const formatted = dateObj.toLocaleString(undefined, options);
-  const tz = getTimezoneAbbreviation();
-  return `${formatted} ${tz}`;
+/** "WIB" */
+export function serverZoneName(): string {
+  return zoneName(timeZone);
 }
 
-/**
- * Get UTC offset string (e.g., "UTC+7", "UTC-5")
- */
-export function getUTCOffset(): string {
-  const offset = -new Date().getTimezoneOffset() / 60;
-  const sign = offset >= 0 ? '+' : '';
-  return `UTC${sign}${offset}`;
+/** "Fri 1 Jan, 18:00 WIB" */
+export function formatServerDateTime(date: Date | string): string {
+  return formatDateTime(new Date(date), timeZone);
+}
+
+/** "Fri 1 Jan" */
+export function formatServerDate(date: Date | string): string {
+  return formatDate(new Date(date), timeZone);
+}
+
+/** "18:00 WIB" */
+export function formatServerTime(date: Date | string): string {
+  return formatTime(new Date(date), timeZone);
+}
+
+/** What a clock on the server shows at that time. */
+export function toServerClock(date: Date): ZonedFields {
+  return toZoned(date, timeZone);
+}
+
+export function fromServerClock(fields: ZonedFields): Date {
+  return fromZoned(fields, timeZone);
+}
+
+/** Server time as the values of a date and a time input. */
+export function toInputValues(date: Date): { date: string; time: string } {
+  const { year, month, day, hour, minute } = toServerClock(date);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return { date: `${year}-${pad(month)}-${pad(day)}`, time: `${pad(hour)}:${pad(minute)}` };
+}
+
+/** The values of a date and a time input, entered in server time. */
+export function fromInputValues(date: string, time: string): Date {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  return fromServerClock({ year, month, day, hour, minute });
 }
 
 /**
@@ -82,59 +101,4 @@ export function formatJitterSeconds(seconds: number): string {
   }
 
   return `${minutes}m ${remainingSeconds}s`;
-}
-
-/**
- * Format date-time in ISO-style with timezone
- * Format: YYYY-MM-DD, HH:MM:SS AM/PM TZ
- * Example: 2025-12-31, 11:00:00 PM WIB
- */
-export function formatScheduleDateTime(date: Date | string): string {
-  const dateObj = typeof date === 'string' ? new Date(date) : date;
-
-  // Format date as YYYY-MM-DD
-  const year = dateObj.getFullYear();
-  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const day = String(dateObj.getDate()).padStart(2, '0');
-  const datePart = `${year}-${month}-${day}`;
-
-  // Format time as HH:MM:SS AM/PM
-  const timePart = dateObj.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: true,
-  });
-
-  // Get timezone abbreviation
-  const tz = getTimezoneAbbreviation();
-
-  return `${datePart}, ${timePart} ${tz}`;
-}
-
-/**
- * Format date-time (short version without seconds)
- * Format: YYYY-MM-DD, HH:MM AM/PM TZ
- * Example: 2025-12-31, 11:00 PM WIB
- */
-export function formatScheduleDateTimeShort(date: Date | string): string {
-  const dateObj = typeof date === 'string' ? new Date(date) : date;
-
-  // Format date as YYYY-MM-DD
-  const year = dateObj.getFullYear();
-  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const day = String(dateObj.getDate()).padStart(2, '0');
-  const datePart = `${year}-${month}-${day}`;
-
-  // Format time as HH:MM AM/PM
-  const timePart = dateObj.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
-
-  // Get timezone abbreviation
-  const tz = getTimezoneAbbreviation();
-
-  return `${datePart}, ${timePart} ${tz}`;
 }

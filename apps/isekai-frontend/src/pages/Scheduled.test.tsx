@@ -21,6 +21,7 @@ import userEvent from '@testing-library/user-event';
 import { Scheduled } from './Scheduled';
 import { useNavigate } from 'react-router-dom';
 import { deviations } from '@/lib/api';
+import { setServerTimeZone } from '@/lib/timezone';
 import type { Deviation } from '@isekai/shared';
 
 vi.mock('@/lib/api', () => ({
@@ -122,6 +123,19 @@ describe('Scheduled', () => {
     expect(document.querySelector('.animate-spin')).toBeInTheDocument();
   });
 
+  it('should show when a post is really sent, in server time', async () => {
+    setServerTimeZone('Asia/Jakarta');
+    await renderScheduled([
+      createMockScheduledDeviation('1', {
+        scheduledAt: '2035-01-05T11:00:00Z' as any,
+        actualPublishAt: '2035-01-05T11:03:20Z' as any,
+      }),
+    ]);
+
+    expect(screen.getAllByText('Fri 5 Jan 2035, 18:03 WIB').length).toBeGreaterThan(0);
+    setServerTimeZone('UTC');
+  });
+
   it('should render empty state when no scheduled deviations', async () => {
     listReturns([]);
     render(<Scheduled />);
@@ -163,22 +177,6 @@ describe('Scheduled', () => {
     await user.click(screen.getByRole('button', { name: 'Publish Now' }));
 
     expect(await screen.findByText('Publish 1 deviation now?')).toBeInTheDocument();
-  });
-
-  it('should display scheduled time for each deviation', async () => {
-    const scheduledAt = new Date(Date.now() + HOUR);
-    await renderScheduled([
-      createMockScheduledDeviation('1', { scheduledAt: scheduledAt.toISOString() }),
-    ]);
-
-    const expected = scheduledAt.toLocaleString('en-US', {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    expect(screen.getByText(expected)).toBeInTheDocument();
   });
 
   it.each([

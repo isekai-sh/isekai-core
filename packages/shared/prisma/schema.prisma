@@ -177,10 +177,8 @@ model User {
   refreshLeaseOwner     String?             @map("refresh_lease_owner")
   refreshLeaseExpiresAt DateTime?           @map("refresh_lease_expires_at")
 
-  // Timezone for scheduling. `timezoneConfirmedAt` stays empty until the user has
-  // chosen or accepted one; until then the value is only the default.
-  timezone            String    @default("UTC")
-  timezoneConfirmedAt DateTime? @map("timezone_confirmed_at")
+  // Unused: the whole server has one timezone, from TZ. Kept so that older versions still run.
+  timezone String @default("UTC")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -687,6 +685,10 @@ model GenerationRecipe {
   scheduleTime      String? @map("schedule_time")
   daysOfWeek        Json?   @map("days_of_week")
 
+  // As on an automation rule. Only used by the scheduled trigger modes.
+  nextRunAt       DateTime? @map("next_run_at")
+  nextRunTimezone String?   @map("next_run_timezone")
+
   maxPerRun       Int @default(5) @map("max_per_run")
   maxPerDay       Int @default(20) @map("max_per_day")
   cooldownMinutes Int @default(30) @map("cooldown_minutes")
@@ -879,8 +881,10 @@ model AutomationScheduleRule {
   // Day of week filter (optional, JSON array like ["monday", "friday"])
   daysOfWeek Json? @map("days_of_week")
 
-  // Next planned run in UTC. Empty means "calculate from now", never "overdue".
-  nextRunAt DateTime? @map("next_run_at")
+  // Next planned run, and the timezone it was calculated in. Empty, or another zone than the
+  // server's, means "calculate from now", never "overdue".
+  nextRunAt       DateTime? @map("next_run_at")
+  nextRunTimezone String?   @map("next_run_timezone")
 
   // Order/priority
   priority Int     @default(0)
@@ -901,6 +905,8 @@ model AutomationScheduleOccurrence {
   id           String   @id @default(uuid())
   ruleId       String   @map("rule_id")
   scheduledFor DateTime @map("scheduled_for")
+  // Empty for runs of older versions, which were planned in UTC
+  timezone     String?
   claimedAt    DateTime @default(now()) @map("claimed_at")
 
   rule AutomationScheduleRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)

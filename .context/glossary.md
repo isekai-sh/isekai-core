@@ -93,7 +93,7 @@ Defines WHEN automation runs:
 - **daysOfWeek**: Which days to post (0-6, where 0=Sunday)
 - **timeRanges**: Time windows (24-hour format, e.g., `["09:00-12:00", "18:00-21:00"]`)
 - **jitterMinutes**: Random delay ±N minutes for natural posting patterns
-- **timezone**: User's local timezone for scheduling
+- **timezone**: The server's, set with `TZ`. All times in the app are in it
 
 Example: Post Mon-Fri between 9am-12pm with ±30min jitter.
 

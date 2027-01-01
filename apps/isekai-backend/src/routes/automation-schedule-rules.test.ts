@@ -21,7 +21,13 @@ import { createMockRequest, createMockResponse } from '../test-helpers/express-m
 
 // Mock dependencies
 vi.mock('../db/index.js', () => ({
+  Prisma: { DbNull: 'DbNull' },
   prisma: {
+    async $transaction(callback: any) {
+      return callback(this);
+    },
+    automationScheduleOccurrence: { findFirst: async () => null },
+    automationExecutionLog: { findFirst: async () => null },
     automation: {
       findFirst: vi.fn(),
     },
@@ -98,6 +104,10 @@ describe('automation-schedule-rules routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(prisma.automationScheduleRule.update).mockImplementation((async ({ data }: any) => ({
+      ...(await vi.mocked(prisma.automationScheduleRule.create).mock.results[0].value),
+      ...data,
+    })) as any);
   });
 
   async function callRoute(method: string, path: string, req: any, res: any) {
@@ -305,7 +315,7 @@ describe('automation-schedule-rules routes', () => {
 
       expect(prisma.automationScheduleRule.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
-          daysOfWeek: null,
+          daysOfWeek: 'DbNull',
         }),
       });
     });

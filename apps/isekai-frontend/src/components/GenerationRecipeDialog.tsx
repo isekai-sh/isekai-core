@@ -20,6 +20,7 @@ import type {
   GenerationRecipeInput,
   GenerationTriggerMode,
 } from '@/lib/api';
+import { serverZoneName } from '@/lib/timezone';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -298,7 +299,7 @@ export function GenerationRecipeDialog({
           {usesSchedule && (
             <div className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="schedule-time">Time in your Core timezone</Label>
+                <Label htmlFor="schedule-time">Time ({serverZoneName()})</Label>
                 <Input
                   id="schedule-time"
                   type="time"

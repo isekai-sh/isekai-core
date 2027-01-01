@@ -814,7 +814,17 @@ export const subscriptionQueue = {
 };
 
 // Automation Workflows
+/** A coming run of an automation. `ready` of its `posts` have a draft by then. */
+export interface UpcomingRun {
+  automationId: string;
+  ruleId: string;
+  runAt: string;
+  posts: number;
+  ready: number;
+}
+
 export const automations = {
+  getUpcoming: () => request<{ runs: UpcomingRun[] }>('/automations/upcoming'),
   list: () => request<{ automations: any[] }>('/automations'),
   get: (id: string) => request<{ automation: any }>(`/automations/${id}`),
   create: (data: any) =>
@@ -1001,6 +1011,8 @@ export interface GenerationRecipe {
   cooldownMinutes: number;
   timeoutMinutes: number;
   checkIntervalMinutes: number;
+  /** Only for an enabled generator with a schedule */
+  nextRunAt?: string | null;
   lastTriggeredAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1175,10 +1187,17 @@ export interface LimitsConfig {
   teamInvitesEnabled: boolean;
 }
 
+export interface InstanceConfig {
+  tier: string;
+  productName: string;
+  /** All times in the app are in this timezone */
+  timezone: string;
+}
+
 export const config = {
   getWhitelabel: () => request<WhitelabelConfig>('/config/whitelabel'),
   getLimits: () => request<LimitsConfig>('/config/limits'),
-  getInstance: () => request<{ tier: string; productName: string }>('/config/instance'),
+  getInstance: () => request<InstanceConfig>('/config/instance'),
 };
 
 export { ApiError };

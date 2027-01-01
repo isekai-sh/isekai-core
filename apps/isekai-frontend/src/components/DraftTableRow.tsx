@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FileImage, Send, X } from 'lucide-react';
 import { fallbackImageToOriginal, selectImageVariant, ImageSize } from '@/lib/image';
+import { formatServerDateTime } from '@/lib/timezone';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Textarea } from '@/components/ui/textarea';
@@ -375,14 +376,7 @@ export function DraftTableRow({ draft, isSelected, onSelect }: DraftTableRowProp
         <Popover>
           <PopoverTrigger asChild>
             <button className="text-left text-xs text-muted-foreground transition-colors truncate block w-full">
-              {scheduledDate
-                ? scheduledDate.toLocaleString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: 'numeric',
-                    minute: '2-digit',
-                  })
-                : '—'}
+              {scheduledDate ? formatServerDateTime(scheduledDate) : '—'}
             </button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-3" align="start">

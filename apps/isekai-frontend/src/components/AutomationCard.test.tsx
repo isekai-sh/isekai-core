@@ -21,7 +21,7 @@ import userEvent from '@testing-library/user-event';
 import { AutomationCard } from './AutomationCard';
 
 vi.mock('@/lib/automation-utils', () => ({
-  formatNextRunTime: () => 'Tomorrow at 3:00 PM',
+  formatNextRun: () => 'Fri 1 Jan, 18:00 WIB (in 3h)',
 }));
 
 describe('AutomationCard', () => {
@@ -96,7 +96,7 @@ describe('AutomationCard', () => {
 
   it('should display next run time', () => {
     render(<AutomationCard automation={mockAutomation} />);
-    expect(screen.getByText(/Next: Tomorrow at 3:00 PM/)).toBeInTheDocument();
+    expect(screen.getByText('Next: Fri 1 Jan, 18:00 WIB (in 3h)')).toBeInTheDocument();
   });
 
   it('should call onEdit when edit is clicked', async () => {

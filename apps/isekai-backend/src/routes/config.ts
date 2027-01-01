@@ -54,6 +54,8 @@ router.get('/instance', (req, res) => {
   res.json({
     tier: env.MAX_DA_ACCOUNTS === 0 ? 'self-hosted' : env.MAX_DA_ACCOUNTS === 1 ? 'pro' : 'agency',
     productName: env.WHITELABEL_ENABLED ? env.WHITELABEL_PRODUCT_NAME : 'Isekai',
+    // All times in the app are in this timezone, whatever the browser's is
+    timezone: env.TZ,
   });
 });
 

@@ -14,7 +14,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { savedNextRun } from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
+import { firstRun } from '@isekai/shared/schedule';
 import { prisma } from '../db/index.js';
 import type { Prisma } from '../db/index.js';
 import { buildComfyLogEntries, buildComfyRunReport } from '../lib/comfy-run-report.js';
@@ -118,17 +122,31 @@ function serializeRecipe<
     updatedAt: Date;
     lastTriggeredAt: Date | null;
     lastEvaluationLock: Date | null;
+    nextRunAt: Date | null;
+    nextRunTimezone: string | null;
+    enabled: boolean;
+    triggerMode: string;
     cooldownMinutes: number;
   },
 >(recipe: T) {
+  const { nextRunTimezone: _zone, ...fields } = recipe;
+  const isScheduled = recipe.enabled && recipe.triggerMode.startsWith('scheduled_');
   return {
-    ...recipe,
+    ...fields,
+    nextRunAt: (isScheduled && savedNextRun(recipe, serverTimeZone())?.toISOString()) || null,
     createdAt: recipe.createdAt.toISOString(),
     updatedAt: recipe.updatedAt.toISOString(),
     lastTriggeredAt: recipe.lastTriggeredAt?.toISOString() ?? null,
     lastEvaluationLock: recipe.lastEvaluationLock?.toISOString() ?? null,
     checkIntervalMinutes: recipe.cooldownMinutes,
   };
+}
+
+/** The first run of a schedule that is new, was edited or switched on. Always in the future. */
+function startSchedule(data: { scheduleTime?: string | null; daysOfWeek?: string[] }) {
+  const timeZone = serverTimeZone();
+  const rule = { type: 'fixed_time', timeOfDay: data.scheduleTime, daysOfWeek: data.daysOfWeek };
+  return { nextRunAt: firstRun(rule, new Date(), timeZone), nextRunTimezone: timeZone };
 }
 
 async function requireOwnedConnection(id: string, userId: string) {
@@ -452,6 +470,7 @@ router.post('/recipes', async (req, res) => {
       cooldownMinutes: data.checkIntervalMinutes,
       workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
       workflowHash: validatedWorkflow.workflowHash,
+      ...startSchedule(data),
       userId,
       sortOrder: (maxOrder?.sortOrder ?? -1) + 1,
     },
@@ -475,6 +494,11 @@ router.put('/recipes/:id', async (req, res) => {
   }
 
   const workflowChanged = validatedWorkflow.workflowHash !== existing.workflowHash;
+  const scheduleChanged =
+    (data.enabled && !existing.enabled) ||
+    data.triggerMode !== existing.triggerMode ||
+    (data.scheduleTime || null) !== existing.scheduleTime ||
+    !isDeepStrictEqual(data.daysOfWeek, existing.daysOfWeek);
   const recipe = await prisma.generationRecipe.update({
     where: { id: existing.id },
     data: {
@@ -493,6 +517,7 @@ router.put('/recipes/:id', async (req, res) => {
       workflow: validatedWorkflow.workflow as Prisma.InputJsonValue,
       workflowHash: validatedWorkflow.workflowHash,
       workflowVersion: workflowChanged ? { increment: 1 } : undefined,
+      ...(scheduleChanged ? startSchedule(data) : {}),
     },
     include: { connection: true },
   });

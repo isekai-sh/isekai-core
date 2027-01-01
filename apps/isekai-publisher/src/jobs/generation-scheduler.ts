@@ -13,7 +13,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import * as dateFnsTz from 'date-fns-tz';
+import { savedNextRun } from '@isekai/shared';
+import { serverTimeZone } from '@isekai/shared/env';
+import { firstRun, planRun } from '@isekai/shared/schedule';
 import { createOutageLog, logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import type { GenerationRecipe, Prisma } from '../db/index.js';
@@ -37,19 +39,9 @@ function comfyOutage(baseUrl: string) {
   }
   return outage;
 }
-const DAY_NAMES = [
-  'sunday',
-  'monday',
-  'tuesday',
-  'wednesday',
-  'thursday',
-  'friday',
-  'saturday',
-] as const;
 
 type ScheduledRecipe = GenerationRecipe & {
   connection: { enabled: boolean };
-  user: { timezone: string };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,41 +81,63 @@ export function isInventoryCheckDue(
   return now.getTime() - lastCheckedAt.getTime() >= checkIntervalMinutes * 60_000;
 }
 
-export function isScheduledNow(
-  scheduleTime: string | null,
-  daysOfWeek: unknown,
-  timezone: string,
-  now: Date,
-  lastTriggeredAt: Date | null
-): boolean {
-  if (!scheduleTime) return false;
-  const localNow = dateFnsTz.toZonedTime(now, timezone);
-  const currentDay = DAY_NAMES[localNow.getDay()];
-  const configuredDays = Array.isArray(daysOfWeek) ? daysOfWeek : DAY_NAMES;
-  if (!configuredDays.includes(currentDay)) return false;
+/** The daily schedule of a generator, as a schedule rule. */
+function scheduleOf(recipe: GenerationRecipe) {
+  return {
+    type: 'fixed_time',
+    timeOfDay: recipe.scheduleTime,
+    daysOfWeek: recipe.daysOfWeek,
+  };
+}
 
-  if (lastTriggeredAt) {
-    const lastLocal = dateFnsTz.toZonedTime(lastTriggeredAt, timezone);
-    if (
-      lastLocal.getFullYear() === localNow.getFullYear() &&
-      lastLocal.getMonth() === localNow.getMonth() &&
-      lastLocal.getDate() === localNow.getDate()
-    ) {
-      return false;
-    }
+/** Move a generator to its next planned run. Only one publisher can do it for each run. */
+async function saveNextRun(
+  db: Prisma.TransactionClient,
+  recipe: GenerationRecipe,
+  nextRunAt: Date | null
+): Promise<boolean> {
+  const { scheduleTime, nextRunAt: planned, nextRunTimezone } = recipe;
+  const saved = await db.generationRecipe.updateMany({
+    // Not if it was edited since it was read
+    where: { id: recipe.id, enabled: true, scheduleTime, nextRunAt: planned, nextRunTimezone },
+    data: { nextRunAt, nextRunTimezone: serverTimeZone() },
+  });
+  return saved.count > 0;
+}
+
+interface DueRun {
+  /** The run after this one */
+  next: Date | null;
+}
+
+/** The planned run of a generator if it is due now. */
+async function dueRun(recipe: GenerationRecipe, now: Date): Promise<DueRun | undefined> {
+  const timeZone = serverTimeZone();
+  const planned = savedNextRun(recipe, timeZone);
+  if (!planned) {
+    // New to this timezone: keep the hour, and run nothing now
+    const lastZone = recipe.nextRunTimezone ?? 'UTC';
+    const last = recipe.lastTriggeredAt && {
+      at: planRun(scheduleOf(recipe), new Date(0), recipe.lastTriggeredAt, lastZone).slot,
+      timeZone: lastZone,
+    };
+    await saveNextRun(prisma, recipe, firstRun(scheduleOf(recipe), now, timeZone, last));
+    return undefined;
   }
+  if (planned > now) return undefined;
 
-  const [hour, minute] = scheduleTime.split(':').map(Number);
-  const minutesSinceTarget =
-    localNow.getHours() * 60 + localNow.getMinutes() - (hour * 60 + minute);
-  return minutesSinceTarget >= 0 && minutesSinceTarget < 7;
+  const { isDue, next } = planRun(scheduleOf(recipe), planned, now, timeZone);
+  if (isDue) return { next };
+  await saveNextRun(prisma, recipe, next);
+  return undefined;
 }
 
 async function createRuns(
   recipe: ScheduledRecipe,
   quantity: number,
   now: Date,
-  trigger: 'inventory' | 'scheduled'
+  trigger: 'inventory' | 'scheduled',
+  due?: DueRun
 ): Promise<void> {
   const ids = Array.from({ length: quantity }, () => randomUUID());
   const created = await prisma.$transaction(async (tx) => {
@@ -139,7 +153,9 @@ async function createRuns(
     const activeRuns = await tx.generationRun.count({
       where: { recipeId: recipe.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
     });
+    // A planned run stays due until the active batch has finished
     if (activeRuns > 0) return false;
+    if (due && !(await saveNextRun(tx, recipe, due.next))) return false;
 
     await tx.generationWorkflow.createMany({
       data: [
@@ -177,6 +193,8 @@ async function createRuns(
 
 async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> {
   const isScheduled = recipe.triggerMode.startsWith('scheduled_');
+  const due = isScheduled ? await dueRun(recipe, now) : undefined;
+  if (isScheduled && !due) return;
   if (
     !isScheduled &&
     !isInventoryCheckDue(recipe.cooldownMinutes, now, recipe.lastEvaluationLock)
@@ -200,21 +218,9 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
   if (lock.count === 0) return;
 
   try {
-    if (
-      isScheduled &&
-      !isScheduledNow(
-        recipe.scheduleTime,
-        recipe.daysOfWeek,
-        recipe.user.timezone,
-        now,
-        recipe.lastTriggeredAt
-      )
-    ) {
-      return;
-    }
     if (recipe.triggerMode === 'scheduled_batch') {
       const quantity = recipe.scheduledQuantity;
-      if (quantity > 0) await createRuns(recipe, quantity, now, 'scheduled');
+      if (quantity > 0) await createRuns(recipe, quantity, now, 'scheduled', due);
       return;
     }
 
@@ -245,8 +251,11 @@ async function processRecipe(recipe: ScheduledRecipe, now: Date): Promise<void> 
         recipe,
         quantity,
         now,
-        recipe.triggerMode === 'inventory' ? 'inventory' : 'scheduled'
+        recipe.triggerMode === 'inventory' ? 'inventory' : 'scheduled',
+        due
       );
+    } else if (due && activeRuns === 0) {
+      await saveNextRun(prisma, recipe, due.next); // There are enough drafts
     }
   } finally {
     await prisma.generationRecipe.updateMany({
@@ -369,7 +378,6 @@ export async function runGenerationScheduler(now = new Date()): Promise<void> {
     },
     include: {
       connection: { select: { enabled: true } },
-      user: { select: { timezone: true } },
     },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });

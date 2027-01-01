@@ -18,6 +18,10 @@
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"
     },
+    "./schedule": {
+      "types": "./dist/schedule.d.ts",
+      "import": "./dist/schedule.js"
+    },
     "./redis": {
       "types": "./dist/redis.d.ts",
       "import": "./dist/redis.js"

@@ -1040,6 +1040,30 @@ one transaction. The images are deleted afterwards by the publisher.
 }
 ```
 
+### GET /api/automations/upcoming
+
+**Description:** The coming runs of all enabled automations, in order. `ready` is how many of the
+`posts` have a draft after the earlier runs have taken theirs. Empty while DeviantArt has to be
+reconnected.
+
+**Query Parameters:** `limit` (default 10)
+
+**Response:**
+
+```json
+{
+  "runs": [
+    {
+      "automationId": "uuid",
+      "ruleId": "uuid",
+      "runAt": "2027-01-01T04:00:00.000Z",
+      "posts": 5,
+      "ready": 5
+    }
+  ]
+}
+```
+
 ### GET /api/automations/:id
 
 **Auth:** Session

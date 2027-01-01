@@ -154,7 +154,13 @@ S3_PATH_PREFIX=tenant-123/
 FRONTEND_URL=http://localhost:3000
 PORT=4000
 NODE_ENV=development
+TZ=UTC
 ```
+
+**TZ:** The timezone of everything the app shows and accepts, such as `Asia/Jakarta`. An unknown name
+stops startup. The backend, the publisher and the media worker need the same value; the compose files
+pass it to all three. Times are stored in UTC, so a change moves no stored time. Rules keep their hours,
+and their next runs are calculated again within a minute, none in the past. Leave PostgreSQL as it is.
 
 **NODE_ENV:**
 

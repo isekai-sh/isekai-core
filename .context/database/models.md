@@ -13,7 +13,6 @@
 
 - One user per DeviantArt account
 - OAuth tokens encrypted at rest (AES-256-GCM)
-- Timezone-aware scheduling
 
 **Token Lifecycle:**
 
@@ -24,8 +23,8 @@
 `refreshTokenWarningEmailSent` and `refreshTokenExpiredEmailSent` are left over from the removed
 reconnect emails. Nothing reads or writes them.
 
-**Timezone Field:**
-Used for automation scheduling - converts user's local time to UTC for `actualPublishAt`.
+`timezone` is left over from when each account had its own. Everything is in the server's timezone
+(`TZ`), and times are stored in UTC.
 
 ---
 
@@ -182,7 +181,7 @@ Schedule at specific time(s) each day.
 }
 ```
 
-Interprets `timeOfDay` in user's timezone (from `User.timezone`).
+`timeOfDay` is in the server's timezone (`TZ`).
 
 ### 2. Fixed Interval
 
@@ -210,6 +209,9 @@ Maximum posts per day (enforced by auto-scheduler).
 ```
 
 Auto-scheduler checks how many deviations scheduled today before adding more.
+
+**Next run:**
+`nextRunAt` is the next planned run. See `.context/features/automation.md`, "Execution Flow".
 
 **Priority Field:**
 When multiple rules could trigger simultaneously, higher priority executes first.

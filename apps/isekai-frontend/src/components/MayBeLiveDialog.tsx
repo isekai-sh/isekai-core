@@ -41,6 +41,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from '@/hooks/use-toast';
 import { errorText } from '@/hooks/useFailedActions';
 import { deviations } from '@/lib/api';
+import { formatServerDateTime } from '@/lib/timezone';
 import { fallbackImageToOriginal, ImageSize, selectImageVariant } from '@/lib/image';
 import type { Deviation, DeviationFile } from '@isekai/shared';
 
@@ -200,13 +201,7 @@ function UncertainFile({
           <p className="text-sm font-medium truncate">{file.originalFilename}</p>
           {file.publishStartedAt && (
             <p className="text-xs text-muted-foreground">
-              Sent{' '}
-              {new Date(file.publishStartedAt).toLocaleString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit',
-              })}
+              Sent {formatServerDateTime(file.publishStartedAt)}
             </p>
           )}
         </div>

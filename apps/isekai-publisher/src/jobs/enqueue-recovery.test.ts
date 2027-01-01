@@ -27,9 +27,13 @@ vi.mock('../db/index.js', async () => {
     automation: {
       findMany: async () => world.automations,
       updateMany: async () => ({ count: 1 }),
-      update: async () => ({}),
     },
-    automationExecutionLog: { findFirst: async () => null, create: async () => ({}) },
+    automationScheduleRule: {
+      findMany: async () => [],
+      updateMany: async () => ({ count: 1 }),
+    },
+    automationScheduleOccurrence: { createMany: async () => ({ count: 1 }) },
+    automationExecutionLog: { create: async () => ({ id: 'log' }), update: async () => ({}) },
     subscriptionQueue: {
       create: async ({ data }: Row) => void world.subscriptionJobs.push(data),
       createMany: async ({ data }: Row) => {
@@ -187,8 +191,9 @@ const publishingAutomation = () => ({
   draftSelectionMethod: 'fifo',
   jitterMinSeconds: 0,
   jitterMaxSeconds: 0,
-  user: { id: 'artist', timezone: 'UTC' },
-  scheduleRules: [{ id: 'rule', type: 'fixed_interval', intervalMinutes: 60 }],
+  scheduleRules: [
+    { id: 'rule', type: 'fixed_interval', intervalMinutes: 60, nextRunAt: new Date() },
+  ],
   defaultValues: [],
 });
 
