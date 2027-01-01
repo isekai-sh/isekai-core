@@ -125,7 +125,7 @@ function EditDialog({
             </div>
           )}
           {save.isError && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-sm text-danger">
               {errorText(save.error)}
             </p>
           )}

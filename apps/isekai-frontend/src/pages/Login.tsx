@@ -25,16 +25,14 @@ export function Login() {
   const logoUrl = whitelabelConfig?.logoUrl || '/isekai-logo.svg';
 
   return (
-    <div className="relative h-screen w-screen bg-black">
-      {/* Background image (10% opacity for darker look) */}
+    <div className="relative min-h-dvh bg-background">
       <img
         src="/featured.jpg"
-        alt="Background"
+        alt=""
         className="absolute inset-0 h-full w-full object-cover opacity-10"
       />
 
-      {/* Centered content */}
-      <div className="relative z-10 flex h-full w-full flex-col items-center justify-center p-6">
+      <div className="relative flex min-h-dvh flex-col items-center justify-center p-4">
         <div className="mb-8">
           <a href="/" className="flex items-center gap-2">
             <img src={logoUrl} alt={productName} className="h-10 w-auto" />
