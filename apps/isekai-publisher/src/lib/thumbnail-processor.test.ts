@@ -19,6 +19,7 @@ function imageFile(overrides: Record<string, unknown> = {}) {
 
 function dependencies(file = imageFile()) {
   const database = {
+    $executeRaw: vi.fn(),
     deviationFile: {
       findUnique: vi.fn().mockResolvedValue(file),
       findUniqueOrThrow: vi.fn().mockResolvedValue(file),
@@ -161,7 +162,10 @@ describe('thumbnail processor', () => {
     });
   });
 
-  it('compensates every uploaded derivative when the final lease check is lost', async () => {
+  it.each([
+    ['has thumbnails deleted that came after the file was deleted', null, 1],
+    ['keeps its thumbnails when another worker took over the file', imageFile(), 0],
+  ])('%s', async (_name, fileAfterwards, deletions) => {
     const original = await sharp({
       create: { width: 32, height: 32, channels: 3, background: '#abcdef' },
     })
@@ -169,6 +173,9 @@ describe('thumbnail processor', () => {
       .toBuffer();
     const { database, storage, deps } = dependencies();
     storage.download.mockResolvedValue(original);
+    database.deviationFile.findUnique
+      .mockResolvedValueOnce(imageFile())
+      .mockResolvedValue(fileAfterwards);
     database.deviationFile.updateMany.mockImplementation(async (args: any) => ({
       count: args.data?.thumbnailStatus === 'ready' ? 0 : 1,
     }));
@@ -178,9 +185,12 @@ describe('thumbnail processor', () => {
     ).rejects.toThrow('Thumbnail generation lease was lost');
 
     expect(storage.upload).toHaveBeenCalledTimes(5);
-    expect(storage.delete).toHaveBeenCalledTimes(5);
-    expect(storage.delete).toHaveBeenCalledWith(
-      'owner/deviations/user/source.png.derivatives/thumb/v1/1200.webp'
-    );
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(database.$executeRaw).toHaveBeenCalledTimes(deletions);
+    if (deletions > 0) {
+      const [, , keys] = database.$executeRaw.mock.calls[0];
+      expect(keys).toHaveLength(5);
+      expect(keys).toContain('owner/deviations/user/source.png.derivatives/thumb/v1/1200.webp');
+    }
   });
 });

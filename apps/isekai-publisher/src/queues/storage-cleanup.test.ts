@@ -47,29 +47,11 @@ vi.mock('ioredis', async () => {
   return { Redis: RedisMock };
 });
 
-// Mock shared storage module
-const mockDelete = vi.fn();
+const mockDeleteFiles = vi.fn();
+const mockLockPosts = vi.fn();
 vi.mock('@isekai/shared/storage', () => ({
-  THUMBNAIL_WIDTHS: [128, 256, 400, 800, 1200],
-  THUMBNAIL_VERSION: 1,
-  generateThumbnailStorageKey: (key: string, width: number, version: number) =>
-    `${key}.derivatives/thumb/v${version}/${width}.webp`,
-  createStorageService: vi.fn(() => ({
-    delete: mockDelete,
-    upload: vi.fn(),
-    getPresignedUploadUrl: vi.fn(),
-    getPublicUrl: vi.fn(),
-    getClient: vi.fn(),
-    getBucket: vi.fn().mockReturnValue('test-bucket'),
-  })),
-  getS3ConfigFromEnv: vi.fn(() => ({
-    endpoint: 'https://test.s3.amazonaws.com',
-    region: 'auto',
-    accessKeyId: 'test-key',
-    secretAccessKey: 'test-secret',
-    bucket: 'test-bucket',
-    publicUrl: 'https://cdn.example.com',
-  })),
+  deleteFiles: mockDeleteFiles,
+  lockPosts: mockLockPosts,
 }));
 
 // Mock StructuredLogger
@@ -93,11 +75,8 @@ vi.mock('../db/index.js', async () => {
   return {
     ...actual,
     prisma: {
-      deviationFile: {
-        findMany: vi.fn(),
-        deleteMany: vi.fn(),
-        updateMany: vi.fn(),
-      },
+      $transaction: vi.fn(),
+      deviationFile: { findMany: vi.fn() },
     },
   };
 });
@@ -108,7 +87,6 @@ describe('storage-cleanup', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    mockDelete.mockReset();
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     // Set up environment
@@ -125,6 +103,7 @@ describe('storage-cleanup', () => {
     // Import mocked prisma
     const db = await import('../db/index.js');
     prisma = db.prisma;
+    prisma.$transaction.mockImplementation((work: any) => work(prisma));
 
     // Import module to initialize queue and worker
     await import('./storage-cleanup.js');
@@ -136,169 +115,24 @@ describe('storage-cleanup', () => {
   });
 
   describe('Storage Cleanup Worker Processor', () => {
-    it('should clean up files successfully', async () => {
-      const mockJob = {
+    it('removes only the files that are live', async () => {
+      prisma.deviationFile.findMany.mockResolvedValueOnce([
+        { id: 'file-1', fileSize: 1000, variants: [{ fileSize: 10 }] },
+        { id: 'file-2', fileSize: 2000, variants: [] },
+      ]);
+
+      const result = await workerProcessor({
         data: { deviationId: 'dev-1', userId: 'user-1' },
         attemptsMade: 0,
-      };
-
-      const mockFiles = [
-        {
-          id: 'file-1',
-          deviationId: 'dev-1',
-          storageKey: 'key-1',
-          originalFilename: 'file1.jpg',
-          fileSize: 1000,
-          variants: [],
-        },
-        {
-          id: 'file-2',
-          deviationId: 'dev-1',
-          storageKey: 'key-2',
-          originalFilename: 'file2.jpg',
-          fileSize: 2000,
-          variants: [],
-        },
-      ];
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce(mockFiles);
-      mockDelete.mockResolvedValue(undefined);
-      prisma.deviationFile.deleteMany.mockResolvedValueOnce({ count: 2 });
-
-      const result = await workerProcessor(mockJob);
-
-      expect(result).toEqual({
-        filesDeleted: 2,
-        objectsDeleted: 12,
-        bytesFreed: 3000,
       });
 
-      expect(mockDelete).toHaveBeenCalledTimes(12);
-      expect(mockDelete).toHaveBeenCalledWith('key-1');
-      expect(mockDelete).toHaveBeenCalledWith('key-2');
-
+      expect(result).toEqual({ filesDeleted: 2, bytesFreed: 3010 });
+      expect(mockLockPosts).toHaveBeenCalledWith(prisma, ['dev-1']);
       // Files that are not confirmed live keep their originals and records
       expect(prisma.deviationFile.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { deviationId: 'dev-1', publishState: 'published' } })
       );
-      expect(prisma.deviationFile.deleteMany).toHaveBeenCalledWith({
-        where: { id: { in: ['file-1', 'file-2'] } },
-      });
-
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
-        'Starting storage cleanup job',
-        expect.any(Object)
-      );
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
-        'Storage cleanup completed successfully',
-        expect.any(Object)
-      );
-    });
-
-    it('should handle case with no files to clean up', async () => {
-      const mockJob = {
-        data: { deviationId: 'dev-1', userId: 'user-1' },
-        attemptsMade: 0,
-      };
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce([]);
-
-      const result = await workerProcessor(mockJob);
-
-      expect(result).toEqual({
-        filesDeleted: 0,
-        bytesFreed: 0,
-      });
-
-      expect(mockDelete).not.toHaveBeenCalled();
-      expect(prisma.deviationFile.deleteMany).not.toHaveBeenCalled();
-
-      expect(mockLoggerInfo).toHaveBeenCalledWith('No files to clean up for published deviation', {
-        deviationId: 'dev-1',
-      });
-    });
-
-    it('should throw error if file deletion fails', async () => {
-      const mockJob = {
-        data: { deviationId: 'dev-1', userId: 'user-1' },
-        attemptsMade: 0,
-      };
-
-      const mockFiles = [
-        {
-          id: 'file-1',
-          deviationId: 'dev-1',
-          storageKey: 'key-1',
-          originalFilename: 'file1.jpg',
-          fileSize: 1000,
-          variants: [],
-        },
-      ];
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce(mockFiles);
-      mockDelete.mockRejectedValueOnce(new Error('S3 error'));
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow(
-        'Failed to delete 1 of 6 objects from storage'
-      );
-
-      expect(mockLoggerError).toHaveBeenCalledWith(
-        'Failed to delete file from storage',
-        expect.any(Error),
-        expect.any(Object)
-      );
-
-      // Should not delete DB records if storage deletion fails
-      expect(prisma.deviationFile.deleteMany).not.toHaveBeenCalled();
-    });
-
-    it('should handle partial deletion failures', async () => {
-      const mockJob = {
-        data: { deviationId: 'dev-1', userId: 'user-1' },
-        attemptsMade: 0,
-      };
-
-      const mockFiles = [
-        {
-          id: 'file-1',
-          deviationId: 'dev-1',
-          storageKey: 'key-1',
-          originalFilename: 'file1.jpg',
-          fileSize: 1000,
-          variants: [],
-        },
-        {
-          id: 'file-2',
-          deviationId: 'dev-1',
-          storageKey: 'key-2',
-          originalFilename: 'file2.jpg',
-          fileSize: 2000,
-          variants: [],
-        },
-        {
-          id: 'file-3',
-          deviationId: 'dev-1',
-          storageKey: 'key-3',
-          originalFilename: 'file3.jpg',
-          fileSize: 3000,
-          variants: [],
-        },
-      ];
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce(mockFiles);
-
-      // First and third succeed, second fails
-      mockDelete
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('S3 error'))
-        .mockResolvedValueOnce(undefined);
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow(
-        'Failed to delete 1 of 18 objects from storage'
-      );
-
-      expect(mockDelete).toHaveBeenCalledTimes(18);
-      expect(prisma.deviationFile.deleteMany).not.toHaveBeenCalled();
+      expect(mockDeleteFiles).toHaveBeenCalledWith(prisma, ['file-1', 'file-2']);
     });
 
     it('should log attempt number correctly', async () => {
@@ -315,72 +149,6 @@ describe('storage-cleanup', () => {
         deviationId: 'dev-1',
         userId: 'user-1',
         attemptNumber: 3,
-      });
-    });
-
-    it('should log file count and total size', async () => {
-      const mockJob = {
-        data: { deviationId: 'dev-1', userId: 'user-1' },
-        attemptsMade: 0,
-      };
-
-      const mockFiles = [
-        {
-          id: 'file-1',
-          deviationId: 'dev-1',
-          storageKey: 'key-1',
-          originalFilename: 'file1.jpg',
-          fileSize: 5000,
-          variants: [],
-        },
-        {
-          id: 'file-2',
-          deviationId: 'dev-1',
-          storageKey: 'key-2',
-          originalFilename: 'file2.jpg',
-          fileSize: 3000,
-          variants: [],
-        },
-      ];
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce(mockFiles);
-      mockDelete.mockResolvedValue(undefined);
-      prisma.deviationFile.deleteMany.mockResolvedValueOnce({ count: 2 });
-
-      await workerProcessor(mockJob);
-
-      expect(mockLoggerInfo).toHaveBeenCalledWith('Starting storage file deletion', {
-        fileCount: 2,
-        totalSizeBytes: 8000,
-      });
-    });
-
-    it('should log each file deletion', async () => {
-      const mockJob = {
-        data: { deviationId: 'dev-1', userId: 'user-1' },
-        attemptsMade: 0,
-      };
-
-      const mockFiles = [
-        {
-          id: 'file-1',
-          deviationId: 'dev-1',
-          storageKey: 'key-1',
-          originalFilename: 'test.jpg',
-          fileSize: 1000,
-          variants: [],
-        },
-      ];
-
-      prisma.deviationFile.findMany.mockResolvedValueOnce(mockFiles);
-      mockDelete.mockResolvedValue(undefined);
-      prisma.deviationFile.deleteMany.mockResolvedValueOnce({ count: 1 });
-
-      await workerProcessor(mockJob);
-
-      expect(mockLoggerDebug).toHaveBeenCalledWith('Deleted file from storage', {
-        storageKey: 'key-1',
-        fileName: 'test.jpg',
       });
     });
   });

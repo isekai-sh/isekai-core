@@ -1,21 +1,8 @@
 import { Queue, Worker, Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import { prisma } from '../db/index.js';
-import {
-  createStorageService,
-  generateThumbnailStorageKey,
-  getS3ConfigFromEnv,
-  THUMBNAIL_VERSION,
-  THUMBNAIL_WIDTHS,
-} from '@isekai/shared/storage';
+import { deleteFiles, lockPosts } from '@isekai/shared/storage';
 import { StructuredLogger } from '../lib/structured-logger.js';
-
-// Create storage service singleton for cleanup operations
-const storageService = createStorageService(getS3ConfigFromEnv());
-
-async function deleteFromStorage(key: string): Promise<void> {
-  return storageService.delete(key);
-}
 
 const redisUrl = process.env.REDIS_URL!;
 
@@ -58,7 +45,7 @@ export const storageCleanupQueue = new Queue<StorageCleanupJobData>('storage-cle
 
 /**
  * Worker to process storage cleanup jobs
- * Deletes files from storage, updates storage quota, and removes DB records
+ * Removes the records of published files and has their objects deleted
  */
 export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
   'storage-cleanup',
@@ -75,100 +62,31 @@ export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
 
     // Only files that are confirmed live. Without its original, a file that did not go out
     // could not be published again.
-    const files = await prisma.deviationFile.findMany({
-      where: { deviationId, publishState: 'published' },
-      include: { variants: true },
+    const files = await prisma.$transaction(async (tx) => {
+      await lockPosts(tx, [deviationId]);
+      const published = await tx.deviationFile.findMany({
+        where: { deviationId, publishState: 'published' },
+        include: { variants: true },
+      });
+      await deleteFiles(
+        tx,
+        published.map((file) => file.id)
+      );
+      return published;
     });
 
-    if (!files || files.length === 0) {
-      logger.info('No files to clean up for published deviation', { deviationId });
-      return { filesDeleted: 0, bytesFreed: 0 };
-    }
-
-    // Revoke any active media-worker lease before deleting deterministic keys.
-    await prisma.deviationFile.updateMany({
-      where: { id: { in: files.map((file) => file.id) } },
-      data: {
-        thumbnailStatus: 'skipped',
-        thumbnailLeaseId: null,
-        thumbnailLeaseExpiresAt: null,
-        thumbnailUpdatedAt: new Date(),
-      },
-    });
-
-    const totalSize = files.reduce(
+    const bytesFreed = files.reduce(
       (sum, file) =>
-        sum + file.fileSize + (file.variants ?? []).reduce((n, variant) => n + variant.fileSize, 0),
+        sum + file.fileSize + file.variants.reduce((total, variant) => total + variant.fileSize, 0),
       0
     );
-    const storageObjects = [
-      ...new Map(
-        files
-          .flatMap((file) => [
-            ...(file.variants ?? []).map((variant) => ({
-              storageKey: variant.storageKey,
-              fileName: `${file.originalFilename} thumbnail`,
-            })),
-            ...THUMBNAIL_WIDTHS.map((width) => ({
-              storageKey: generateThumbnailStorageKey(file.storageKey, width, THUMBNAIL_VERSION),
-              fileName: `${file.originalFilename} thumbnail`,
-            })),
-            { storageKey: file.storageKey, fileName: file.originalFilename },
-          ])
-          .map((object) => [object.storageKey, object] as const)
-      ).values(),
-    ];
-
-    logger.info('Starting storage file deletion', {
-      fileCount: files.length,
-      totalSizeBytes: totalSize,
-    });
-
-    // Delete files from storage (parallel deletion with individual error handling)
-    const deletionResults = await Promise.allSettled(
-      storageObjects.map(async (file) => {
-        try {
-          await deleteFromStorage(file.storageKey);
-          logger.debug('Deleted file from storage', {
-            storageKey: file.storageKey,
-            fileName: file.fileName,
-          });
-          return { success: true, key: file.storageKey };
-        } catch (error) {
-          logger.error('Failed to delete file from storage', error, {
-            storageKey: file.storageKey,
-            fileName: file.fileName,
-          });
-          throw error; // Trigger job retry
-        }
-      })
-    );
-
-    // Check if any deletions failed
-    const failedDeletions = deletionResults.filter((r) => r.status === 'rejected');
-    if (failedDeletions.length > 0) {
-      throw new Error(
-        `Failed to delete ${failedDeletions.length} of ${storageObjects.length} objects from storage`
-      );
-    }
-
-    // Delete file records (storage tracking removed in open-source version)
-    await prisma.deviationFile.deleteMany({
-      where: { id: { in: files.map((file) => file.id) } },
-    });
-
     logger.info('Storage cleanup completed successfully', {
       deviationId,
       filesDeleted: files.length,
-      objectsDeleted: storageObjects.length,
-      bytesFreed: totalSize,
+      bytesFreed,
     });
 
-    return {
-      filesDeleted: files.length,
-      objectsDeleted: storageObjects.length,
-      bytesFreed: totalSize,
-    };
+    return { filesDeleted: files.length, bytesFreed };
   },
   {
     connection,

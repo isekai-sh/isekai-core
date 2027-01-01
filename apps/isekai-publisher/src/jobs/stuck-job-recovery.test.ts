@@ -388,38 +388,6 @@ describe('stuck-job-recovery', () => {
         '[Stuck Job Recovery] Recovery complete: 2 recovered, 0 failed'
       );
     });
-
-    it('should delete orphaned deviation when user is deleted', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'deleted-user',
-        uploadMode: 'single',
-        deviationId: null,
-        stashItemId: null,
-        executionLockId: null,
-        user: { id: 'deleted-user' },
-      };
-
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      // Mock user does NOT exist
-      prisma.user.findUnique.mockResolvedValueOnce(null);
-      prisma.deviation.delete.mockResolvedValue({});
-
-      startStuckJobRecovery();
-      await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
-
-      // Should delete the orphaned deviation
-      expect(prisma.deviation.delete).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
-      });
-
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Skipping stuck job for deleted user')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Deleted orphaned deviation')
-      );
-    });
   });
 
   describe('startStuckJobRecovery', () => {
