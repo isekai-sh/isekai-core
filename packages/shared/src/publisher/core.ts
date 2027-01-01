@@ -276,15 +276,7 @@ export async function publishDeviationJob(
 
     deps.metricsCollector.recordJobStart(job.id!, deviationId);
 
-    // STEP 1: Rate Limit Check (circuit breaker and rate limiter)
-    const circuitKey = `deviantart:publish:${userId}`;
-    const circuitAllowed = await deps.CircuitBreaker.shouldAllowRequest(circuitKey);
-
-    if (!circuitAllowed) {
-      logger.warn('Circuit breaker is open, deferring job');
-      throw new Error('CIRCUIT_OPEN: Circuit breaker is open for this user');
-    }
-
+    // STEP 1: Rate Limit Check
     const rateLimitCheck = await deps.rateLimiter.shouldAllowRequest(userId);
     if (!rateLimitCheck.allowed) {
       logger.warn('Rate limit active, will retry', {
@@ -355,21 +347,13 @@ export async function publishDeviationJob(
         };
       }
 
-      // STEP 4: Publish to DeviantArt with circuit breaker wrapper (EXTERNAL API - cannot rollback)
+      // STEP 4: Publish to DeviantArt (EXTERNAL API - cannot rollback)
       // Note: Status remains 'scheduled' until transaction completes after successful API call
       // For Sta.sh-only mode, this will only submit to Sta.sh and not publish
       logger.info(
         deviation.stashOnly ? 'Submitting to Sta.sh (Sta.sh-only mode)' : 'Publishing to DeviantArt'
       );
-      const result = await deps.withCircuitBreaker(
-        circuitKey,
-        async () => {
-          return await deps.publishToDeviantArt(deviation, deviation.user, uploadMode);
-        },
-        async () => {
-          throw new Error('CIRCUIT_OPEN: Circuit breaker fallback triggered');
-        }
-      );
+      const result = await deps.publishToDeviantArt(deviation, deviation.user, uploadMode);
 
       // Handle single result (single mode) or array of results (multiple mode)
       const results = Array.isArray(result) ? result : [result];

@@ -55,14 +55,6 @@ function calculateBackoff(attemptsMade: number, err: Error): number {
     }
   }
 
-  // Check for circuit breaker open
-  if (errorMessage.includes('CIRCUIT_OPEN')) {
-    // Wait 30 seconds for circuit breaker to potentially close
-    const waitMs = 30000;
-    console.log(`[Backoff] Circuit breaker open - waiting ${waitMs}ms`);
-    return waitMs;
-  }
-
   // Default exponential backoff for other errors
   // 2s, 4s, 8s, 16s, 32s, 64s (max)
   const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);

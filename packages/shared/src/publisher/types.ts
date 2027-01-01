@@ -36,16 +36,6 @@ export interface PublisherDependencies {
   /** Metrics collector instance */
   metricsCollector: any; // Will use PublisherMetricsCollector type
 
-  /** Circuit breaker instance */
-  CircuitBreaker: any; // Will use CircuitBreaker type
-
-  /** Function to wrap operations with circuit breaker */
-  withCircuitBreaker: <T>(
-    key: string,
-    operation: () => Promise<T>,
-    fallback: () => Promise<T>
-  ) => Promise<T>;
-
   /** Function to publish to DeviantArt */
   publishToDeviantArt: (
     deviation: Deviation & { files: DeviationFile[]; user: User },

@@ -17,7 +17,6 @@
 
 import { Router } from 'express';
 import { CacheStats } from '../lib/cache-stats.js';
-import { CircuitBreaker } from '../lib/circuit-breaker.js';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { RedisCache } from '../lib/redis-cache.js';
 
@@ -30,7 +29,6 @@ const router = Router();
 router.get('/stats', async (req, res) => {
   try {
     const stats = CacheStats.getDetailedStats();
-    const circuitStatuses = CircuitBreaker.getAllStatuses();
 
     res.json({
       timestamp: new Date().toISOString(),
@@ -56,11 +54,6 @@ router.get('/stats', async (req, res) => {
         {} as Record<string, any>
       ),
       coalescedRequests: stats.coalescedRequests,
-      circuitBreaker: {
-        enabled: CircuitBreaker.isEnabled(),
-        failureThreshold: CircuitBreaker.getFailureThreshold(),
-        circuits: circuitStatuses,
-      },
     });
   } catch (error) {
     console.error('Cache stats error:', error);
@@ -112,53 +105,6 @@ router.post('/invalidate', async (req, res) => {
   } catch (error) {
     console.error('Cache invalidate error:', error);
     res.status(500).json({ error: 'Failed to invalidate cache' });
-  }
-});
-
-/**
- * POST /cache/circuit-breaker/reset - Reset a specific circuit breaker
- * Admin endpoint to manually reset a circuit breaker
- *
- * Body: { key: string }
- * Example: { key: "browse:tags" }
- */
-router.post('/circuit-breaker/reset', (req, res) => {
-  try {
-    const { key } = req.body;
-
-    if (!key || typeof key !== 'string') {
-      return res.status(400).json({ error: 'Circuit key is required' });
-    }
-
-    CircuitBreaker.reset(key);
-
-    res.json({
-      success: true,
-      message: `Circuit breaker for "${key}" reset successfully`,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error) {
-    console.error('Circuit breaker reset error:', error);
-    res.status(500).json({ error: 'Failed to reset circuit breaker' });
-  }
-});
-
-/**
- * POST /cache/circuit-breaker/reset-all - Reset all circuit breakers
- * Admin endpoint to reset all circuit breakers
- */
-router.post('/circuit-breaker/reset-all', (req, res) => {
-  try {
-    CircuitBreaker.resetAll();
-
-    res.json({
-      success: true,
-      message: 'All circuit breakers reset successfully',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error) {
-    console.error('Circuit breaker reset all error:', error);
-    res.status(500).json({ error: 'Failed to reset circuit breakers' });
   }
 });
 

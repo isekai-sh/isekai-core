@@ -64,12 +64,6 @@ const envSchema = z.object({
   CACHE_DEFAULT_TTL: z.coerce.number().int().positive().default(300),
   CACHE_STALE_TTL: z.coerce.number().int().positive().default(7200),
 
-  // Circuit Breaker
-  CIRCUIT_BREAKER_ENABLED: z.coerce.boolean().default(true),
-  CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().positive().default(3),
-  CIRCUIT_BREAKER_OPEN_DURATION_MS: z.coerce.number().int().positive().default(300000),
-  CIRCUIT_BREAKER_PERSIST_TO_REDIS: z.coerce.boolean().default(true),
-
   // Publisher Worker
   PUBLISHER_CONCURRENCY: z.coerce.number().int().positive().default(5),
   PUBLISHER_MAX_ATTEMPTS: z.coerce.number().int().positive().default(7),

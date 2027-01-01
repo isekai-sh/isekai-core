@@ -224,25 +224,6 @@ export class PublisherAlerts {
   }
 
   /**
-   * Alert when circuit breaker is open for > 10 minutes
-   */
-  static async circuitBreakerOpen(
-    userId: string,
-    username: string,
-    duration: number
-  ): Promise<void> {
-    await AlertManager.warning(
-      'Circuit Breaker Open',
-      `Circuit breaker has been open for ${Math.round(duration / 60000)} minutes`,
-      {
-        userId,
-        username,
-        durationMinutes: Math.round(duration / 60000),
-      }
-    );
-  }
-
-  /**
    * Alert when token refresh failure rate exceeds threshold
    */
   static async highTokenRefreshFailureRate(failureRate: number): Promise<void> {

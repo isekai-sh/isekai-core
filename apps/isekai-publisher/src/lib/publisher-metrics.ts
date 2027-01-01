@@ -30,7 +30,6 @@ export interface PublisherMetrics {
 
   errorsByCategory: Record<string, number>;
   rateLimitHits: number;
-  circuitBreakerOpenCount: number;
 
   queueMetrics?: {
     waiting: number;
@@ -68,7 +67,6 @@ export class PublisherMetricsCollector {
   private failureCount: number;
   private retryCount: number;
   private rateLimitHitCount: number;
-  private circuitBreakerOpenCount: number;
   private flushInterval: NodeJS.Timeout | null;
 
   constructor(redis: Redis | null) {
@@ -80,7 +78,6 @@ export class PublisherMetricsCollector {
     this.failureCount = 0;
     this.retryCount = 0;
     this.rateLimitHitCount = 0;
-    this.circuitBreakerOpenCount = 0;
     this.flushInterval = null;
 
     // Start periodic flush to Redis if enabled
@@ -153,13 +150,6 @@ export class PublisherMetricsCollector {
   }
 
   /**
-   * Record circuit breaker state change to open
-   */
-  recordCircuitBreakerOpen(): void {
-    this.circuitBreakerOpenCount++;
-  }
-
-  /**
    * Record job retry
    */
   recordJobRetry(jobId: string): void {
@@ -191,7 +181,6 @@ export class PublisherMetricsCollector {
 
       errorsByCategory: this.getErrorDistribution(),
       rateLimitHits: this.rateLimitHitCount,
-      circuitBreakerOpenCount: this.circuitBreakerOpenCount,
 
       timeWindow,
       collectedAt: new Date().toISOString(),
@@ -288,11 +277,6 @@ export class PublisherMetricsCollector {
     lines.push('# TYPE publisher_rate_limit_hits_total counter');
     lines.push(`publisher_rate_limit_hits_total ${metrics.rateLimitHits}`);
 
-    // Circuit breaker opens
-    lines.push('# HELP publisher_circuit_breaker_opens_total Circuit breaker open count');
-    lines.push('# TYPE publisher_circuit_breaker_opens_total counter');
-    lines.push(`publisher_circuit_breaker_opens_total ${metrics.circuitBreakerOpenCount}`);
-
     // Errors by category
     for (const [category, count] of Object.entries(metrics.errorsByCategory)) {
       lines.push(`publisher_errors_total{category="${category}"} ${count}`);
@@ -357,7 +341,6 @@ export class PublisherMetricsCollector {
     this.failureCount = 0;
     this.retryCount = 0;
     this.rateLimitHitCount = 0;
-    this.circuitBreakerOpenCount = 0;
   }
 
   /**

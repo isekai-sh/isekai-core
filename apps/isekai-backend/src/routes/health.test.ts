@@ -33,17 +33,9 @@ vi.mock('../lib/cache-stats.js', () => ({
   },
 }));
 
-vi.mock('../lib/circuit-breaker.js', () => ({
-  CircuitBreaker: {
-    getAllStatuses: vi.fn(),
-    isEnabled: vi.fn(),
-  },
-}));
-
 import { healthRouter } from './health.js';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { CacheStats } from '../lib/cache-stats.js';
-import { CircuitBreaker } from '../lib/circuit-breaker.js';
 
 // Helper to call the route handler directly
 async function callHealthRoute(req: any, res: any) {
@@ -74,9 +66,6 @@ describe('health route', () => {
       },
       coalescedRequests: 10,
     });
-
-    (CircuitBreaker.getAllStatuses as any).mockReturnValue({});
-    (CircuitBreaker.isEnabled as any).mockReturnValue(true);
   });
 
   describe('healthy status', () => {
@@ -104,10 +93,6 @@ describe('health route', () => {
             staleServes: 5,
             rateLimitErrors: 0,
             coalescedRequests: 10,
-          },
-          circuitBreaker: {
-            enabled: true,
-            openCircuits: 0,
           },
         })
       );
@@ -244,96 +229,6 @@ describe('health route', () => {
 
       const responseData = (res.json as any).mock.calls[0][0];
       expect(responseData.status).toBe('degraded');
-    });
-  });
-
-  describe('degraded status - Circuit breaker', () => {
-    it('should return degraded status when circuit breakers are open', async () => {
-      (CircuitBreaker.getAllStatuses as any).mockReturnValue({
-        'deviantart-api': { state: 'OPEN' },
-        'another-service': { state: 'CLOSED' },
-      });
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callHealthRoute(req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.status).toBe('degraded');
-      expect(responseData.issues).toContain('1 circuit breaker(s) open');
-      expect(responseData.circuitBreaker.openCircuits).toBe(1);
-    });
-
-    it('should count multiple open circuit breakers', async () => {
-      (CircuitBreaker.getAllStatuses as any).mockReturnValue({
-        'service-1': { state: 'OPEN' },
-        'service-2': { state: 'OPEN' },
-        'service-3': { state: 'HALF_OPEN' },
-        'service-4': { state: 'CLOSED' },
-      });
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callHealthRoute(req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.status).toBe('degraded');
-      expect(responseData.issues).toContain('2 circuit breaker(s) open');
-      expect(responseData.circuitBreaker.openCircuits).toBe(2);
-    });
-
-    it('should include circuit breaker enabled status', async () => {
-      (CircuitBreaker.isEnabled as any).mockReturnValue(false);
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callHealthRoute(req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.circuitBreaker.enabled).toBe(false);
-    });
-  });
-
-  describe('multiple issues', () => {
-    it('should report all issues when multiple problems exist', async () => {
-      (RedisClientManager.isAvailable as any).mockReturnValue(false);
-      (CircuitBreaker.getAllStatuses as any).mockReturnValue({
-        'service-1': { state: 'OPEN' },
-        'service-2': { state: 'OPEN' },
-      });
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callHealthRoute(req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.status).toBe('degraded');
-      expect(responseData.issues).toHaveLength(2);
-      expect(responseData.issues).toContain('Redis unavailable - caching disabled');
-      expect(responseData.issues).toContain('2 circuit breaker(s) open');
-    });
-
-    it('should report all three types of issues when present', async () => {
-      (RedisClientManager.isAvailable as any).mockReturnValue(true);
-      (RedisClientManager.getLatency as any).mockResolvedValue(200);
-      (CircuitBreaker.getAllStatuses as any).mockReturnValue({
-        'service-1': { state: 'OPEN' },
-      });
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callHealthRoute(req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.status).toBe('degraded');
-      expect(responseData.issues).toHaveLength(2);
-      expect(responseData.issues).toContain('Redis latency high (200ms)');
-      expect(responseData.issues).toContain('1 circuit breaker(s) open');
     });
   });
 

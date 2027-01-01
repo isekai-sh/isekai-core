@@ -8,7 +8,6 @@ import { ErrorCategorizer } from '../lib/error-categorizer.js';
 import { StructuredLogger } from '../lib/structured-logger.js';
 import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
 import { PublisherMetricsCollector } from '../lib/publisher-metrics.js';
-import { CircuitBreaker, withCircuitBreaker } from '../lib/circuit-breaker.js';
 import { sendRefreshTokenExpiredJobNotification } from '../lib/email-service.js';
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -50,14 +49,6 @@ function calculateBackoff(attemptsMade: number, err: Error): number {
     }
   }
 
-  // Check for circuit breaker open
-  if (errorMessage.includes('CIRCUIT_OPEN')) {
-    // Wait 30 seconds for circuit breaker to potentially close
-    const waitMs = 30000;
-    console.log(`[Backoff] Circuit breaker open - waiting ${waitMs}ms`);
-    return waitMs;
-  }
-
   // Default exponential backoff for other errors
   // 2s, 4s, 8s, 16s, 32s, 64s (max)
   const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
@@ -85,88 +76,87 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
 });
 
 // Worker to process publishing jobs using shared publisher core
-export const deviationPublisherWorker: Worker<DeviationPublishJobData> = new Worker<DeviationPublishJobData>(
-  'deviation-publisher',
-  async (job: Job<DeviationPublishJobData>) => {
-    try {
-      // Use shared publisher core with Publisher-specific dependencies
-      return await publishDeviationJob(job, {
-        prisma,
-        logger: StructuredLogger,
-        rateLimiter,
-        metricsCollector,
-        CircuitBreaker,
-        withCircuitBreaker,
-        publishToDeviantArt,
-        queueStorageCleanup: async (deviationId: string, userId: string) => {
-          const { queueStorageCleanup } = await import('./storage-cleanup.js');
-          await queueStorageCleanup(deviationId, userId);
-        },
-        errorCategorizer,
-      });
-    } catch (error: any) {
-      // Adaptive and upstream rate limits are deferrals, not failed publish
-      // attempts. Return the job to BullMQ's wait list without consuming its
-      // retry budget.
-      const rateLimitWait = error?.message?.match(/RATE_LIMIT(?:ED)?: Wait (\d+)ms/i);
-      if (rateLimitWait) {
-        await deviationPublisherWorker.rateLimit(Math.max(1, Number(rateLimitWait[1])));
-        throw Worker.RateLimitError();
-      }
-
-      // Handle refresh token expiration specifically (publisher-specific logic)
-      if (
-        error.code === 'REFRESH_TOKEN_EXPIRED' ||
-        error.message?.includes('REFRESH_TOKEN_EXPIRED')
-      ) {
-        const { deviationId, userId } = job.data;
-        const logger = StructuredLogger.createJobLogger(job);
-
-        logger.error('Refresh token expired - preserving scheduled posts pending reconnect', {
-          userId,
+export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
+  new Worker<DeviationPublishJobData>(
+    'deviation-publisher',
+    async (job: Job<DeviationPublishJobData>) => {
+      try {
+        // Use shared publisher core with Publisher-specific dependencies
+        return await publishDeviationJob(job, {
+          prisma,
+          logger: StructuredLogger,
+          rateLimiter,
+          metricsCollector,
+          publishToDeviantArt,
+          queueStorageCleanup: async (deviationId: string, userId: string) => {
+            const { queueStorageCleanup } = await import('./storage-cleanup.js');
+            await queueStorageCleanup(deviationId, userId);
+          },
+          errorCategorizer,
         });
+      } catch (error: any) {
+        // Adaptive and upstream rate limits are deferrals, not failed publish
+        // attempts. Return the job to BullMQ's wait list without consuming its
+        // retry budget.
+        const rateLimitWait = error?.message?.match(/RATE_LIMIT(?:ED)?: Wait (\d+)ms/i);
+        if (rateLimitWait) {
+          await deviationPublisherWorker.rateLimit(Math.max(1, Number(rateLimitWait[1])));
+          throw Worker.RateLimitError();
+        }
 
-        // Fetch deviation and user for notification
-        const deviation = await prisma.deviation.findFirst({
-          where: { id: deviationId },
-          include: { user: true },
-        });
+        // Handle refresh token expiration specifically (publisher-specific logic)
+        if (
+          error.code === 'REFRESH_TOKEN_EXPIRED' ||
+          error.message?.includes('REFRESH_TOKEN_EXPIRED')
+        ) {
+          const { deviationId, userId } = job.data;
+          const logger = StructuredLogger.createJobLogger(job);
 
-        if (deviation && deviation.user) {
-          // Notify once per authorization incident. Scheduled deviations stay
-          // scheduled and are re-queued after an interactive reconnect.
-          const notificationClaim = await prisma.user.updateMany({
-            where: { id: userId, refreshTokenExpiredEmailSent: false },
-            data: { refreshTokenExpiredEmailSent: true },
+          logger.error('Refresh token expired - preserving scheduled posts pending reconnect', {
+            userId,
           });
-          if (notificationClaim.count === 1) {
-            await sendRefreshTokenExpiredJobNotification(deviation.user, deviation.title);
+
+          // Fetch deviation and user for notification
+          const deviation = await prisma.deviation.findFirst({
+            where: { id: deviationId },
+            include: { user: true },
+          });
+
+          if (deviation && deviation.user) {
+            // Notify once per authorization incident. Scheduled deviations stay
+            // scheduled and are re-queued after an interactive reconnect.
+            const notificationClaim = await prisma.user.updateMany({
+              where: { id: userId, refreshTokenExpiredEmailSent: false },
+              data: { refreshTokenExpiredEmailSent: true },
+            });
+            if (notificationClaim.count === 1) {
+              await sendRefreshTokenExpiredJobNotification(deviation.user, deviation.title);
+            }
           }
         }
-      }
 
-      // Re-throw to let shared publisher handle the error
-      throw error;
-    }
-  },
-  {
-    connection,
-    // Lower concurrency to prevent multiple API calls at once
-    // DeviantArt rate limits are per OAuth token (per user)
-    concurrency: parseInt(process.env.PUBLISHER_CONCURRENCY || '2'),
-    // Lock duration (replaces timeout from Queue options)
-    lockDuration: parseInt(process.env.PUBLISHER_JOB_TIMEOUT_MS || '1200000'), // 20 minutes
-    // Stalled job detection (moved from Queue settings)
-    stalledInterval: parseInt(process.env.PUBLISHER_STALE_CHECK_INTERVAL_MS || '60000'),
-    maxStalledCount: parseInt(process.env.PUBLISHER_MAX_STALLED_COUNT || '2'),
-    limiter: {
-      // Limit job pickup rate to space out API calls
-      // 2 jobs per second = minimum 500ms between starts
-      max: parseInt(process.env.PUBLISHER_LIMITER_MAX || '2'),
-      duration: 1000,
+        // Re-throw to let shared publisher handle the error
+        throw error;
+      }
     },
-  }
-);
+    {
+      connection,
+      // Lower concurrency to prevent multiple API calls at once
+      // DeviantArt rate limits are per OAuth token (per user)
+      concurrency: parseInt(process.env.PUBLISHER_CONCURRENCY || '2'),
+      // Lock duration (replaces timeout from Queue options)
+      lockDuration: parseInt(process.env.PUBLISHER_JOB_TIMEOUT_MS || '1200000'), // 20 minutes
+      // Stalled job detection (moved from Queue settings)
+      stalledInterval: parseInt(process.env.PUBLISHER_STALE_CHECK_INTERVAL_MS || '60000'),
+      maxStalledCount: parseInt(process.env.PUBLISHER_MAX_STALLED_COUNT || '2'),
+      limiter: {
+        // Limit job pickup rate to space out API calls
+        // 2 jobs per second = minimum 500ms between starts
+        max: parseInt(process.env.PUBLISHER_LIMITER_MAX || '2'),
+        duration: 1000,
+      },
+    }
+  );
 
 // Event handlers
 deviationPublisherWorker.on('completed', (job, result) => {

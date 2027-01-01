@@ -36,7 +36,6 @@ describe('ErrorCategorizer', () => {
 
       expect(result.category).toBe(ErrorCategory.RATE_LIMIT);
       expect(result.isRetryable).toBe(true);
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
     });
 
     it('should categorize 401 as TOKEN_EXPIRED when message contains token expired', () => {
@@ -172,7 +171,6 @@ describe('ErrorCategorizer', () => {
       const result = ErrorCategorizer.categorize(error);
 
       expect(result.category).toBe(ErrorCategory.QUOTA_EXCEEDED);
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
     });
 
     it('should detect refresh token expired in message', () => {
@@ -337,7 +335,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 7,
         backoffMs: [5000, 10000, 20000, 40000, 80000, 160000, 300000],
-        useCircuitBreaker: true,
         requiresTokenRefresh: false,
       });
     });
@@ -350,7 +347,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 3,
         backoffMs: [2000, 5000, 10000],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });
@@ -363,7 +359,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 2,
         backoffMs: [1000, 3000],
-        useCircuitBreaker: false,
         requiresTokenRefresh: true,
       });
     });
@@ -376,7 +371,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: false,
         maxAttempts: 0,
         backoffMs: [],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });
@@ -389,7 +383,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 5,
         backoffMs: [2000, 4000, 8000, 16000, 32000],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });
@@ -402,7 +395,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 5,
         backoffMs: [3000, 6000, 12000, 24000, 48000],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });
@@ -415,7 +407,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 3,
         backoffMs: [60000, 120000, 180000],
-        useCircuitBreaker: true,
         requiresTokenRefresh: false,
       });
     });
@@ -428,7 +419,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: false,
         maxAttempts: 0,
         backoffMs: [],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });
@@ -441,7 +431,6 @@ describe('ErrorCategorizer', () => {
         shouldRetry: true,
         maxAttempts: 3,
         backoffMs: [5000, 15000, 30000],
-        useCircuitBreaker: false,
         requiresTokenRefresh: false,
       });
     });

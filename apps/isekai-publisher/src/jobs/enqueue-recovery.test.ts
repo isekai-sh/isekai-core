@@ -137,8 +137,6 @@ async function runJob(id: string) {
         recordSuccess: async () => {},
       },
       metricsCollector: { recordJobStart() {}, recordJobSuccess() {} },
-      CircuitBreaker: { shouldAllowRequest: async () => true },
-      withCircuitBreaker: (_key, operation) => operation(),
       publishToDeviantArt: publish,
       queueStorageCleanup: async () => {},
       errorCategorizer: {},

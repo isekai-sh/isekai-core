@@ -203,25 +203,6 @@ export function getCacheConfig(): CacheConfig {
 }
 
 /**
- * Circuit Breaker Configuration
- */
-export interface CircuitBreakerConfig {
-  enabled: boolean;
-  threshold: number;
-  openDurationMs: number;
-  persistToRedis: boolean;
-}
-
-export function getCircuitBreakerConfig(): CircuitBreakerConfig {
-  return {
-    enabled: getEnvBoolean('CIRCUIT_BREAKER_ENABLED', true),
-    threshold: getEnvNumber('CIRCUIT_BREAKER_THRESHOLD', 3),
-    openDurationMs: getEnvNumber('CIRCUIT_BREAKER_OPEN_DURATION_MS', 300000),
-    persistToRedis: getEnvBoolean('CIRCUIT_BREAKER_PERSIST_TO_REDIS', true),
-  };
-}
-
-/**
  * Publisher Worker Configuration
  */
 export interface PublisherConfig {
@@ -317,7 +298,6 @@ export interface Config {
   app: AppConfig;
   session: SessionConfig;
   cache: CacheConfig;
-  circuitBreaker: CircuitBreakerConfig;
   publisher: PublisherConfig;
   rateLimiter: RateLimiterConfig;
   metrics: MetricsConfig;
@@ -337,7 +317,6 @@ export function getConfig(): Config {
     app: getAppConfig(),
     session: getSessionConfig(),
     cache: getCacheConfig(),
-    circuitBreaker: getCircuitBreakerConfig(),
     publisher: getPublisherConfig(),
     rateLimiter: getRateLimiterConfig(),
     metrics: getMetricsConfig(),

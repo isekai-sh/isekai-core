@@ -6,7 +6,7 @@
  */
 
 export enum ErrorCategory {
-  RATE_LIMIT = 'RATE_LIMIT', // 429 - Use circuit breaker + adaptive backoff
+  RATE_LIMIT = 'RATE_LIMIT', // 429 - Delayed by the rate limiter
   AUTH_ERROR = 'AUTH_ERROR', // 401, 403 - Refresh token, then retry
   NETWORK_ERROR = 'NETWORK_ERROR', // Timeout, connection errors
   VALIDATION_ERROR = 'VALIDATION_ERROR', // 400 - No retry, move to DLQ
@@ -21,7 +21,6 @@ export interface RetryStrategy {
   shouldRetry: boolean;
   maxAttempts: number;
   backoffMs: number[];
-  useCircuitBreaker: boolean;
   requiresTokenRefresh: boolean;
 }
 
@@ -187,7 +186,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 7,
           backoffMs: [5000, 10000, 20000, 40000, 80000, 160000, 300000], // Up to 5 minutes
-          useCircuitBreaker: true,
           requiresTokenRefresh: false,
         };
 
@@ -196,7 +194,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [2000, 5000, 10000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false, // Will be handled by refresh logic
         };
 
@@ -205,7 +202,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 2,
           backoffMs: [1000, 3000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: true,
         };
 
@@ -214,7 +210,6 @@ export class ErrorCategorizer {
           shouldRetry: false, // Cannot retry - user must re-authenticate
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -223,7 +218,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 5,
           backoffMs: [2000, 4000, 8000, 16000, 32000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -232,7 +226,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 5,
           backoffMs: [3000, 6000, 12000, 24000, 48000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -241,7 +234,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [60000, 120000, 180000], // 1, 2, 3 minutes
-          useCircuitBreaker: true,
           requiresTokenRefresh: false,
         };
 
@@ -250,7 +242,6 @@ export class ErrorCategorizer {
           shouldRetry: false,
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -259,7 +250,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [5000, 15000, 30000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -268,7 +258,6 @@ export class ErrorCategorizer {
           shouldRetry: false,
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
     }

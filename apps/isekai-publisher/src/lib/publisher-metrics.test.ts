@@ -110,15 +110,6 @@ describe('PublisherMetricsCollector', () => {
     });
   });
 
-  describe('Circuit Breaker Tracking', () => {
-    it('should record circuit breaker opens', () => {
-      collector.recordCircuitBreakerOpen();
-
-      const metrics = collector.getMetrics();
-      expect(metrics.circuitBreakerOpenCount).toBe(1);
-    });
-  });
-
   describe('Error Distribution', () => {
     it('should track errors by category', () => {
       collector.recordJobStart('job-1', 'dev-1');
@@ -220,7 +211,6 @@ describe('PublisherMetricsCollector', () => {
       expect(metrics).toHaveProperty('latency');
       expect(metrics).toHaveProperty('errorsByCategory');
       expect(metrics).toHaveProperty('rateLimitHits');
-      expect(metrics).toHaveProperty('circuitBreakerOpenCount');
       expect(metrics).toHaveProperty('timeWindow');
       expect(metrics).toHaveProperty('collectedAt');
     });
@@ -346,7 +336,6 @@ describe('PublisherMetricsCollector', () => {
       );
 
       collector.recordRateLimitHit('user-1', 5000);
-      collector.recordCircuitBreakerOpen();
 
       const prometheus = collector.exportPrometheusFormat();
 
@@ -374,9 +363,6 @@ describe('PublisherMetricsCollector', () => {
       expect(prometheus).toContain('# HELP publisher_rate_limit_hits_total');
       expect(prometheus).toContain('publisher_rate_limit_hits_total 1');
 
-      expect(prometheus).toContain('# HELP publisher_circuit_breaker_opens_total');
-      expect(prometheus).toContain('publisher_circuit_breaker_opens_total 1');
-
       expect(prometheus).toContain('publisher_errors_total{category="RATE_LIMIT"} 1');
     });
 
@@ -387,7 +373,6 @@ describe('PublisherMetricsCollector', () => {
       expect(prometheus).toContain('publisher_jobs_success_total 0');
       expect(prometheus).toContain('publisher_jobs_failed_total 0');
       expect(prometheus).toContain('publisher_rate_limit_hits_total 0');
-      expect(prometheus).toContain('publisher_circuit_breaker_opens_total 0');
     });
 
     it('should include multiple error categories in Prometheus export', () => {

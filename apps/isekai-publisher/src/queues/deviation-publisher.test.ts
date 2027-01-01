@@ -155,14 +155,6 @@ vi.mock('../lib/publisher-metrics.js', () => ({
   },
 }));
 
-// Mock circuit breaker
-vi.mock('../lib/circuit-breaker.js', () => ({
-  CircuitBreaker: {
-    shouldAllowRequest: vi.fn(),
-  },
-  withCircuitBreaker: vi.fn(),
-}));
-
 // Mock prisma
 vi.mock('../db/index.js', async () => {
   const actual = await vi.importActual('../db/index.js');
@@ -252,8 +244,6 @@ describe('deviation-publisher', () => {
           logger: expect.any(Object),
           rateLimiter: expect.any(Object),
           metricsCollector: expect.any(Object),
-          CircuitBreaker: expect.any(Object),
-          withCircuitBreaker: expect.any(Function),
           publishToDeviantArt: expect.any(Function),
           queueStorageCleanup: expect.any(Function),
           errorCategorizer: expect.any(Object),
@@ -745,16 +735,6 @@ describe('deviation-publisher', () => {
       expect(backoff).toBe(15000);
     });
 
-    it('should handle CIRCUIT_OPEN error with 30 second wait', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('CIRCUIT_OPEN: Circuit breaker is open');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(2, error);
-      expect(backoff).toBe(30000);
-    });
-
     it('should use exponential backoff for regular errors - attempt 0', async () => {
       await import('./deviation-publisher.js');
 
@@ -1136,8 +1116,6 @@ describe('deviation-publisher', () => {
       expect(deps).toHaveProperty('logger');
       expect(deps).toHaveProperty('rateLimiter');
       expect(deps).toHaveProperty('metricsCollector');
-      expect(deps).toHaveProperty('CircuitBreaker');
-      expect(deps).toHaveProperty('withCircuitBreaker');
       expect(deps).toHaveProperty('publishToDeviantArt');
       expect(deps).toHaveProperty('queueStorageCleanup');
       expect(deps).toHaveProperty('errorCategorizer');

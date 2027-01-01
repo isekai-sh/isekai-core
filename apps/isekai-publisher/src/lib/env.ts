@@ -42,12 +42,6 @@ const envSchema = z.object({
   RATE_LIMITER_SUCCESS_DECREASE_FACTOR: z.coerce.number().positive().default(0.9),
   RATE_LIMITER_FAILURE_INCREASE_FACTOR: z.coerce.number().positive().default(2.0),
 
-  // Circuit Breaker
-  CIRCUIT_BREAKER_ENABLED: z.coerce.boolean().default(true),
-  CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().positive().default(3),
-  CIRCUIT_BREAKER_OPEN_DURATION_MS: z.coerce.number().int().positive().default(300000),
-  CIRCUIT_BREAKER_PERSIST_TO_REDIS: z.coerce.boolean().default(true),
-
   // Cache Configuration
   CACHE_ENABLED: z.coerce.boolean().default(true),
   CACHE_DEFAULT_TTL: z.coerce.number().int().positive().default(300),

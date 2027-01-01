@@ -140,10 +140,6 @@ describe('env validation', () => {
       expect(result.RATE_LIMITER_JITTER_PERCENT).toBe(20);
       expect(result.RATE_LIMITER_SUCCESS_DECREASE_FACTOR).toBe(0.9);
       expect(result.RATE_LIMITER_FAILURE_INCREASE_FACTOR).toBe(2.0);
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(true);
-      expect(result.CIRCUIT_BREAKER_THRESHOLD).toBe(3);
-      expect(result.CIRCUIT_BREAKER_OPEN_DURATION_MS).toBe(300000);
-      expect(result.CIRCUIT_BREAKER_PERSIST_TO_REDIS).toBe(true);
       expect(result.CACHE_ENABLED).toBe(true);
       expect(result.CACHE_DEFAULT_TTL).toBe(300);
       expect(result.CACHE_STALE_TTL).toBe(7200);
@@ -199,7 +195,6 @@ describe('env validation', () => {
       process.env = {
         ...createValidEnv(),
         HEALTH_CHECK_ENABLED: 'true',
-        CIRCUIT_BREAKER_ENABLED: '1',
         CACHE_ENABLED: 'yes',
       };
       const { validateEnv } = await import('./env.js');
@@ -207,7 +202,6 @@ describe('env validation', () => {
       const result = validateEnv();
 
       expect(result.HEALTH_CHECK_ENABLED).toBe(true);
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(true);
       expect(result.CACHE_ENABLED).toBe(true);
       expect(typeof result.HEALTH_CHECK_ENABLED).toBe('boolean');
     });

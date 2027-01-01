@@ -27,16 +27,6 @@ vi.mock('../lib/cache-stats.js', () => ({
   },
 }));
 
-vi.mock('../lib/circuit-breaker.js', () => ({
-  CircuitBreaker: {
-    getAllStatuses: vi.fn(),
-    isEnabled: vi.fn(),
-    getFailureThreshold: vi.fn(),
-    reset: vi.fn(),
-    resetAll: vi.fn(),
-  },
-}));
-
 vi.mock('../lib/redis-client.js', () => ({
   RedisClientManager: {
     isAvailable: vi.fn(),
@@ -53,7 +43,6 @@ vi.mock('../lib/redis-cache.js', () => ({
 
 import { cacheRouter } from './cache.js';
 import { CacheStats } from '../lib/cache-stats.js';
-import { CircuitBreaker } from '../lib/circuit-breaker.js';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { RedisCache } from '../lib/redis-cache.js';
 
@@ -101,10 +90,6 @@ describe('cache routes', () => {
       coalescedRequests: 10,
     });
 
-    (CircuitBreaker.getAllStatuses as any).mockReturnValue({});
-    (CircuitBreaker.isEnabled as any).mockReturnValue(true);
-    (CircuitBreaker.getFailureThreshold as any).mockReturnValue(5);
-
     (RedisClientManager.isAvailable as any).mockReturnValue(true);
     (RedisClientManager.getStatus as any).mockReturnValue('connected');
     (RedisClientManager.getLatency as any).mockResolvedValue(5);
@@ -145,11 +130,6 @@ describe('cache routes', () => {
           },
         },
         coalescedRequests: 10,
-        circuitBreaker: {
-          enabled: true,
-          failureThreshold: 5,
-          circuits: {},
-        },
       });
     });
 
@@ -190,24 +170,6 @@ describe('cache routes', () => {
 
       const responseData = (res.json as any).mock.calls[0][0];
       expect(responseData.uptime).toBe(456);
-    });
-
-    it('should include circuit breaker information', async () => {
-      (CircuitBreaker.getAllStatuses as any).mockReturnValue({
-        'service-1': { state: 'OPEN' },
-        'service-2': { state: 'CLOSED' },
-      });
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callRoute('GET', '/stats', req, res);
-
-      const responseData = (res.json as any).mock.calls[0][0];
-      expect(responseData.circuitBreaker.circuits).toEqual({
-        'service-1': { state: 'OPEN' },
-        'service-2': { state: 'CLOSED' },
-      });
     });
 
     it('should return 500 on error', async () => {
@@ -337,111 +299,6 @@ describe('cache routes', () => {
     });
   });
 
-  describe('POST /circuit-breaker/reset - Reset specific circuit breaker', () => {
-    it('should reset specific circuit breaker', async () => {
-      const req = createMockRequest({
-        body: { key: 'browse:tags' },
-      });
-      const res = createMockResponse();
-
-      await callRoute('POST', '/circuit-breaker/reset', req, res);
-
-      expect(CircuitBreaker.reset).toHaveBeenCalledWith('browse:tags');
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        message: 'Circuit breaker for "browse:tags" reset successfully',
-        timestamp: expect.any(String),
-      });
-    });
-
-    it('should return 400 when key is missing', async () => {
-      const req = createMockRequest({
-        body: {},
-      });
-      const res = createMockResponse();
-
-      await callRoute('POST', '/circuit-breaker/reset', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Circuit key is required',
-      });
-      expect(CircuitBreaker.reset).not.toHaveBeenCalled();
-    });
-
-    it('should return 400 when key is not a string', async () => {
-      const req = createMockRequest({
-        body: { key: 456 },
-      });
-      const res = createMockResponse();
-
-      await callRoute('POST', '/circuit-breaker/reset', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Circuit key is required',
-      });
-    });
-
-    it('should return 500 on reset error', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest({
-        body: { key: 'test' },
-      });
-      const res = createMockResponse();
-
-      (CircuitBreaker.reset as any).mockImplementation(() => {
-        throw new Error('Reset failed');
-      });
-
-      await callRoute('POST', '/circuit-breaker/reset', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Failed to reset circuit breaker',
-      });
-
-      consoleErrorSpy.mockRestore();
-    });
-  });
-
-  describe('POST /circuit-breaker/reset-all - Reset all circuit breakers', () => {
-    it('should reset all circuit breakers', async () => {
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      await callRoute('POST', '/circuit-breaker/reset-all', req, res);
-
-      expect(CircuitBreaker.resetAll).toHaveBeenCalled();
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        message: 'All circuit breakers reset successfully',
-        timestamp: expect.any(String),
-      });
-    });
-
-    it('should return 500 on reset error', async () => {
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const req = createMockRequest();
-      const res = createMockResponse();
-
-      (CircuitBreaker.resetAll as any).mockImplementation(() => {
-        throw new Error('Reset all failed');
-      });
-
-      await callRoute('POST', '/circuit-breaker/reset-all', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Failed to reset circuit breakers',
-      });
-
-      consoleErrorSpy.mockRestore();
-    });
-  });
-
   describe('GET /summary - Get cache summary', () => {
     it('should return cache summary', async () => {
       const req = createMockRequest();
@@ -516,8 +373,6 @@ describe('cache routes', () => {
       const routes = [
         { method: 'POST', path: '/reset', body: {} },
         { method: 'POST', path: '/invalidate', body: { pattern: 'test:*' } },
-        { method: 'POST', path: '/circuit-breaker/reset', body: { key: 'test' } },
-        { method: 'POST', path: '/circuit-breaker/reset-all', body: {} },
         { method: 'GET', path: '/summary', body: {} },
         { method: 'GET', path: '/stats', body: {} },
       ];
@@ -528,8 +383,6 @@ describe('cache routes', () => {
         // Reset mocks and restore default implementations
         (CacheStats.reset as any).mockImplementation(() => {});
         (CacheStats.logSummary as any).mockImplementation(() => {});
-        (CircuitBreaker.reset as any).mockImplementation(() => {});
-        (CircuitBreaker.resetAll as any).mockImplementation(() => {});
 
         const req = createMockRequest({ body: route.body });
         const res = createMockResponse();

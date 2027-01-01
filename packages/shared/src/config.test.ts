@@ -25,7 +25,6 @@ import {
   getAppConfig,
   getSessionConfig,
   getCacheConfig,
-  getCircuitBreakerConfig,
   getPublisherConfig,
   getRateLimiterConfig,
   getMetricsConfig,
@@ -188,28 +187,6 @@ describe('Configuration Module', () => {
     });
   });
 
-  describe('getCircuitBreakerConfig', () => {
-    it('should return circuit breaker configuration with defaults', () => {
-      const config = getCircuitBreakerConfig();
-      expect(config.enabled).toBe(true);
-      expect(config.threshold).toBe(3);
-      expect(config.openDurationMs).toBe(300000);
-      expect(config.persistToRedis).toBe(true);
-    });
-
-    it('should handle custom values', () => {
-      process.env.CIRCUIT_BREAKER_ENABLED = 'false';
-      process.env.CIRCUIT_BREAKER_THRESHOLD = '5';
-      process.env.CIRCUIT_BREAKER_OPEN_DURATION_MS = '600000';
-      process.env.CIRCUIT_BREAKER_PERSIST_TO_REDIS = 'false';
-      const config = getCircuitBreakerConfig();
-      expect(config.enabled).toBe(false);
-      expect(config.threshold).toBe(5);
-      expect(config.openDurationMs).toBe(600000);
-      expect(config.persistToRedis).toBe(false);
-    });
-  });
-
   describe('getPublisherConfig', () => {
     it('should return publisher configuration with defaults', () => {
       const config = getPublisherConfig();
@@ -314,7 +291,6 @@ describe('Configuration Module', () => {
       expect(config).toHaveProperty('app');
       expect(config).toHaveProperty('session');
       expect(config).toHaveProperty('cache');
-      expect(config).toHaveProperty('circuitBreaker');
       expect(config).toHaveProperty('publisher');
       expect(config).toHaveProperty('rateLimiter');
       expect(config).toHaveProperty('metrics');
