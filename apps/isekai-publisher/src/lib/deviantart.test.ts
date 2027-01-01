@@ -1078,6 +1078,7 @@ describe('deviantart', () => {
           .mockResolvedValueOnce({
             ok: false,
             status: 400,
+            headers: new Headers(),
             text: async () => 'Invalid publish data',
           } as Response);
 
@@ -1086,6 +1087,23 @@ describe('deviantart', () => {
         await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
           status: 400,
           message: expect.stringContaining('publish error'),
+        });
+      });
+
+      it('keeps the status and Retry-After of a 429 from stash/publish', async () => {
+        mockFetch
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ itemid: '12345' }),
+          } as Response)
+          .mockResolvedValueOnce(
+            new Response('slow down', { status: 429, headers: { 'Retry-After': '90' } })
+          );
+        mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
+
+        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+          status: 429,
+          retryAfter: '90',
         });
       });
 

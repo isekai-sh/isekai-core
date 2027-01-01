@@ -307,6 +307,24 @@ describe('AdaptiveRateLimiter', () => {
     });
   });
 
+  describe('wait after a failure', () => {
+    it('is the Retry-After DeviantArt sent', async () => {
+      expect(await limiter.recordFailure('user-1', '120')).toBe(120_000);
+    });
+
+    it('is the adaptive delay when it sent none', async () => {
+      const first = await limiter.recordFailure('user-1', null);
+      expect(first).toBeGreaterThanOrEqual(4800); // 6 s, 20% jitter
+      expect(first).toBeLessThanOrEqual(7200);
+      expect(await limiter.recordFailure('user-1')).toBeGreaterThanOrEqual(9600);
+    });
+
+    it('is remembered for longer than the usual hour when it has to be', async () => {
+      await limiter.recordFailure('user-1', '7200');
+      expect(await redis.ttl('rate_limit:user-1:state')).toBeGreaterThan(7100);
+    });
+  });
+
   describe('parseRetryAfter', () => {
     it('should parse seconds format', () => {
       expect(limiter.parseRetryAfter('60')).toBe(60);

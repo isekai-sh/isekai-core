@@ -329,13 +329,16 @@ async function uploadSingleFileToDeviantArt(
 
   if (!publishResponse.ok) {
     const errorText = await publishResponse.text();
+    const retryAfter = publishResponse.headers.get('Retry-After');
     console.error('DeviantArt publish failed:', {
       status: publishResponse.status,
       error: errorText,
+      retryAfter,
     });
 
     const error: any = new Error(`DeviantArt publish error: ${publishResponse.status}`);
     error.status = publishResponse.status;
+    error.retryAfter = retryAfter;
     error.responseBody = errorText;
     throw error;
   }
