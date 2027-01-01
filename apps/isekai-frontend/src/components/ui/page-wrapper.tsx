@@ -23,15 +23,15 @@ interface PageWrapperProps {
 }
 
 /**
- * Page root wrapper - constrains height and enables flex column layout.
+ * Page root wrapper - a flex column. The document scrolls, never a box in it.
  * All pages should use this as their root element.
  */
 export function PageWrapper({ children, className }: PageWrapperProps) {
-  return <div className={cn('flex flex-col h-full min-h-0', className)}>{children}</div>;
+  return <div className={cn('flex flex-col', className)}>{children}</div>;
 }
 
 /**
- * Fixed header area that doesn't scroll.
+ * Header area.
  * Use for page titles, action buttons, filters.
  */
 export function PageHeader({ children, className }: PageWrapperProps) {
@@ -39,17 +39,17 @@ export function PageHeader({ children, className }: PageWrapperProps) {
 }
 
 /**
- * Scrollable content area.
+ * Content area.
  * All main page content should go here.
  */
 export function PageContent({ children, className }: PageWrapperProps) {
-  return <div className={cn('flex-1 min-h-0 overflow-y-auto', className)}>{children}</div>;
+  return <div className={cn('min-w-0', className)}>{children}</div>;
 }
 
 /**
  * Split-panel content layout for side-by-side views.
- * Use for pages like Review with twin scroll panels.
+ * Use for pages like Review with two panels.
  */
 export function PageSplitContent({ children, className }: PageWrapperProps) {
-  return <div className={cn('flex-1 min-h-0 flex gap-4', className)}>{children}</div>;
+  return <div className={cn('flex gap-4', className)}>{children}</div>;
 }
