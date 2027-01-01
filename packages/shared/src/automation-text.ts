@@ -54,6 +54,14 @@ const isEveryDay = (days: readonly Weekday[]) => days.length === 0 || days.lengt
 const inOrder = (days: readonly Weekday[]) => WEEK.filter((day) => days.includes(day));
 const capital = (day: string) => day[0].toUpperCase() + day.slice(1);
 
+/** How many posts a day a schedule asks for, on average over a week. */
+export function postsPerDay(schedule: readonly ScheduleLine[]): number {
+  return schedule.reduce((sum, { posts, times = [], everyMinutes, days }) => {
+    const runs = everyMinutes ? (24 * 60) / everyMinutes : times.length;
+    return sum + (posts * runs * (days.length || WEEK.length)) / WEEK.length;
+  }, 0);
+}
+
 /** "every Friday", "every weekday", "every Monday and Friday" */
 function everyDays(days: readonly Weekday[]): string {
   const chosen = inOrder(days);

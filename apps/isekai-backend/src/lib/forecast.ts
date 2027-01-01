@@ -314,6 +314,13 @@ export async function nextComingItems(
   return { items: items.slice(0, count), lasts: toLasts(plan.lasts) };
 }
 
+/** How long the Ready images last. The same answer as in Coming up. */
+export async function readyLasts(userId: string): Promise<Lasts | null> {
+  const now = new Date();
+  const plan = await forecast(prisma, userId, { now, to: now, timeZone: serverTimeZone() });
+  return toLasts(plan.lasts);
+}
+
 /** Scheduled posts and planned runs between two times, for GET /posts/times. */
 export async function takenTimes(userId: string, from: Date, to: Date): Promise<Date[]> {
   const now = new Date();
@@ -500,7 +507,7 @@ export async function automationStatuses(userId: string): Promise<Map<string, Au
   for (const automation of plan.automations) {
     const runs = plan.runs.filter((run) => run.automation.id === automation.id);
     statuses.set(automation.id, {
-      ...statusOf(automation, runs, account),
+      ...statusOf(automation, runs, account, plan.runs),
       ...(hasTimes(automation.scheduleRules) ? {} : { block: NO_TIMES }),
     });
   }
@@ -510,7 +517,8 @@ export async function automationStatuses(userId: string): Promise<Map<string, Au
 function statusOf(
   automation: ForecastAutomation,
   runs: ForecastRun[],
-  account: Account
+  account: Account,
+  ofAll: ForecastRun[]
 ): AutomationStatus {
   const next = runs.find(({ skipped }) => !skipped);
   const nextAt = next?.at.toISOString() ?? null;
@@ -525,7 +533,10 @@ function statusOf(
   if (next.available === 0) {
     const block: AutomationBlock = {
       reason: 'no_images',
-      text: `No Ready images are left for ${day}`,
+      // With images in Ready, "none are left" would look wrong
+      text: ofAll.some(({ available }) => available > 0)
+        ? `Ready images are used up before its turn on ${day}`
+        : `No Ready images are left for ${day}`,
       fix: 'add_images',
     };
     return { nextAt, block, warning: null };

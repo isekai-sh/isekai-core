@@ -201,6 +201,7 @@ export const aRun = (changes: Partial<RunRow> = {}): RunRow => ({
   taken: 1,
   wentOut: 1,
   failed: 0,
+  onTheWay: 0,
   outcome: 'done',
   reason: null,
   manual: false,

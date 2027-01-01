@@ -374,7 +374,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
       });
       expect((await status('friday'))?.block).toEqual({
         reason: 'no_images',
-        text: 'No Ready images are left for Fri 1 Jan',
+        text: 'Ready images are used up before its turn on Fri 1 Jan',
         fix: 'add_images',
       });
       expect((await status('empty'))?.block).toMatchObject({ reason: 'no_times' });

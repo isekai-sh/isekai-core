@@ -34,6 +34,7 @@ import {
   toRow,
 } from '../rows';
 import type { AccountData } from '../world';
+import { lastsOf } from './home';
 import { FakeError, notFound, type Context, type Routes } from './server';
 
 const RUNS_PER_PAGE = 25;
@@ -185,6 +186,7 @@ export const automationRoutes: Routes = {
         .sort(
           (a, b) => Number(b.on) - Number(a.on) || (a.nextAt ?? '9').localeCompare(b.nextAt ?? '9')
         ),
+      lasts: lastsOf(context.data, context.now),
     };
   },
   'GET /automations/tiers': ({ data }) => ({

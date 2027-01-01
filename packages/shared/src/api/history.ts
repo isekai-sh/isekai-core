@@ -42,6 +42,8 @@ export interface RunRow {
   taken: number;
   wentOut: number;
   failed: number;
+  /** Taken, and neither out nor failed yet. The rest was deleted or taken back by hand since. */
+  onTheWay: number;
   outcome: RunOutcome;
   reason: { code: RunReason; text: string } | null;
   manual: boolean;
