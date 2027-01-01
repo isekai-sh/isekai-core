@@ -232,7 +232,8 @@
 
 **Description:** Update deviation metadata.
 
-**Body:** Partial deviation object (any fields).
+**Body:** Partial deviation object. `scheduledAt` is refused with `400` unless the deviation is
+scheduled; send the date to `/schedule` instead.
 
 **Response:** Updated deviation object.
 
