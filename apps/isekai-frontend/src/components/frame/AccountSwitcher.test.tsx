@@ -104,16 +104,21 @@ describe('the account menu', () => {
   it('adds an account through DeviantArt', async () => {
     await openMenu();
     await userEvent.click(entry(/^Add another account/));
-    expect(test.sent.at(-1)).toMatchObject({
-      url: '/auth/start',
-      body: { intent: 'add', returnTo: '/@mira/' },
-    });
+    await waitFor(() =>
+      expect(test.sent.find(({ url }) => url === '/auth/start')).toMatchObject({
+        body: { intent: 'add', returnTo: '/@mira/' },
+      })
+    );
   });
 
   it('signs out of one account or of all', async () => {
     await openMenu();
     await userEvent.click(entry(/^Sign out of all/));
-    expect(test.sent.at(-1)).toMatchObject({ url: '/auth/sign-out', body: { all: true } });
+    await waitFor(() =>
+      expect(test.sent.find(({ url }) => url === '/auth/sign-out')).toMatchObject({
+        body: { all: true },
+      })
+    );
     await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
   });
 

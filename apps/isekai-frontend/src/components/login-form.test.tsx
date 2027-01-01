@@ -17,7 +17,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@/test-helpers/test-utils';
+import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import { signInToFakeApi, type SentRequest } from '@/test-helpers/fake-api';
 import { useSessionStore } from '@/stores/session';
 import { LoginForm } from './login-form';
@@ -67,10 +67,12 @@ describe('the login', () => {
   ])('with %s goes on to %s', async (query, returnTo) => {
     open(query);
     await userEvent.click(screen.getByRole('button', { name: 'Continue with DeviantArt' }));
-    expect(sent.at(-1)).toMatchObject({
-      url: '/auth/start',
-      body: { intent: 'sign_in', returnTo },
-    });
+    // The page also loads its settings, before or after this
+    await waitFor(() =>
+      expect(sent.find(({ url }) => url === '/auth/start')).toMatchObject({
+        body: { intent: 'sign_in', returnTo },
+      })
+    );
   });
 
   it('says so if the login cannot start, and lets you try again', async () => {
