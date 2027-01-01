@@ -35,11 +35,19 @@ A release about posting reliably and a simpler app. New images go to Review, wha
 - AI agents can work for you over MCP, with agent keys, permissions, limits, an activity log and your approval before anything is published at once. See [Connect an agent](docs/mcp.md).
 - `TZ`: every time is shown and entered in server time, with the zone named, in any browser.
 - The browser helper's last visit is shown, and you are warned when jobs wait and it is silent.
+- Admins can make people admins or members, and get the address to send to new people.
+- A banner says when the server does not answer, and goes away by itself. When DeviantArt has to be reconnected, every page says so at once.
+- Automations shows how long Ready images last and which automation takes the most.
+- Posts with more than 30 tags can be cut to 30 with one click.
 - Tools to build release images from one commit, check an update, convert automation times and roll back.
 
 ### Changed
 
 - The whole app has new pages and one menu: Home, Review, Posts, Automations, Sales, Folders, Generate and Settings. Old bookmarks go on to the new pages.
+- Search finds any word in titles and tags.
+- Ordinary runs of an hourly automation are one row per day in the history.
+- A folder can be moved to any place from its menu, also while searching.
+- ComfyUI addresses must be the final address: redirects, query strings and link-local addresses are refused. One run or stock is limited to 10,000 images.
 - Words: a deviation is a post, Draft is Ready, curated is "looked at", a workflow is an automation.
 - Automations are made and changed on one page with one Save. They can no longer be given a colour, icon, description or order, and there is no practice or test run.
 - Posts you schedule go out at the minute you chose, without a hidden random delay, and any future time up to a year is allowed.
@@ -56,6 +64,9 @@ A release about posting reliably and a simpler app. New images go to Review, wha
 - Failures are no longer hidden: Failed shows each one with DeviantArt's reason and what to do. Refused actions on several posts say which and why.
 - Automations run at their planned times, once, also near midnight and after a restart. An image that failed for subscribers no longer blocks the next, and "nothing posted" says why.
 - Subscriber and sale jobs go to one browser helper at a time. Sales lists show everything, with true totals, typed and ranged prices save correctly, and more than 50 posts can be put up for sale.
+- Images for several subscriber tiers are sent after their check whatever the order of the tiers. They could silently go back to Ready.
+- Review no longer loses marks or decisions made while the previous ones are being saved.
+- Damaged images are refused when they are added, also from ComfyUI, and added posts keep the order of the files.
 - Folders: all of them load and reorder correctly, editing works, and sorting the view no longer reorders them on DeviantArt.
 - Deleting a member or a post no longer loses files it should keep, and uploads are checked before they are attached.
 - Saving an automation no longer erases subscriber tiers, shows old values or turns it off by accident.
@@ -66,6 +77,13 @@ A release about posting reliably and a simpler app. New images go to Review, wha
 - Failing generators pause after three failures, wait while ComfyUI is offline, and can be resumed. Finished runs stay visible; failed and cancelled runs without an image are deleted after 30 days, and each workflow is stored once, so the database stays small.
 - ComfyUI uploads are limited per upload key (1,000 per 15 minutes, `COMFYUI_UPLOAD_RATE_LIMIT`) instead of per address.
 - Thumbnails interrupted by a crash are made on a later pass; docker logs are capped; queued jobs are no longer evicted from Redis.
+
+### Security
+
+- An upload link stores only the type of file it was made for.
+- What a gallery shows of its subscriber tiers is cached per account.
+- Clearing the cache can no longer remove logins or publish jobs.
+- The frontend container no longer gets the secrets of the other services.
 
 ## [0.1.0-alpha.8] - 2026-01-09
 

@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { TimeField } from '@/components/shared/TimeField';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -74,7 +75,8 @@ export function GenerationRecipeDialog({
   const [lowWatermark, setLowWatermark] = useState(5);
   const [targetStock, setTargetStock] = useState(10);
   const [scheduledQuantity, setScheduledQuantity] = useState(1);
-  const [scheduleTime, setScheduleTime] = useState('02:00');
+  /** Null while what is typed is no time */
+  const [scheduleTime, setScheduleTime] = useState<string | null>('02:00');
   const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(1);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -299,14 +301,8 @@ export function GenerationRecipeDialog({
           {usesSchedule && (
             <div className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="schedule-time">Time ({serverZoneName()})</Label>
-                <Input
-                  id="schedule-time"
-                  type="time"
-                  value={scheduleTime}
-                  onChange={(event) => setScheduleTime(event.target.value)}
-                  required
-                />
+                <p className="text-sm font-medium">Time ({serverZoneName()})</p>
+                <TimeField label="Time" value={scheduleTime} onChange={setScheduleTime} />
               </div>
               {triggerMode === 'scheduled_batch' && (
                 <NumberField
@@ -335,7 +331,12 @@ export function GenerationRecipeDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving || !name.trim() || !connectionId}>
+            <Button
+              type="submit"
+              disabled={
+                saving || !name.trim() || !connectionId || (usesSchedule && scheduleTime === null)
+              }
+            >
               {saving ? 'Saving…' : 'Save generator'}
             </Button>
           </DialogFooter>

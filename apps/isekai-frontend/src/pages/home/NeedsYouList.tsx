@@ -92,7 +92,7 @@ export function NeedsYouList({ items }: { items: NeedsYou[] }) {
           {ofKind.length > MAX_OF_A_KIND && REST[type] && (
             <Link
               to={REST[type]}
-              className="flex min-h-11 items-center px-4 text-muted-foreground hover:text-foreground sm:pl-12"
+              className="flex min-h-11 items-center px-4 text-info hover:underline sm:pl-12"
             >
               and {ofKind.length - MAX_OF_A_KIND} more
             </Link>

@@ -676,14 +676,18 @@ describe.skipIf(!isConfigured)('data safety', () => {
     });
 
     describe('from ComfyUI', () => {
+      const PIXEL = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+        'base64'
+      );
       const send = (body = {}) =>
         call('comfyui', 'post', '/upload', {
           body,
           file: {
             originalname: 'gen.png',
             mimetype: 'image/png',
-            size: 4,
-            buffer: Buffer.from('1234'),
+            size: PIXEL.length,
+            buffer: PIXEL,
           },
         });
 

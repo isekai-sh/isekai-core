@@ -19,6 +19,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Navigate, useParams } from 'react-router-dom';
 import { PostMissing } from '@/components/post/PostMissing';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
+import { PageHeader } from '@/components/shared/PageHeader';
 import { postAddress } from '@/hooks/usePostFromUrl';
 import { posts } from '@/lib/api/posts';
 import { postKeys } from '@/lib/query-keys';
@@ -32,6 +33,12 @@ export default function PostLinkPage() {
   });
 
   if (data) return <Navigate to={postAddress(data)} replace />;
-  if (error) return <PostMissing id={id} error={error} onRetry={refetch} />;
+  if (error)
+    return (
+      <>
+        <PageHeader title="Post" />
+        <PostMissing id={id} error={error} onRetry={refetch} />
+      </>
+    );
   return <ListSkeleton kind="rows" count={4} />;
 }

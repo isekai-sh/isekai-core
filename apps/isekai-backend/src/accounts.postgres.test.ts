@@ -181,6 +181,7 @@ const BODY = {
 };
 /** Where the one above does not fit */
 const BODIES: Record<string, object> = {
+  'PATCH /api/admin/team/:id': { role: 'admin' },
   'POST /api/agent-keys': { name: 'taken', accountIds: [KENJI.account] },
   'PATCH /api/agent-keys/:id': { accountIds: [KENJI.account] },
   'PUT /api/generation/connections/:id': { name: 'taken', baseUrl: 'http://127.0.0.1:1' },

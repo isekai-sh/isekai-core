@@ -26,21 +26,6 @@ const FORBIDDEN =
 /** A file of ComfyUI is called so there. */
 const WORKFLOW_IS_FINE = 'pages/generate/';
 
-/**
- * Old files that other packages of this release replace. Empty this list once they are merged.
- */
-const NOT_REPLACED_YET = [
-  'components/GenerationActiveRuns.tsx',
-  'components/GenerationRecipeDialog.tsx',
-  'components/GenerationRunLogDialog.tsx',
-  'components/TemplateSelector.tsx',
-  'components/login-form.tsx',
-  'pages/generate/GeneratePage.tsx',
-  'pages/sales/SavedPrices.tsx',
-  'pages/settings/SavedPage.tsx',
-  'pages/settings/ServerSettings.tsx',
-];
-
 const CLASS_HELPERS = ['cn', 'cva', 'clsx'];
 
 /** What people can read in a file: text in JSX, and strings that are written like text. */
@@ -82,7 +67,7 @@ const sources = ['pages', 'components'].flatMap((folder) =>
 );
 
 describe('the words of the app', () => {
-  it.each(sources.filter((name) => !NOT_REPLACED_YET.includes(name)))('%s', (name) => {
+  it.each(sources)('%s', (name) => {
     const allowed = name.startsWith(WORKFLOW_IS_FINE) ? 'workflow' : '';
     const found = textsOf(readFileSync(path.join(__dirname, name), 'utf-8'), name)
       .filter(({ text }) => wordsIn(text, allowed).length > 0)

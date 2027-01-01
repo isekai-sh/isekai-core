@@ -192,7 +192,7 @@ export default function FoldersPage() {
               <select
                 value={sort}
                 onChange={(event) => setSort(event.target.value as Sort)}
-                className="h-9 rounded-md border border-input bg-background px-2"
+                className="h-11 rounded-md border border-input bg-background px-2 sm:h-9"
               >
                 <option value="custom">My order</option>
                 <option value="asc">A to Z</option>

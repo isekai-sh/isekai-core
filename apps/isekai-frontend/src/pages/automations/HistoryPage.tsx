@@ -70,7 +70,7 @@ export default function HistoryPage() {
 
   return (
     <>
-      <PageHeader title="History" tabs={AUTOMATION_TABS} />
+      <PageHeader title="Automations" tabs={AUTOMATION_TABS} />
       {(names.length > 0 || isFiltered) && (
         <div className="mb-2 flex flex-wrap items-center gap-x-6 gap-y-2">
           <Choice

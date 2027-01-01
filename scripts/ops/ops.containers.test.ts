@@ -635,6 +635,7 @@ describe('convert-times', () => {
     must(ops(database, ['convert-times', 'UTC', 'Asia/Jakarta', '--apply']));
     expect(fields(database)).toEqual({
       'r-evening': ['20:00', null],
+      'r-hourly': [null, null],
       'r-full': [
         '06:30',
         ['tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'monday'],

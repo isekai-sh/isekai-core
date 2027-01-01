@@ -162,7 +162,7 @@ function PlannedRow({
   return (
     <div
       className={cn(
-        'my-1 flex min-h-[72px] flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-dashed border-input/70 px-1 py-2',
+        'my-1 flex min-h-[72px] flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-dashed border-input/70 py-2 pl-3 pr-1',
         hasRoom && 'lg:pl-11'
       )}
     >

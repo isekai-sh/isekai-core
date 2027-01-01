@@ -110,7 +110,7 @@ describe('addresses', () => {
     ['/@mira/automation', '/@mira/automations', 'Automations'],
     ['/@mira/automation/a1', '/@mira/automations/a1', 'Automation'],
     ['/@mira/automations/new', '/@mira/automations/new', 'New automation'],
-    ['/@mira/subscription-queue', '/@mira/automations/history', 'History'],
+    ['/@mira/subscription-queue', '/@mira/automations/history', 'Automations'],
     ['/@mira/exclusives-queue', '/@mira/sales', 'Sales'],
     ['/@mira/sale-queue', '/@mira/sales', 'Sales'],
     ['/@mira/galleries', '/@mira/folders', null],
