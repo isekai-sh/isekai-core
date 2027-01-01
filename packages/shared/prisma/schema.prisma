@@ -204,6 +204,13 @@ model User {
   generationRuns      GenerationRun[]
   generationWorkflows GenerationWorkflow[]
 
+  // MCP agents
+  agentKeys        AgentKey[]
+  agentKeyAccounts AgentKeyAccount[]
+  agentRequests    AgentRequest[]         @relation("AgentRequestAccount")
+  decidedRequests  AgentRequest[]         @relation("AgentRequestDecider")
+  agentActivity    AgentActivityAccount[]
+
   @@index([deviantArtAuthState])
   @@index([tokenExpiresAt])
   @@map("users")
@@ -259,10 +266,10 @@ model Deviation {
   publishedAt     DateTime? @map("published_at")
 
   // Results
-  stashItemId  String? @map("stash_item_id")
-  deviationId  String? @map("deviation_id")
-  deviationUrl String? @map("deviation_url")
-  errorMessage String? @map("error_message")
+  stashItemId  String?   @map("stash_item_id")
+  deviationId  String?   @map("deviation_id")
+  deviationUrl String?   @map("deviation_url")
+  errorMessage String?   @map("error_message")
   // When it last failed. `updatedAt` also moves when a failed post is edited.
   failedAt     DateTime? @map("failed_at")
 
@@ -289,7 +296,12 @@ model Deviation {
   subscriptionQueues SubscriptionQueue[]
   generationRun      GenerationRun?      @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
 
+  // The MCP agent key that scheduled the post, if one did
+  scheduledByAgentKeyId String?   @map("scheduled_by_agent_key_id")
+  scheduledByAgentKey   AgentKey? @relation(fields: [scheduledByAgentKeyId], references: [id], onDelete: SetNull)
+
   @@unique([deviationId], name: "unique_published_deviation") // Prevent duplicate DeviantArt IDs
+  @@index([scheduledByAgentKeyId])
   // Indexes for performance
   @@index([userId, status])
   @@index([userId, status, curatedAt, createdAt])
@@ -939,4 +951,147 @@ model AutomationExecutionLog {
   @@index([automationId, executedAt])
   @@index([ruleId, executedAt])
   @@map("automation_execution_logs")
+}
+
+// ============================================================================
+// MCP AGENTS
+// ============================================================================
+
+/// What a key may do besides reading, which every key can.
+enum AgentPermission {
+  edit
+  schedule
+  publish
+  automations
+}
+
+enum AgentRequestKind {
+  publish_now
+  upload
+}
+
+enum AgentRequestState {
+  waiting
+  approved
+  refused
+  expired
+  cancelled
+  done
+  failed
+}
+
+enum AgentCallResult {
+  running // Also what a call keeps that was cut off by a crash
+  done
+  partial // Some posts were refused
+  refused
+  failed
+}
+
+/// A key for MCP clients. Separate from ApiKey: neither works in place of the other.
+model AgentKey {
+  id          String            @id @default(uuid())
+  userId      String            @map("user_id") // Who created it
+  name        String
+  keyHash     String            @unique @map("key_hash")
+  keyPrefix   String            @map("key_prefix")
+  permissions AgentPermission[]
+
+  callsPerMinute       Int     @default(120) @map("calls_per_minute")
+  postsPerDay          Int     @default(50) @map("posts_per_day")
+  publishNeedsApproval Boolean @default(true) @map("publish_needs_approval")
+
+  // Posts scheduled or published on the last day it was used for that, in server time
+  postsUsed   Int       @default(0) @map("posts_used")
+  postsUsedOn DateTime? @map("posts_used_on") @db.Date
+
+  expiresAt  DateTime  @map("expires_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  creator        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accounts       AgentKeyAccount[]
+  requests       AgentRequest[]
+  activity       AgentActivity[]
+  scheduledPosts Deviation[]
+
+  @@index([userId])
+  @@map("agent_keys")
+}
+
+/// An account that a key covers.
+model AgentKeyAccount {
+  keyId      String    @map("key_id")
+  userId     String    @map("user_id")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  // The artist took the account out of the key. The row stays so that it cannot be put back.
+  optedOutAt DateTime? @map("opted_out_at")
+
+  key  AgentKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([keyId, userId])
+  @@index([userId])
+  @@map("agent_key_accounts")
+}
+
+/// Something an agent asked for under its own request id, so that asking twice acts once.
+/// Publishing waits here until a person decides.
+model AgentRequest {
+  id          String            @id @default(uuid())
+  keyId       String            @map("key_id")
+  userId      String            @map("user_id") // The account it is about
+  requestId   String            @map("request_id") // Chosen by the agent
+  kind        AgentRequestKind
+  state       AgentRequestState @default(waiting)
+  postIds     String[]          @map("post_ids")
+  result      Json?
+  expiresAt   DateTime          @map("expires_at")
+  decidedById String?           @map("decided_by_id")
+  decidedAt   DateTime?         @map("decided_at")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  key       AgentKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  user      User     @relation("AgentRequestAccount", fields: [userId], references: [id], onDelete: Cascade)
+  decidedBy User?    @relation("AgentRequestDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([keyId, requestId])
+  @@index([userId, state])
+  @@index([state, expiresAt])
+  @@map("agent_requests")
+}
+
+/// One row per call, kept for 90 days.
+model AgentActivity {
+  id         String          @id @default(uuid())
+  keyId      String          @map("key_id")
+  tool       String
+  result     AgentCallResult @default(running)
+  message    String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+  finishedAt DateTime?       @map("finished_at")
+
+  key      AgentKey               @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  accounts AgentActivityAccount[]
+
+  @@index([keyId, createdAt])
+  @@index([createdAt])
+  @@map("agent_activity")
+}
+
+/// What a call did to one account. Separate, so that artists see only their own posts and
+/// removing a member leaves nothing of them behind.
+model AgentActivityAccount {
+  activityId     String   @map("activity_id")
+  userId         String   @map("user_id")
+  postIds        String[] @map("post_ids")
+  refusedPostIds String[] @map("refused_post_ids")
+
+  activity AgentActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([activityId, userId])
+  @@index([userId])
+  @@map("agent_activity_accounts")
 }
