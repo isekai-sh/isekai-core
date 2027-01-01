@@ -32,6 +32,44 @@ describe('HistoryPage', () => {
     expect(screen.getByRole('button', { name: 'Add images' })).toBeVisible();
   });
 
+  it('puts the runs of an hourly automation in one row, but not what went wrong', async () => {
+    const at = (hour: number) => `2026-12-20T${String(hour).padStart(2, '0')}:00:00.000Z`;
+    const hourly = { id: 'mira-a1', name: 'Hourly' };
+    open('full', '', ({ data }) => {
+      data.runs = [8, 7, 6, 5, 4, 3].map((hour) =>
+        aRun({ id: `h${hour}`, automation: hourly, plannedFor: at(hour) })
+      );
+      Object.assign(data.runs[2], {
+        outcome: 'nothing',
+        taken: 0,
+        wentOut: 0,
+        reason: { code: 'no_images', text: 'No Ready images were left.' },
+        sample: [],
+      });
+    });
+    const folded = (await screen.findByText('5 runs, 5 of 5 went out')).closest('li')!;
+    expect(screen.getByText(/0 of 1 went out\. No Ready images were left\./)).toBeVisible();
+    expect(screen.queryByText('1 of 1 went out')).toBeNull();
+    fireEvent.click(within(folded).getByRole('button', { name: 'Show runs' }));
+    expect(screen.getAllByText('1 of 1 went out')).toHaveLength(5);
+  });
+
+  it('does not say that nothing went out for the runs of older versions', async () => {
+    open('full', '', ({ data }) => {
+      data.runs = [8, 7, 6, 5].map((hour) =>
+        aRun({
+          id: `h${hour}`,
+          automation: { id: 'mira-a1', name: 'Hourly' },
+          plannedFor: `2026-12-20T0${hour}:00:00.000Z`,
+          wentOut: 0,
+          detailed: false,
+          sample: [],
+        })
+      );
+    });
+    expect(await screen.findByText('4 runs, 4 images taken')).toBeVisible();
+  });
+
   it('opens a run with what became of each post', async () => {
     open();
     fireEvent.click(await screen.findByRole('button', { name: /1 of 1 went out/ }));
@@ -63,7 +101,7 @@ describe('HistoryPage', () => {
       data.runs = Array.from({ length: 30 }, (_, index) =>
         aRun({
           id: `r${index}`,
-          automation: { id: 'mira-a1', name: `Run ${index}` },
+          automation: { id: `a${index}`, name: `Run ${index}` },
           plannedFor: inMinutes(-index * 60, new Date()),
         })
       );

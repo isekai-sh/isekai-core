@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom';
 import type { AutomationBlock, AutomationRow } from '@isekai/shared/api';
-import { useAddImages } from '@/components/add/add-images';
 import { TimeText } from '@/components/shared/TimeText';
 import { Button } from '@/components/ui/button';
+import { MoreImages } from './MoreImages';
 import { runReason, runText } from './run-text';
 
 /** Whether it will post, and when. One that cannot is never shown as fine. */
@@ -31,7 +31,6 @@ const lowerFirst = (text: string) => text[0].toLowerCase() + text.slice(1);
 
 /** The button that removes what is in the way. A pause has its button in the banner above. */
 function BlockFix({ block, automationId }: { block: AutomationBlock; automationId: string }) {
-  const openAddImages = useAddImages((state) => state.open);
   const link = (to: string, label: string) => (
     <Button asChild variant="outline" size="sm" className="h-11 sm:h-8">
       <Link to={to}>{label}</Link>
@@ -39,17 +38,7 @@ function BlockFix({ block, automationId }: { block: AutomationBlock; automationI
   );
   switch (block.fix) {
     case 'add_images':
-      return (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-11 sm:h-8"
-          onClick={() => openAddImages()}
-        >
-          Add images
-        </Button>
-      );
+      return <MoreImages />;
     case 'helper':
       return link('/settings/connections', 'How to fix');
     case 'reconnect':
@@ -78,7 +67,8 @@ export function LastRun({ automation }: { automation: AutomationRow }) {
           </>
         ) : (
           <>
-            Last: <TimeText at={last.plannedUntil ?? last.plannedFor} />,{lowerFirst(runText(last))}
+            Last: <TimeText at={last.plannedUntil ?? last.plannedFor} />
+            {`, ${lowerFirst(runText(last))}`}
           </>
         )}
         {reason && `. ${reason}`}

@@ -230,17 +230,18 @@ describe('AutomationPage', () => {
   it('asks for a tier, and says what subscribers need', async () => {
     const { saved } = open('new');
     choose('Who sees it', 'subscribers');
-    expect(screen.getByText(/needs the browser helper on your computer/)).toBeVisible();
+    expect(await screen.findByText(/Your browser helper is connected\./)).toBeVisible();
     press('Save');
     expect(await screen.findByText('Name a tier')).toBeVisible();
     fireEvent.click(await screen.findByLabelText('Tall'));
-    type(screen.getByLabelText('Another tier'), ' Venti ');
+    // Two tiers, not one with a comma in its name
+    type(screen.getByLabelText('Another tier'), ' Venti, Grande, tall ');
     press('Save');
     await screen.findByText('The list');
     expect(saved()[0].body).toMatchObject({
-      name: '3 a day for Tall and Venti',
+      name: '3 a day for Tall, Venti and Grande',
       on: false,
-      audience: { type: 'subscribers', tiers: ['Tall', 'Venti'] },
+      audience: { type: 'subscribers', tiers: ['Tall', 'Venti', 'Grande'] },
     });
   });
 

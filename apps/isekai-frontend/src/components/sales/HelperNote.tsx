@@ -20,24 +20,50 @@ import type { HelperState } from '@isekai/shared/api';
 import { TimeText } from '@/components/shared/TimeText';
 import { cn } from '@/lib/utils';
 
-/** Whether anything will happen to what waits. The browser helper does the listing. */
-export function HelperNote({ helper }: { helper: HelperState }) {
+const WORK = {
+  sales: {
+    connected: 'It sets the prices on DeviantArt.',
+    away: 'Waiting posts are listed when it runs again.',
+    never: 'Waiting posts are listed once one runs.',
+  },
+  subscribers: {
+    connected: 'It sends the posts to your subscribers.',
+    away: 'Posts for subscribers wait until it runs again.',
+    never: 'Posts for subscribers wait until one runs.',
+  },
+};
+
+interface HelperNoteProps {
+  helper: HelperState;
+  /** What it is needed for */
+  work?: keyof typeof WORK;
+  /** In a form, so that following the link loses nothing */
+  inNewTab?: boolean;
+}
+
+/** Whether anything will happen to what waits. The browser helper does the work. */
+export function HelperNote({ helper, work = 'sales', inNewTab }: HelperNoteProps) {
+  const text = WORK[work];
   const isConnected = helper.state === 'connected';
   return (
     <p className={cn('text-sm', isConnected ? 'text-muted-foreground' : 'text-warning')}>
       {isConnected ? (
-        'Your browser helper is connected. It sets the prices on DeviantArt.'
+        `Your browser helper is connected. ${text.connected}`
       ) : (
         <>
           {helper.lastSeenAt ? (
             <>
-              Your browser helper was last seen <TimeText at={helper.lastSeenAt} />. Waiting posts
-              are listed when it runs again.
+              Your browser helper was last seen <TimeText at={helper.lastSeenAt} isInText />.{' '}
+              {text.away}
             </>
           ) : (
-            'No browser helper has connected yet. Waiting posts are listed once one runs.'
+            `No browser helper has connected yet. ${text.never}`
           )}{' '}
-          <Link to="/settings/connections" className="underline underline-offset-4">
+          <Link
+            to="/settings/connections"
+            target={inNewTab ? '_blank' : undefined}
+            className="underline underline-offset-4"
+          >
             How to set it up
           </Link>
         </>
