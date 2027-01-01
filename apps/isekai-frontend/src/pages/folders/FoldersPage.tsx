@@ -40,6 +40,7 @@ import type { DeviantArtGalleryFolder } from '@isekai/shared';
 import { ErrorState } from '@/components/ErrorState';
 import { DeleteFolderDialog } from '@/components/galleries/DeleteFolderDialog';
 import { FolderDialog } from '@/components/galleries/FolderDialog';
+import { MoveFolderDialog } from '@/components/galleries/MoveFolderDialog';
 import { useFolders } from '@/components/galleries/useFolders';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
@@ -78,6 +79,7 @@ export default function FoldersPage() {
   const [sort, setSort] = useState<Sort>('custom');
   const [asked, setAsked] = useState(false);
   const [editing, setEditing] = useState<DeviantArtGalleryFolder | 'new' | null>(null);
+  const [moving, setMoving] = useState<DeviantArtGalleryFolder | null>(null);
   const [deleting, setDeleting] = useState<DeviantArtGalleryFolder | null>(null);
 
   const order = useMutation({
@@ -124,10 +126,14 @@ export default function FoldersPage() {
     const why = order.isPending ? 'The order is being saved' : undefined;
     return [
       { label: 'Edit', onClick: () => setEditing(folder) },
-      ...(sort === 'custom' && !words && index > 0
+      // Also while searching, which is how one finds a folder among many
+      ...(ids.length > 1
+        ? [{ label: 'Move', onClick: () => setMoving(folder), disabledReason: why }]
+        : []),
+      ...(index > 0
         ? [{ label: 'Move to the top', onClick: () => move(index, 0), disabledReason: why }]
         : []),
-      ...(sort === 'custom' && !words && index < ids.length - 1
+      ...(index < ids.length - 1
         ? [
             {
               label: 'Move to the end',
@@ -204,9 +210,9 @@ export default function FoldersPage() {
                 : sort !== 'custom'
                   ? 'Only this view is sorted.'
                   : words
-                    ? 'Clear the search to change the order.'
+                    ? 'Move a folder with its menu.'
                     : folders.length > 1
-                      ? 'Drag a folder by its handle to change the order on DeviantArt.'
+                      ? 'Drag a folder by its handle, or use its menu, to change the order on DeviantArt.'
                       : ''}
             </p>
           </div>
@@ -238,6 +244,14 @@ export default function FoldersPage() {
         <FolderDialog
           folder={editing === 'new' ? undefined : editing}
           onClose={() => setEditing(null)}
+        />
+      )}
+      {moving && (
+        <MoveFolderDialog
+          folder={moving}
+          folders={folders}
+          onMove={(to) => move(ids.indexOf(moving.folderid), to)}
+          onClose={() => setMoving(null)}
         />
       )}
       {deleting && <DeleteFolderDialog folder={deleting} onClose={() => setDeleting(null)} />}

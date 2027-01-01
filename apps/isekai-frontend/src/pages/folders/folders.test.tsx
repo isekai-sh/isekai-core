@@ -68,6 +68,23 @@ describe('Folders', () => {
     expect(writes()[0].body.folderids.slice(0, 2)).toEqual(['f0', 'f119']);
   });
 
+  it('moves a folder that was searched for to a place by name', async () => {
+    const user = open();
+    await screen.findByText(name(0));
+    await user.click(screen.getByRole('searchbox'));
+    await user.paste(name(5));
+
+    await user.click(screen.getByRole('button', { name: `Actions for ${name(5)}` }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('button', { name: 'Move' })).toBeDisabled();
+    await user.selectOptions(dialog.getByLabelText('Place'), `After ${name(118)}`);
+    await user.click(dialog.getByRole('button', { name: 'Move' }));
+
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body.folderids.slice(0, 4)).toEqual(['f119', 'f118', 'f5', 'f117']);
+  }, 15_000);
+
   it('sorts only the view, and asks before it changes DeviantArt (M16)', async () => {
     const user = open();
     await screen.findByText(name(0));
