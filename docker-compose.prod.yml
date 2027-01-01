@@ -4,6 +4,15 @@
 # Use this when deploying with pre-built images from the container registry.
 # Images are built and pushed by CI/CD on each release.
 
+# Health checks ask /ready, so `docker compose ps` and `up --wait` show whether a service can
+# work. Docker does not restart an unhealthy container, only one that exits, so an outage of
+# Postgres or Redis makes no restart loop: the services wait and recover by themselves. A tool that
+# does restart unhealthy containers must ask /health, which says only that the process answers.
+#
+# stop_grace_period must be longer than the time a service gives its running work to finish, plus
+# 5 seconds: 60 seconds for the backend and the media worker, 120 for the publisher
+# (SHUTDOWN_LIMIT_SECONDS). Otherwise Docker kills it in the middle of an upload or a post.
+
 services:
   postgres:
     image: postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
@@ -139,11 +148,12 @@ services:
       minio:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 75s
     networks:
       - isekai-network
     healthcheck:
       test:
-        ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:4000/api/health']
+        ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:4000/api/ready']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -210,11 +220,12 @@ services:
       minio:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 135s
     networks:
       - isekai-network
     healthcheck:
       test:
-        ['CMD-SHELL', 'wget --no-verbose --tries=1 --spider http://localhost:8000/health || exit 1']
+        ['CMD-SHELL', 'wget --no-verbose --tries=1 --spider http://localhost:8000/ready || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -250,6 +261,7 @@ services:
       minio:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 75s
     mem_limit: ${MEDIA_WORKER_MEMORY_LIMIT:-2g}
     networks:
       - isekai-network
