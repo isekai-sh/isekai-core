@@ -80,9 +80,9 @@ describe('sizeOf (H5)', () => {
     expect(await sizeOf('blob:1', 'image/png')).toEqual({ width: 640, height: 480 });
   });
 
-  it('leaves them out for a file that cannot be read', async () => {
+  it('is null for a picture that cannot be opened', async () => {
     stubImage((image) => image.onerror());
-    expect(await sizeOf('blob:1', 'image/png')).toEqual({});
+    expect(await sizeOf('blob:1', 'image/png')).toBeNull();
   });
 
   it('gives up after 10 seconds', async () => {

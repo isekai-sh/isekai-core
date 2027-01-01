@@ -18,11 +18,10 @@
 import { useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { MAX_DAYS_AHEAD } from '@isekai/shared/api';
-import { dayText } from '@isekai/shared/post-text';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { fromInputValues, serverTimeZone, toInputValues } from '@/lib/timezone';
+import { toInputValues } from '@/lib/timezone';
 
 // The calendar knows only the browser's zone, so a day goes in and out as plain numbers
 const toCalendar = (day: string) => {
@@ -34,6 +33,17 @@ const fromCalendar = (date: Date) =>
     .map((part) => String(part).padStart(2, '0'))
     .join('-');
 
+/** "Sat 2 Jan 2027". Always with the year, and never as 01/02/2027. */
+export const dayName = (day: string) =>
+  toCalendar(day)
+    .toLocaleDateString('en-GB', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+    .replace(',', '');
+
 interface DayFieldProps {
   label: string;
   /** "2027-01-02", a day on the server */
@@ -41,12 +51,15 @@ interface DayFieldProps {
   onChange(value: string): void;
 }
 
-/** A day from today on, by its name instead of numbers that can be read in two ways. */
+/**
+ * A day from today on, by its name. The field of the browser shows numbers, which can be read in
+ * two ways. For all pages.
+ */
 export function DayField({ label, value, onChange }: DayFieldProps) {
   const [isOpen, setOpen] = useState(false);
   const today = toInputValues(new Date()).date;
   const last = toInputValues(new Date(Date.now() + MAX_DAYS_AHEAD * 24 * 60 * 60_000)).date;
-  const text = dayText(fromInputValues(value, '12:00'), serverTimeZone());
+  const text = dayName(value);
   return (
     <Popover open={isOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

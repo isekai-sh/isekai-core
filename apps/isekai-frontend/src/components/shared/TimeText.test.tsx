@@ -21,7 +21,8 @@ import { useState } from 'react';
 import { FIXTURE_NOW, FIXTURE_TIME_ZONE, inDays, inMinutes } from '@/fixtures/rows';
 import { setServerTimeZone } from '@/lib/timezone';
 import { act, render, screen } from '@/test-helpers/test-utils';
-import { TimeInput } from './TimeInput';
+import { DayField } from './DayField';
+import { TimeField } from './TimeField';
 import { TimeText } from './TimeText';
 
 beforeEach(() => setServerTimeZone(FIXTURE_TIME_ZONE));
@@ -58,12 +59,12 @@ describe('TimeText', () => {
   });
 });
 
-describe('TimeInput', () => {
-  function Field({ onChange }: { onChange(value: string): void }) {
-    const [value, setValue] = useState('09:00');
+describe('TimeField', () => {
+  function Field({ onChange }: { onChange(value: string | null): void }) {
+    const [value, setValue] = useState<string | null>('09:00');
     return (
-      <TimeInput
-        aria-label="Time"
+      <TimeField
+        label="Time"
         value={value}
         onChange={(next) => {
           setValue(next);
@@ -79,7 +80,8 @@ describe('TimeInput', () => {
     render(<Field onChange={onChange} />);
     const field = screen.getByLabelText('Time');
     expect(field).toHaveValue('09:00');
-    await user.clear(field);
+    // A click marks it, so typing replaces it
+    await user.click(field);
     await user.keyboard('1930');
     expect(onChange).toHaveBeenLastCalledWith('19:30');
     await user.tab();
@@ -95,8 +97,15 @@ describe('TimeInput', () => {
     await user.keyboard('2575');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.tab();
-    expect(onChange).toHaveBeenLastCalledWith('');
+    expect(onChange).toHaveBeenLastCalledWith(null);
     expect(field).toHaveValue('2575');
     expect(screen.getByRole('alert')).toHaveTextContent('Like 19:30');
+  });
+});
+
+describe('DayField', () => {
+  it('names the day, with its year, instead of numbers', () => {
+    render(<DayField label="Day" value="2027-01-02" onChange={vi.fn()} />);
+    expect(screen.getByRole('button')).toHaveTextContent(/^Sat 2 Jan 2027$/);
   });
 });

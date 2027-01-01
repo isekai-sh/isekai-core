@@ -123,7 +123,8 @@ export function AddImagesHost() {
     const link =
       then === 'review'
         ? { to: '/review', label: 'Show them' }
-        : { to: `/posts/ready?upload=${upload.id}`, label: 'Show them' };
+        : // In the order of the files
+          { to: `/posts/ready?upload=${upload.id}&sort=oldest`, label: 'Show them' };
     if (upload.isCancelled || then === 'ready' || then === 'review') {
       notify(text, { link });
       return;

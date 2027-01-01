@@ -17,7 +17,6 @@
 
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useDebounce } from 'use-debounce';
 import type { BatchResult, PostFilter, PostRow } from '@isekai/shared/api';
 import type { PostWindow } from '@/components/post/PostWindows';
 import { notify } from '@/components/shared/notify';
@@ -121,6 +120,5 @@ export type PostPage = ReturnType<typeof usePostPage>;
 /** The search of the address, when it narrows the open tab instead of taking its place. */
 export function useSearchInTab(): string | undefined {
   const [params] = useSearchParams();
-  const [search] = useDebounce(params.get('q')?.trim(), 250);
-  return (params.get('only') && params.get('q') && search) || undefined;
+  return (params.get('only') && params.get('q')?.trim()) || undefined;
 }

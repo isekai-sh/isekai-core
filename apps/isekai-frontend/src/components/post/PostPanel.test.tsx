@@ -46,9 +46,11 @@ describe('the post panel', () => {
     // The field that is wrong has the focus
     const tags = within(inside.getByRole('group', { name: 'Tags (31)' }));
     expect(tags.getByRole('textbox')).toHaveFocus();
-    expect(inside.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    // It would be refused again
+    expect(inside.getByRole('button', { name: 'Retry' })).toBeDisabled();
+    expect(inside.getByText('DeviantArt allows at most 30 tags. Remove 1.')).toBeVisible();
 
-    await user.click(tags.getByRole('button', { name: 'Remove tag31' }));
+    await user.click(tags.getByRole('button', { name: 'Keep the first 30' }));
     await user.click(inside.getByRole('button', { name: 'Save and retry' }));
 
     await waitFor(() => expect(writes()).toHaveLength(2));
@@ -241,12 +243,14 @@ describe('the post panel', () => {
           title: 'Lantern',
           state: 'sending',
           canEdit: false,
-          cannotEditReason: 'It is going out now.',
+          cannotEditReason: 'It cannot be changed while it is being sent.',
         },
       ],
     });
     const inside = await panel();
-    expect(await inside.findByText('It is going out now.')).toBeInTheDocument();
+    expect(
+      await inside.findByText('It cannot be changed while it is being sent.')
+    ).toBeInTheDocument();
     expect(
       inside.getAllByRole('button').map((button) => button.getAttribute('aria-label'))
     ).toEqual(['Close']);

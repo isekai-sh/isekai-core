@@ -290,7 +290,7 @@ async function loadWaiting(userId: string): Promise<PostRow[]> {
   return rows.map((row) => ({ ...row, problem: problems.get(row.id) ?? row.problem }));
 }
 
-/** For Home: the next ones, also if they are more than 14 days away. */
+/** For Home: the next ones that go out, also if they are more than 14 days away. */
 export async function nextComingItems(
   userId: string,
   count: number
@@ -304,12 +304,13 @@ export async function nextComingItems(
       now,
       to: new Date(now.getTime() + FORECAST_DAYS * DAY_MS),
       timeZone: serverTimeZone(),
-      isEnough: (runs) => runs.length >= count,
+      isEnough: (runs) => runs.filter(({ skipped }) => skipped !== 'paused').length >= count,
     }),
   ]);
+  const runs = plan.runs.filter(({ skipped }) => skipped !== 'paused');
   const items = inOrder([
     ...(await toComingPosts(userId, posts.slice(0, count))),
-    ...(await toComingRuns(userId, plan.runs.slice(0, count), account)),
+    ...(await toComingRuns(userId, runs.slice(0, count), account)),
   ]);
   return { items: items.slice(0, count), lasts: toLasts(plan.lasts) };
 }

@@ -27,7 +27,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { useCounts } from '@/hooks/useCounts';
@@ -44,10 +43,11 @@ import {
   toServerClock,
 } from '@/lib/timezone';
 import { useAccount } from '@/stores/session';
+import { DayField } from './DayField';
 import { notify } from './notify';
-import { TimeInput } from './TimeInput';
+import { TimeField } from './TimeField';
 
-function tomorrowMorning() {
+function tomorrowMorning(): { date: string; time: string | null } {
   const { year, month, day } = toServerClock(new Date());
   return toInputValues(fromServerClock({ year, month, day: day + 1, hour: 9, minute: 0 }));
 }
@@ -65,7 +65,7 @@ export function PauseDialog({ onClose }: { onClose(): void }) {
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const until = when.date && when.time ? fromInputValues(when.date, when.time) : null;
+  const until = when.time ? fromInputValues(when.date, when.time) : null;
   const isPast = until !== null && until <= now;
   const untilText = !isOpen && until && !isPast ? until.toISOString() : null;
   const { data: preview } = useQuery({
@@ -122,16 +122,16 @@ export function PauseDialog({ onClose }: { onClose(): void }) {
             <Label htmlFor="pause-until" className="mr-1">
               Until
             </Label>
-            <Input
-              type="date"
-              aria-label="Until which day"
+            <DayField
+              label="Until which day"
               value={when.date}
-              onFocus={() => setOpenEnd(false)}
-              onChange={(event) => setWhen({ ...when, date: event.target.value })}
-              className="w-[9.5rem]"
+              onChange={(date) => {
+                setOpenEnd(false);
+                setWhen({ ...when, date });
+              }}
             />
-            <TimeInput
-              aria-label="Until what time"
+            <TimeField
+              label="Until what time"
               value={when.time}
               onChange={(time) => {
                 setOpenEnd(false);

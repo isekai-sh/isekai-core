@@ -15,56 +15,61 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { parseClock } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 
-interface TimeInputProps {
-  /** "HH:mm", or empty */
-  value: string;
-  /** Empty while what is typed is no time */
-  onChange(value: string): void;
-  'aria-label': string;
+interface TimeFieldProps {
+  label: string;
+  /** "HH:mm". Null while what is typed is no time. */
+  value: string | null;
+  onChange(value: string | null): void;
   disabled?: boolean;
   className?: string;
 }
 
 /**
- * A time of the day, typed: 1930 or 19:30. The field of the browser shows AM and PM on some
- * computers, and menus for hours and minutes take four clicks.
+ * A time of the day, typed: 1930 or 19:30. The exact minute is kept. The field of the browser shows
+ * AM and PM on some computers, and menus for hours and minutes take four clicks.
  */
-export function TimeInput({ value, onChange, className, ...props }: TimeInputProps) {
-  const [draft, setDraft] = useState<string | null>(null);
+export function TimeField({ label, value, onChange, disabled, className }: TimeFieldProps) {
+  const [text, setText] = useState(value ?? '');
   const [isLeft, setLeft] = useState(false);
   const errorId = useId();
-  const text = draft ?? value;
-  const isWrong = isLeft && text !== '' && parseClock(text) === null;
+  // Changed from outside. What is being typed stays as it is.
+  useEffect(() => {
+    if (value !== null) setText((typed) => (parseClock(typed) === value ? typed : value));
+  }, [value]);
+  const isWrong = isLeft && value === null;
+  /** "1930" becomes "19:30". What is no time stays, to be corrected. */
+  const tidy = () => {
+    setText((typed) => parseClock(typed) ?? typed);
+    setLeft(true);
+  };
 
   return (
     <span className="inline-block">
       <Input
-        {...props}
+        aria-label={label}
+        aria-invalid={isWrong}
+        aria-describedby={isWrong ? errorId : undefined}
+        disabled={disabled}
         inputMode="numeric"
         autoComplete="off"
         placeholder="19:30"
-        maxLength={5}
+        maxLength={8}
         value={text}
-        aria-invalid={isWrong}
-        aria-describedby={isWrong ? errorId : undefined}
         // Typing replaces the time. A click would otherwise put the cursor into it.
         onFocus={(event) => event.currentTarget.select()}
         onClick={(event) => event.currentTarget.select()}
         onChange={(event) => {
           setLeft(false);
-          setDraft(event.target.value);
-          onChange(parseClock(event.target.value) ?? '');
+          setText(event.target.value);
+          onChange(parseClock(event.target.value));
         }}
-        onBlur={() => {
-          // "1930" becomes "19:30". What is no time stays, to be corrected.
-          if (parseClock(text)) setDraft(null);
-          setLeft(true);
-        }}
+        onBlur={tidy}
+        onKeyDown={(event) => event.key === 'Enter' && tidy()}
         className={cn(
           'w-[4.5rem] px-2 text-center tabular-nums',
           isWrong && 'border-danger',

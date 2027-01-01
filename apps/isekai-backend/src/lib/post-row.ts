@@ -372,7 +372,7 @@ export function editBlock(post: PostRecord): string | null {
     case 'trash':
       return 'It is in Trash. Restore it first.';
     case 'sending':
-      return 'It is going out now.';
+      return 'It cannot be changed while it is being sent.';
     case 'waiting_helper':
       if (post.status !== 'draft' && post.status !== 'stashed') {
         return 'Its private copy is being uploaded. Try again in a minute.';

@@ -18,9 +18,11 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { PostDetail } from '@isekai/shared/api';
+import { MAX_TAGS } from '@isekai/shared/automation-text';
 import { DescriptionField } from '@/components/fields/DescriptionField';
 import { FolderField } from '@/components/fields/FolderField';
 import { TagField } from '@/components/fields/TagField';
+import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -58,6 +60,7 @@ export function PostFields({ post, form }: { post: PostDetail; form: PostForm })
     field?.scrollIntoView({ block: 'center' });
   }, [wrongField]);
 
+  const tooMany = shown.tags.length - MAX_TAGS;
   const hint = (field: string) =>
     fieldErrors[field] ?? (wrong?.field === field ? wrong.text : undefined);
   const flag = (
@@ -82,7 +85,28 @@ export function PostFields({ post, form }: { post: PostDetail; form: PostForm })
           onChange={(event) => change({ title: event.target.value })}
         />
       </Field>
-      <Field name="tags" label={`Tags (${shown.tags.length})`} hint={hint('tags')}>
+      <Field
+        name="tags"
+        label={`Tags (${shown.tags.length})`}
+        hint={
+          tooMany > 0
+            ? `DeviantArt allows at most ${MAX_TAGS} tags. Remove ${tooMany}.`
+            : // Not any more, once there are few enough
+              wrong?.group === 'tags' && shown.tags !== post.tags
+              ? undefined
+              : hint('tags')
+        }
+      >
+        {tooMany > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => change({ tags: shown.tags.slice(0, MAX_TAGS) })}
+          >
+            Keep the first {MAX_TAGS}
+          </Button>
+        )}
         <TagField suggestSaved value={shown.tags} onChange={(tags) => change({ tags })} />
       </Field>
       <Field name="description" label="Description" hint={hint('description')}>

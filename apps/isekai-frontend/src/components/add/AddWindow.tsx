@@ -112,7 +112,7 @@ export function AddWindow({ onClose }: { onClose(): void }) {
 
   return (
     <Dialog open onOpenChange={(open) => !open && tryToLeave()}>
-      <DialogContent className="flex max-h-[100dvh] max-w-2xl flex-col gap-0 p-0 max-sm:h-[100dvh] max-sm:rounded-none sm:max-h-[90dvh]">
+      <DialogContent className="flex max-h-[100dvh] max-w-2xl flex-col gap-0 p-0 sm:p-0 max-sm:h-[100dvh] max-sm:rounded-none sm:max-h-[90dvh]">
         <DialogHeader className="p-4 pb-3 pr-12 text-left sm:p-6 sm:pb-3">
           <DialogTitle className="text-base leading-6 [overflow-wrap:anywhere]">
             Add images to {username}
@@ -172,7 +172,7 @@ export function AddWindow({ onClose }: { onClose(): void }) {
           )}
           {refused.length > 0 && (
             <div role="status" className="text-sm text-amber-300">
-              {refusedText(refused)}{' '}
+              {refusedText(refused)}.{' '}
               <button
                 type="button"
                 className="font-medium text-foreground underline"

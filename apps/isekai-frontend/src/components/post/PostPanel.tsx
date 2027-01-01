@@ -29,6 +29,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { PostDetail } from '@isekai/shared/api';
+import { MAX_TAGS } from '@isekai/shared/automation-text';
 import { useAddImages } from '@/components/add/add-images';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
 import { MoreMenu, type MenuItem } from '@/components/shared/MoreMenu';
@@ -304,6 +305,7 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
   const isPaused = Boolean(counts?.paused);
   const { state, problem } = post;
   const hasFile = post.fileList.length > 0;
+  const hasTooManyTags = form.shown.tags.length > MAX_TAGS;
   const needsReconnect = problem?.fix === 'reconnect' && account.needsReconnect;
 
   /** The text is saved first, so that what goes out is what is on the screen. */
@@ -319,11 +321,15 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
     run(): unknown;
     off?: boolean;
   }
-  const schedule: Step = { label: 'Schedule', run: ask('schedule'), off: !hasFile };
+  const schedule: Step = {
+    label: 'Schedule',
+    run: ask('schedule'),
+    off: !hasFile || hasTooManyTags,
+  };
   const publish: Step = {
     label: `Publish to ${account.username} now`,
     run: ask('publish'),
-    off: !hasFile || isPaused,
+    off: !hasFile || isPaused || hasTooManyTags,
   };
   const reject: Step = {
     label: 'Reject',
@@ -346,7 +352,7 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
                         {
                           label: isChanged ? 'Save and retry' : 'Retry',
                           run: withSaved((saved) => actions.retry([saved])),
-                          off: !hasFile || isPaused,
+                          off: !hasFile || isPaused || hasTooManyTags,
                         },
                       ]),
                   { ...schedule, label: 'Schedule' },
@@ -389,9 +395,11 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
     ? null
     : !hasFile
       ? 'It has no image, so it cannot go out.'
-      : isPaused
-        ? PAUSED
-        : null;
+      : hasTooManyTags
+        ? `It has more than ${MAX_TAGS} tags, so DeviantArt would refuse it.`
+        : isPaused
+          ? PAUSED
+          : null;
   const hasFooter =
     steps.length + more.length > 0 || isChanged || post.url !== null || needsReconnect;
 
@@ -438,7 +446,10 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
       </div>
 
       {hasFooter && (
-        <footer className="space-y-2 border-t p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+        <footer
+          data-bottom-bar="panel"
+          className="space-y-2 border-t p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+        >
           {form.conflict && (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
               <span className="w-full sm:mr-auto sm:w-auto">

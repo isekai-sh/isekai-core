@@ -19,7 +19,7 @@ import type { ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { Home, HomePart } from '@isekai/shared/api';
+import type { ComingItem, Home, HomePart } from '@isekai/shared/api';
 import { useAddImages } from '@/components/add/add-images';
 import { ErrorState } from '@/components/ErrorState';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
@@ -27,13 +27,15 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { PostPicture } from '@/components/shared/PostPicture';
 import { RefreshFailed } from '@/components/shared/RefreshFailed';
 import { useSentence } from '@/components/shared/StateText';
+import { TimeText } from '@/components/shared/TimeText';
 import { Button } from '@/components/ui/button';
+import { useCounts } from '@/hooks/useCounts';
 import { usePostFromUrl } from '@/hooks/usePostFromUrl';
 import { home } from '@/lib/api/home';
 import { homeKeys } from '@/lib/query-keys';
 import { ComingPostRow } from '@/pages/posts/coming/ComingPostRow';
 import { PlanSomething } from '@/pages/posts/coming/ComingUpPage';
-import { goingOut } from '@/pages/posts/coming/days';
+import { goingOut, postsOf, timeOf } from '@/pages/posts/coming/days';
 import { LastsText } from '@/pages/posts/coming/LastsText';
 import { RunRow } from '@/pages/posts/coming/RunRow';
 import { useAccount } from '@/stores/session';
@@ -145,7 +147,7 @@ function Blocks({
   const { openPost } = usePostFromUrl();
   const { lasts, wentOut, missing } = data;
   const comingUp = data.comingUp && goingOut(data.comingUp);
-  const isHeld = data.comingUp?.length !== comingUp?.length;
+  const isHeld = Boolean(useCounts().data?.paused) || data.comingUp?.length !== comingUp?.length;
   // The banner above asks for it
   const needs = data.needsYou.filter(({ type }) => type !== 'reconnect');
 
@@ -164,6 +166,7 @@ function Blocks({
 
   return (
     <>
+      {needs.length > 0 && comingUp && <NextOut items={comingUp} />}
       <Block title="Needs you">
         {needs.length > 0 && <NeedsYouList items={needs} />}
         {missing.includes('needsYou') ? (
@@ -233,6 +236,25 @@ function Blocks({
         {wentOut && wentOut.total > 0 && <WentOut posts={wentOut.posts} onOpen={openPost} />}
       </Block>
     </>
+  );
+}
+
+/** The first thing to go out, above everything that needs somebody and may fill the screen. */
+function NextOut({ items }: { items: ComingItem[] }) {
+  const next = items.find((item) => item.type === 'post' || postsOf(item) > 0);
+  if (!next) return null;
+  const count = next.type === 'run' ? postsOf(next) : 1;
+  const what =
+    next.type === 'post'
+      ? next.post.title
+      : `${count === 1 ? '1 image' : `${count} images`} from ${next.automation.name}`;
+  return (
+    <p className="mb-4 [overflow-wrap:anywhere]">
+      <span className="text-muted-foreground">Next to go out: </span>
+      <Link to="/posts/coming" className="font-medium underline-offset-4 hover:underline">
+        <TimeText at={timeOf(next)} />, {what}
+      </Link>
+    </p>
   );
 }
 

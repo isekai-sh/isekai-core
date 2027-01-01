@@ -46,6 +46,7 @@ export const IDLE_MS = 5_000;
 const MAX_UNDO = 50;
 
 interface Decision {
+  /** Empty until the server has answered, and if nothing was changed */
   text: string;
   kept: KeptBefore[];
   rejected: string[];
@@ -85,11 +86,11 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
   const queue = useWaitingImages(kind, () => current.current.ids);
   const { queue: loaded, now, loadMore, isLoadingMore, loadMoreError } = queue;
 
-  const busy = useRef(false);
-  const [isBusy, setBusy] = useState(false);
+  const sending = useRef({ count: 0, last: Promise.resolve() });
   const [message, setMessage] = useState('');
   const [refused, setRefused] = useState<RefusedPost[]>([]);
-  const [undoable, setUndoable] = useState<Decision[]>([]);
+  const undoable = useRef<Decision[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
   const shownAt = useRef({ set: 0, focus: 0 });
 
   /** The only way the set changes, so that it is always filled up from the queue. */
@@ -128,25 +129,39 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
     if (needsMore && !isLoadingMore && !loadMoreError) void loadMore();
   }, [needsMore, isLoadingMore, loadMoreError]);
 
-  const start = () => {
-    if (busy.current) return false;
-    busy.current = true;
-    setBusy(true);
-    return true;
+  /**
+   * Requests go out one after another. Judging does not wait for them: the next images are on the
+   * screen already, and a key that did nothing would keep an image that was meant to be rejected.
+   */
+  function inTurn(work: () => Promise<void>): Promise<void> {
+    const line = sending.current;
+    line.count++;
+    line.last = line.last.then(work).finally(() => {
+      line.count--;
+      if (line.count === 0) void refreshPosts(client);
+    });
+    return line.last;
+  }
+
+  const remember = (decision: Decision) => {
+    undoable.current = [...undoable.current, decision].slice(-MAX_UNDO);
+    setCanUndo(true);
   };
-  const finish = () => {
-    busy.current = false;
-    setBusy(false);
+  const forget = (decision: Decision) => {
+    undoable.current = undoable.current.filter((one) => one !== decision);
+    setCanUndo(undoable.current.length > 0);
   };
 
   async function decide(keep: string[], reject: string[]): Promise<void> {
-    if (keep.length + reject.length === 0 || !start()) return;
+    if (keep.length + reject.length === 0) return;
     const before = current.current;
+    const decision: Decision = { text: '', kept: [], rejected: [], before };
+    remember(decision);
     setRefused([]);
     const taken = queue.take([...keep, ...reject]);
     change((next) => next);
-    try {
-      const addTags = tags.length > 0 ? { addTags: tags } : {};
+    const addTags = tags.length > 0 ? { addTags: tags } : {};
+    await inTurn(async () => {
       const [kept, rejected] = await Promise.all([
         attempt<KeepResult>(keep, (ids) => posts.keep({ ids, ...addTags })),
         attempt(reject, posts.reject),
@@ -179,28 +194,22 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
         .filter(Boolean)
         .join(', ');
       setMessage(text || 'Nothing was changed');
-      if (text) {
-        remember({
-          text,
-          kept: kept.before ?? [],
-          rejected: rejected.posts.map(({ id }) => id),
-          before,
-        });
-      }
-    } finally {
-      finish();
-      void refreshPosts(client);
-    }
+      decision.text = text;
+      decision.kept = kept.before ?? [];
+      decision.rejected = rejected.posts.map(({ id }) => id);
+      if (!text) forget(decision);
+    });
   }
 
-  const remember = (decision: Decision) =>
-    setUndoable((before) => [...before, decision].slice(-MAX_UNDO));
-
   async function undo(): Promise<void> {
-    const last = undoable.at(-1);
-    if (!last || !start()) return;
-    setRefused([]);
-    try {
+    const last = undoable.current.at(-1);
+    if (!last) return;
+    // At once, so that pressing it twice takes back two
+    forget(last);
+    await inTurn(async () => {
+      // All of it was refused, so the images are back already
+      if (!last.text) return;
+      setRefused([]);
       const [kept, rejected] = await Promise.all([
         attempt(
           last.kept.map(({ id }) => id),
@@ -214,6 +223,7 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
       setRefused(stayed);
       if (back.length === 0 && !isSkip) {
         setMessage('Undo did not work');
+        remember(last);
         return;
       }
       queue.confirm(
@@ -221,12 +231,8 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
         back.filter((post) => belongs(kind, post))
       );
       change((next) => restoreSet(next, last.before));
-      setUndoable((before) => before.filter((decision) => decision !== last));
       setMessage(`Undone: ${last.text}`);
-    } finally {
-      finish();
-      void refreshPosts(client);
-    }
+    });
   }
 
   const isTooSoon = (what: 'set' | 'focus') =>
@@ -246,7 +252,6 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
     ahead,
     fresh,
     change,
-    isBusy,
     message,
     refused,
     clearRefused: () => setRefused([]),
@@ -266,7 +271,7 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
       isJudging(id) && !isTooSoon('focus') ? decide([], [id]) : Promise.resolve(),
     /** Leaves them in the queue, for after this pass. */
     skip: (ids: string[]) => {
-      if (busy.current || ids.length === 0) return;
+      if (ids.length === 0) return;
       if (isTooSoon(ids.length > 1 ? 'set' : 'focus')) return;
       const text = `${images(ids.length)} skipped`;
       remember({ text, kept: [], rejected: [], before: current.current });
@@ -278,7 +283,7 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
     showNew: (isPinned: boolean) =>
       change((before, all) => showArrived(kind, before, all, isPinned)),
     undo,
-    canUndo: undoable.length > 0,
+    canUndo,
   };
 }
 

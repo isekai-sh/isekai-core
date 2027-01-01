@@ -290,6 +290,22 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
     );
   });
 
+  it('tells Home what goes out after a pause, not the times that it skips', async () => {
+    for (const id of ['a', 'b', 'c']) await addImage(id, { curatedAt: new Date() });
+    await addAutomation('hourly', [
+      { type: 'fixed_interval', intervalMinutes: 60, deviationsPerInterval: 1 },
+    ]);
+    await pause.pausePosting('artist', time(2, '09:00'));
+    const { items } = await forecast.nextComingItems('artist', 3);
+    expect(items).toHaveLength(3);
+    for (const item of items) {
+      expect(item).toMatchObject({ type: 'run', blocked: null });
+      expect(new Date((item as { at: string }).at).getTime()).toBeGreaterThanOrEqual(
+        time(2, '09:00').getTime()
+      );
+    }
+  });
+
   describe('/pause', () => {
     it('shows what it would do, pauses, and resumes with new times', async () => {
       await schedule('post', time(1, '08:00'));

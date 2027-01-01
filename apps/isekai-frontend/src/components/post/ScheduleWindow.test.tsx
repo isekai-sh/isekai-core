@@ -89,7 +89,7 @@ describe('ScheduleWindow', () => {
 
   it('takes the day from the calendar, also past midnight UTC', async () => {
     const { user, sent } = open(1);
-    await user.click(screen.getByRole('button', { name: 'Day: Today' }));
+    await user.click(screen.getByRole('button', { name: 'Day: Fri 1 Jan 2027' }));
     await user.click(await screen.findByRole('button', { name: /January 5th, 2027/ }));
     await type(user, time(), '0:15');
     await user.click(submit());
@@ -110,13 +110,33 @@ describe('ScheduleWindow', () => {
 
   it('starts with the time a post has, and does not call it taken', async () => {
     const { user, sent } = open(1, { mode: 'change', at: wib(3, '21:42') });
-    expect(screen.getByRole('button', { name: 'Day: Sun 3 Jan' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Day: Sun 3 Jan 2027' })).toBeInTheDocument();
     expect(time()).toHaveValue('21:42');
     await waitFor(() => expect(submit()).toBeEnabled());
     expect(screen.queryByText(/Another post/)).not.toBeInTheDocument();
     await type(user, time(), '2143');
     await user.click(submit());
     await waitFor(() => expect(sent()).toEqual([[{ id: 'p0', at: wib(3, '21:43') }]]));
+  });
+
+  it('has the time focused on a wide screen, so typing changes it at once', () => {
+    const narrow = window.matchMedia;
+    window.matchMedia = (query) => ({ ...narrow(query), matches: true });
+    open(1, { mode: 'change', at: wib(3, '21:42') });
+    expect(time()).toHaveFocus();
+    window.matchMedia = narrow;
+  });
+
+  it('shows which post is first, and turns the order around', async () => {
+    const { user, sent } = open(2);
+    const first = () => screen.getByText('First:', { exact: false });
+    expect(first()).toHaveTextContent(/First: Tomorrow 10:30, Post 0.*, Post 1$/);
+    await user.click(screen.getByRole('button', { name: 'Turn the order around' }));
+    expect(first()).toHaveTextContent(/First: Tomorrow 10:30, Post 1.*, Post 0$/);
+    await user.click(submit());
+    await waitFor(() =>
+      expect(sent()[0].map(({ id }: { id: string }) => id)).toEqual(['p1', 'p0'])
+    );
   });
 
   it('spreads posts over the days and names the first and the last', async () => {
