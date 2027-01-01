@@ -6,14 +6,14 @@
 
 Copy `.env.example` to `.env` next to the compose file. Besides the settings in the [README](../README.md#run-with-docker):
 
-| Variable                                                                     | Default             | Meaning                                                                                               |
-| ---------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------- |
-| `ISEKAI_VERSION`                                                             | none, required      | The release that all services run, such as `0.1.0-alpha.13`. Without it, Compose stops with an error. |
-| `ISEKAI_IMAGE_PREFIX`                                                        | `ghcr.io/isekai-sh` | Where the images come from.                                                                           |
-| `TZ`                                                                         | `UTC`               | The time zone of the instance.                                                                        |
-| `MCP_ALLOWED_HOSTS`                                                          | empty               | More names under which [agents](mcp.md#mcp_allowed_hosts) reach the API.                              |
-| `POSTGRES_BIND`, `REDIS_BIND`, `PUBLISHER_HEALTH_BIND`, `MINIO_CONSOLE_BIND` | `127.0.0.1`         | The address on which each of these ports answers.                                                     |
-| `POSTGRES_IMAGE`, `REDIS_IMAGE`, `MINIO_IMAGE`, `MINIO_MC_IMAGE`             | pinned in the file  | Other images for the data services.                                                                   |
+| Variable                                                                     | Default             | Meaning                                                                                      |
+| ---------------------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
+| `ISEKAI_VERSION`                                                             | none, required      | The release that all services run, such as `0.1.0`. Without it, Compose stops with an error. |
+| `ISEKAI_IMAGE_PREFIX`                                                        | `ghcr.io/isekai-sh` | Where the images come from.                                                                  |
+| `TZ`                                                                         | `UTC`               | The time zone of the instance.                                                               |
+| `MCP_ALLOWED_HOSTS`                                                          | empty               | More names under which [agents](mcp.md#mcp_allowed_hosts) reach the API.                     |
+| `POSTGRES_BIND`, `REDIS_BIND`, `PUBLISHER_HEALTH_BIND`, `MINIO_CONSOLE_BIND` | `127.0.0.1`         | The address on which each of these ports answers.                                            |
+| `POSTGRES_IMAGE`, `REDIS_IMAGE`, `MINIO_IMAGE`, `MINIO_MC_IMAGE`             | pinned in the file  | Other images for the data services.                                                          |
 
 A variable in the shell wins over `.env`. Check the result with `docker compose -f docker-compose.prod.yml config`.
 
@@ -84,7 +84,7 @@ It builds the three images from the current commit with the version in `package.
 To run them on another machine with the same processor type, copy them there. `--pull never` makes sure that Compose uses these and not the images of the registry:
 
 ```bash
-version=0.1.0-alpha.13
+version=0.1.0
 docker save ghcr.io/isekai-sh/isekai-{backend,frontend,publisher}:$version | gzip > isekai-$version.tar.gz
 # On the other machine
 gunzip -c isekai-$version.tar.gz | docker load
@@ -94,7 +94,7 @@ docker compose -f docker-compose.prod.yml up -d --wait --pull never
 ## Publish a release
 
 1. Set the new `version` in the root `package.json`. It is the only place.
-2. When the commit is on `main`, tag it with `v` and the version, such as `v0.1.0-alpha.13`, and push the tag.
+2. When the commit is on `main`, tag it with `v` and the version, such as `v0.1.0`, and push the tag.
 
 The tag starts the workflow [Docker](../.github/workflows/docker-publish.yml). It stops if the tag is not the version in `package.json`. Otherwise it builds the three images for amd64 and arm64 and pushes them to `ghcr.io` with the version and `latest`, for a stable version also with `major.minor` and `major`. It deploys nothing, and it makes no GitHub release. Publishing a release for the tag starts no second build. The workflow [CI](../.github/workflows/ci.yml), with the tests, runs for pushes to `main` and for pull requests, not for tags.
 
