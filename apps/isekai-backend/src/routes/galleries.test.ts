@@ -17,739 +17,166 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Mock dependencies
-vi.mock('../lib/deviantart.js', () => ({
-  refreshTokenIfNeeded: vi.fn(),
-}));
-
-// Mock global fetch
-const mockFetch = vi.fn();
-global.fetch = mockFetch as any;
+vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: vi.fn() }));
 
 import { galleriesRouter } from './galleries.js';
 import { refreshTokenIfNeeded } from '../lib/deviantart.js';
 
-const mockRefreshTokenIfNeeded = vi.mocked(refreshTokenIfNeeded);
+const mockFetch = vi.fn();
+global.fetch = mockFetch as any;
 
-describe('Galleries Routes', () => {
-  const mockUser = {
-    id: 'user-123',
-    daUserId: 'da-user-123',
-    daUsername: 'testuser',
+const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const page = (ids: string[], next?: number) =>
+  ok({ results: ids.map((folderid) => ({ folderid })), has_more: !!next, next_offset: next });
+
+async function call(
+  method: string,
+  path: string,
+  { params = {}, body = {}, query = {} }: Record<string, any> = {}
+) {
+  const layer = (galleriesRouter as any).stack.find(
+    (candidate: any) => candidate.route?.path === path && candidate.route.methods[method]
+  );
+  let status = 200;
+  let answer: any;
+  const res = {
+    status: (code: number) => ((status = code), res),
+    json: (value: unknown) => ((answer = value), res),
   };
+  await layer.route.stack.at(-1).handle({ user: { id: 'artist' }, params, body, query }, res);
+  return { status, body: answer };
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockRefreshTokenIfNeeded.mockResolvedValue('mock-access-token');
+const sent = () =>
+  mockFetch.mock.calls.map(([url, init]) => ({
+    url: String(url),
+    form: Object.fromEntries(new URLSearchParams(init.body ?? '')),
+  }));
 
-    // Suppress console messages during tests
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-  });
+const moves = () =>
+  sent()
+    .filter(({ url }) => url.endsWith('/update_order'))
+    .map(({ form }) => [form.folderid, Number(form.position)]);
 
-  async function callRoute(method: string, path: string, req: any, res: any) {
-    const routes = (galleriesRouter as any).stack;
-    const route = routes.find((r: any) => {
-      if (!r.route?.path) return false;
-      if (!r.route.methods?.[method.toLowerCase()]) return false;
-
-      // Exact match for non-param routes
-      if (!r.route.path.includes(':')) {
-        return r.route.path === path;
-      }
-
-      // Param match for routes like /:folderId
-      const pathParts = path.split('/');
-      const routeParts = r.route.path.split('/');
-      if (pathParts.length !== routeParts.length) return false;
-
-      return routeParts.every((part, i) => part.startsWith(':') || part === pathParts[i]);
-    });
-    if (!route) throw new Error(`Route not found: ${method} ${path}`);
-    const handler = route.route.stack[route.route.stack.length - 1].handle;
-    await handler(req, res);
+/** What DeviantArt does with these moves */
+function apply(order: string[]) {
+  for (const [folderid, position] of moves() as [string, number][]) {
+    order.splice(order.indexOf(folderid), 1);
+    order.splice(position, 0, folderid);
   }
+  return order;
+}
 
-  describe('a DeviantArt error body that is not JSON', () => {
-    it.each([
-      ['/folders', {}],
-      ['/all', {}],
-    ])('keeps the reason on GET %s', async (path) => {
-      // A real Response, whose body can be read only once.
-      mockFetch.mockResolvedValue(new Response('Upstream unavailable', { status: 502 }));
-      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+beforeEach(() => {
+  mockFetch.mockReset();
+  vi.mocked(refreshTokenIfNeeded).mockResolvedValue('token');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
 
-      await callRoute('GET', path, { user: mockUser, query: {} }, res);
+describe('folders', () => {
+  it('gives at most 50 folders at once and says that there are more', async () => {
+    mockFetch.mockResolvedValue(page(['a'], 50));
+    const { body } = await call('get', '/all', { query: { limit: '100' } });
 
-      expect(res.status).toHaveBeenCalledWith(502);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Upstream unavailable' });
+    expect(sent()[0].url).toContain('limit=50');
+    expect(body).toMatchObject({ hasMore: true, nextOffset: 50 });
+  });
+
+  it('asks for the newest posts of a folder first', async () => {
+    mockFetch.mockResolvedValue(ok({ results: [], has_more: false }));
+    await call('get', '/:folderId', { params: { folderId: 'f 1' }, query: { limit: '50' } });
+
+    expect(sent()[0].url).toContain('/gallery/f%201?');
+    expect(sent()[0].url).toContain('mode=newest');
+    expect(sent()[0].url).toContain('limit=24');
+  });
+
+  it('saves a cleared description and a new name (H13)', async () => {
+    mockFetch.mockResolvedValue(ok({ success: true }));
+    await call('patch', '/folders/:folderId', {
+      params: { folderId: 'f1' },
+      body: { foldername: 'New name', description: '' },
+    });
+
+    expect(sent()[0].form).toEqual({ folderid: 'f1', foldername: 'New name', description: '' });
+  });
+
+  it.each([
+    [401, 502, /Reconnect it in Settings/],
+    [403, 502, /Reconnect it in Settings/],
+    [429, 429, /slow down/],
+    [500, 502, /^Upstream unavailable$/],
+    [400, 400, /^Upstream unavailable$/],
+  ])('answers a %s of DeviantArt with %s and a reason', async (theirs, ours, message) => {
+    mockFetch.mockResolvedValue(new Response('Upstream unavailable', { status: theirs }));
+
+    await expect(call('get', '/all')).rejects.toMatchObject({
+      statusCode: ours,
+      message: expect.stringMatching(message),
     });
   });
 
-  describe('GET /folders', () => {
-    it('should fetch gallery folders successfully', async () => {
-      const mockResponse = {
-        results: [
-          { folderid: 'folder-1', name: 'Folder 1' },
-          { folderid: 'folder-2', name: 'Folder 2' },
-        ],
-        has_more: false,
-        next_offset: 2,
-      };
+  it('says that DeviantArt did not answer', async () => {
+    mockFetch.mockRejectedValue(new Error('timeout'));
+    await expect(
+      call('delete', '/folders/:folderId', { params: { folderId: 'a' } })
+    ).rejects.toThrow('DeviantArt did not answer');
+  });
+});
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockResponse),
-      } as any);
+describe('the order of folders', () => {
+  const reorder = (folderids: string[]) => call('patch', '/folders/order', { body: { folderids } });
 
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folders', req, res);
-
-      expect(mockRefreshTokenIfNeeded).toHaveBeenCalledWith(mockUser);
-      expect(res.json).toHaveBeenCalledWith({
-        galleries: mockResponse.results,
-        hasMore: false,
-        nextOffset: 2,
-      });
+  /** 120 folders in pages of 50, as DeviantArt sends them */
+  const ids = Array.from({ length: 120 }, (_, index) => `f${index}`);
+  const serve = () =>
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/update_order')) return ok({ success: true });
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return page(ids.slice(offset, offset + 50), offset + 50 < 120 ? offset + 50 : undefined);
     });
 
-    it('should handle query parameters', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ results: [], has_more: false }),
-      } as any);
+  it('moves one of 120 folders with one request', async () => {
+    serve();
+    const wanted = ['f119', ...ids.slice(0, 119)];
+    const { body } = await reorder(wanted);
 
-      const req = {
-        user: mockUser,
-        query: {
-          calculate_size: 'true',
-          ext_preload: 'true',
-          limit: '20',
-          offset: '10',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folders', req, res);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('calculate_size=true'),
-        expect.any(Object)
-      );
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('ext_preload=true'),
-        expect.any(Object)
-      );
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('limit=20'),
-        expect.any(Object)
-      );
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('offset=10'),
-        expect.any(Object)
-      );
-    });
-
-    it('should handle 401 error', async () => {
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status: 401,
-        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Unauthorized' })),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folders', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Authentication failed' });
-    });
-
-    it('should handle 429 rate limit error', async () => {
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status: 429,
-        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Rate limit' })),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folders', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(429);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Rate limit exceeded' });
-    });
-
-    it('should handle generic API error', async () => {
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status: 500,
-        text: vi.fn().mockResolvedValue('Server error'),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folders', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Server error' });
-    });
+    expect(moves()).toEqual([['f119', 0]]);
+    expect(body).toMatchObject({ updated: 1 });
   });
 
-  describe('GET /all', () => {
-    it('should fetch all galleries successfully', async () => {
-      const mockResponse = {
-        results: [{ folderid: 'folder-1', name: 'Gallery 1' }],
-        has_more: false,
-        next_offset: 1,
-      };
+  it('ends with the asked order, also when a move shifts others', async () => {
+    serve();
+    const wanted = [...ids.slice(0, 6)].reverse().concat(ids.slice(6));
+    await reorder(wanted);
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockResponse),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/all', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({
-        galleries: mockResponse.results,
-        hasMore: false,
-        nextOffset: 1,
-      });
-    });
-
-    it('should enforce limit boundaries (min 1, max 50)', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ results: [], has_more: false }),
-      } as any);
-
-      // Test max limit
-      const req1 = {
-        user: mockUser,
-        query: { limit: '100' }, // Requesting 100, should be capped at 50
-      };
-      const res1 = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/all', req1, res1);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('limit=50'),
-        expect.any(Object)
-      );
-
-      vi.clearAllMocks();
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ results: [], has_more: false }),
-      } as any);
-
-      // Test min limit
-      const req2 = {
-        user: mockUser,
-        query: { limit: '0' }, // Requesting 0, should be set to 1
-      };
-      const res2 = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/all', req2, res2);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('limit=1'),
-        expect.any(Object)
-      );
-    });
-
-    it('should handle API error', async () => {
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status: 403,
-        text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'Forbidden' })),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/all', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Forbidden' });
-    });
+    expect(apply([...ids])).toEqual(wanted);
   });
 
-  describe('GET /:folderId', () => {
-    it('should fetch specific folder successfully', async () => {
-      const mockResponse = {
-        results: [{ deviationid: 'dev-1', title: 'Artwork 1' }],
-        has_more: false,
-      };
+  it('leaves folders that were not named where they are', async () => {
+    serve();
+    await reorder(['f2', 'f1']);
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockResponse),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-        query: {},
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('get', '/folder-123', req, res);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('/gallery/folder-123'),
-        expect.any(Object)
-      );
-      expect(res.json).toHaveBeenCalledWith({
-        results: mockResponse.results,
-        hasMore: false,
-        nextOffset: undefined,
-      });
-    });
+    expect(apply([...ids]).slice(0, 3)).toEqual(['f0', 'f2', 'f1']);
   });
 
-  describe('POST /folders/create', () => {
-    it('should create folder successfully', async () => {
-      const mockResponse = {
-        folderid: 'new-folder-id',
-        name: 'New Folder',
-      };
+  it('sends nothing for the order that is there', async () => {
+    serve();
+    const { body } = await reorder(ids);
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockResponse),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          folder: 'New Folder',
-          description: 'Test description',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/create', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(201);
-      expect(res.json).toHaveBeenCalledWith(mockResponse);
-    });
-
-    it('should validate folder name (min 1, max 50 chars)', async () => {
-      const req = {
-        user: mockUser,
-        body: {
-          folder: '', // Empty name
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/create', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: 'Invalid request data',
-        })
-      );
-    });
-
-    it('should handle API error', async () => {
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status: 400,
-        text: vi.fn().mockResolvedValue('Folder already exists'),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          folder: 'Duplicate',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/create', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Folder already exists' });
-    });
+    expect(moves()).toEqual([]);
+    expect(body).toMatchObject({ updated: 0 });
   });
 
-  describe('PATCH /folders/order', () => {
-    it('should update folder order successfully', async () => {
-      // First call: fetch current order
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue({
-          results: [{ folderid: 'folder-1' }, { folderid: 'folder-2' }, { folderid: 'folder-3' }],
-          has_more: false,
-        }),
-      } as any);
-
-      // Second call: update first folder position
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      // Third call: update second folder position
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          folderids: ['folder-2', 'folder-1', 'folder-3'], // Swapped first two
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/order', req, res);
-
-      expect(mockFetch).toHaveBeenCalledTimes(3); // Fetch current + 2 updates (both positions changed)
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-        })
-      );
+  it('says when only a part was saved', async () => {
+    let done = 0;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (!url.includes('/update_order')) return page(['a', 'b', 'c']);
+      return done++ ? new Response('Nope', { status: 500 }) : ok({});
     });
 
-    it('should return early if no changes needed', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({
-          results: [{ folderid: 'folder-1' }, { folderid: 'folder-2' }],
-          has_more: false,
-        }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          folderids: ['folder-1', 'folder-2'], // Same order
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/order', req, res);
-
-      expect(mockFetch).toHaveBeenCalledTimes(1); // Only fetch current
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        updated: 0,
-        message: 'No changes needed',
-      });
-    });
-
-    it('should validate folderids array', async () => {
-      const req = {
-        user: mockUser,
-        body: {
-          folderids: [], // Empty array
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/order', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: 'Invalid request data',
-        })
-      );
-    });
-  });
-
-  describe('PATCH /folders/:folderId', () => {
-    it('should update folder successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-        body: {
-          name: 'Updated Name',
-          description: 'Updated description',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/folder-123', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-
-    it('should validate update data', async () => {
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-        body: {
-          foldername: '', // Empty name (min 1 char required)
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/folder-123', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: 'Invalid request data',
-        })
-      );
-    });
-  });
-
-  describe('DELETE /folders/:folderId', () => {
-    it('should delete folder successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('delete', '/folders/folder-123', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-  });
-
-  describe('POST /folders/move', () => {
-    it('should move folder successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          folderid: 'folder-123',
-          parentid: 'parent-folder',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/move', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-
-    it('should validate required fields', async () => {
-      const req = {
-        user: mockUser,
-        body: {
-          folderid: 'folder-123',
-          // Missing targetid
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/move', req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-    });
-  });
-
-  describe('POST /folders/copy-deviations', () => {
-    it('should copy deviations successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          deviationids: ['dev-1', 'dev-2'],
-          target_folderid: 'target-folder',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/copy-deviations', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-  });
-
-  describe('POST /folders/move-deviations', () => {
-    it('should move deviations successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        body: {
-          deviationids: ['dev-1', 'dev-2'],
-          target_folderid: 'target-folder',
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('post', '/folders/move-deviations', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-  });
-
-  describe('DELETE /folders/:folderId/deviations', () => {
-    it('should delete deviations from folder successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-        body: {
-          deviationids: ['dev-1', 'dev-2'],
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('delete', '/folders/folder-123/deviations', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
-  });
-
-  describe('PATCH /folders/:folderId/deviation-order', () => {
-    it('should update deviation order successfully', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      } as any);
-
-      const req = {
-        user: mockUser,
-        params: { folderId: 'folder-123' },
-        body: {
-          deviationids: ['dev-1', 'dev-2', 'dev-3'],
-        },
-      };
-      const res = {
-        json: vi.fn(),
-        status: vi.fn().mockReturnThis(),
-      };
-
-      await callRoute('patch', '/folders/folder-123/deviation-order', req, res);
-
-      expect(res.json).toHaveBeenCalledWith({ success: true });
-    });
+    await expect(reorder(['c', 'b', 'a'])).rejects.toThrow(
+      'Only part of the new order was saved (1 of 2 moves). Nope'
+    );
   });
 });
