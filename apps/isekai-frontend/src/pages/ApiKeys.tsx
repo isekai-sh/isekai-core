@@ -156,7 +156,8 @@ export function ApiKeys() {
           <div>
             <h1 className="text-3xl font-bold">API Keys</h1>
             <p className="text-muted-foreground mt-1">
-              Manage API keys for ComfyUI integration ({activeKeys.length} active)
+              Manage API keys for ComfyUI integration
+              {data && ` (${activeKeys.length} active)`}
             </p>
           </div>
           <Button onClick={() => setShowCreateDialog(true)}>
