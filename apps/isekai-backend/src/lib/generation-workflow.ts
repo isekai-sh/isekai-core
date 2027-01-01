@@ -99,8 +99,13 @@ export function normalizeComfyBaseUrl(value: string): string {
   if (url.username || url.password) {
     throw new Error('Put ComfyUI authentication in a private reverse proxy, not in the URL');
   }
-  if (url.search || url.hash) {
+  // An empty one has no search or hash but stays in the address, and would swallow the path
+  if (/[?#]/.test(url.href)) {
     throw new Error('ComfyUI URL cannot contain a query string or fragment');
+  }
+  // Link-local: no ComfyUI is there, but cloud servers answer with their own credentials
+  if (/^(169\.254\.|\[fe[89ab]|\[::ffff:a9fe:)/.test(url.hostname)) {
+    throw new Error('This address cannot be a ComfyUI server');
   }
 
   return url.toString().replace(/\/$/, '');

@@ -231,7 +231,8 @@ describe('ComfyUI server pool', () => {
 
     expect(fetchMock).toHaveBeenLastCalledWith(
       'http://gpu.local:8188/prompt',
-      expect.objectContaining({ method: 'POST' })
+      // To another address it would take the workflow with its keys along
+      expect.objectContaining({ method: 'POST', redirect: 'manual' })
     );
     expect(tx.generationRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'submitted' }) })

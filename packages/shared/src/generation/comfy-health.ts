@@ -46,7 +46,14 @@ export async function readComfyJson(
   timeoutMs = ANSWER_TIMEOUT_MS
 ): Promise<unknown> {
   try {
-    const response = await fetch(`${baseUrl}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+    // A redirect could lead this server to any address, such as another service beside it
+    const response = await fetch(`${baseUrl}${path}`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      throw new ComfyUnreachableError('This address leads to another one. Enter that one instead');
+    }
     if (!response.ok) throw new ComfyUnreachableError(`ComfyUI returned HTTP ${response.status}`);
     return await response.json();
   } catch (error) {

@@ -189,6 +189,7 @@ describe('generation routes', () => {
       where: { id: 'connection-1', userId: 'user-1' },
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
     const body = (response.json as any).mock.calls[0][0];
     expect(body.report).toMatchObject({
       connectionId: 'connection-1',
@@ -329,6 +330,24 @@ describe('generation routes', () => {
       cooldownMinutes: 7,
     });
     expect(response.status).toHaveBeenCalledWith(201);
+  });
+
+  it('refuses a number of images that would fill the memory', async () => {
+    const call = (path: string, body: object) =>
+      callRoute(
+        'POST',
+        path,
+        createMockRequest({ user: { id: 'user-1' } as any, params: { id: 'recipe-1' }, body }),
+        createMockResponse()
+      );
+    (prisma.generationRecipe.findFirst as any).mockResolvedValue({
+      id: 'recipe-1',
+      connection: { enabled: true, unreachableSince: null },
+    });
+    await expect(call('/recipes/:id/run', { quantity: 10_001 })).rejects.toThrow('10000');
+    for (const field of ['scheduledQuantity', 'targetStock']) {
+      await expect(call('/recipes', { ...baseRecipeInput, [field]: 1e9 })).rejects.toThrow('10000');
+    }
   });
 
   it('creates immutable run snapshots for manual generation', async () => {
@@ -516,6 +535,7 @@ describe('generation routes', () => {
     await callRoute('GET', '/runs/:id/report', request, response);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       `http://10.0.0.5:8188/history/${promptId}`,

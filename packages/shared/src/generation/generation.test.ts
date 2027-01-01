@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ComfyUnreachableError, comfyPromptIdFor, readComfyJson } from './index.js';
 
@@ -36,6 +38,25 @@ describe('readComfyJson', () => {
     ).toBe('No route to the server (EHOSTUNREACH)');
     const timeout = Object.assign(new Error('aborted'), { name: 'TimeoutError' });
     expect(await reasonFor(async () => Promise.reject(timeout))).toBe('No answer within 5 seconds');
+  });
+
+  it('does not follow the server to another address', async () => {
+    const asked: (string | undefined)[] = [];
+    const server = createServer(({ url }, response) => {
+      asked.push(url);
+      if (url === '/secret') return response.end('{"secret":true}');
+      return response.writeHead(307, { Location: '/secret' }).end();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      const { port } = server.address() as AddressInfo;
+      await expect(readComfyJson(`http://127.0.0.1:${port}`, '/queue')).rejects.toThrow(
+        'leads to another one'
+      );
+      expect(asked).toEqual(['/queue']);
+    } finally {
+      server.close();
+    }
   });
 
   it('does not take the page of a proxy for an answer', async () => {
