@@ -21,6 +21,7 @@
 2. Stuck Job Recovery (every 5 minutes)
 3. Past-Due Recovery (every 10 minutes)
 4. Lock Cleanup (every 30 minutes)
+5. Storage Deletions (every 30 seconds)
 
 ---
 
@@ -464,6 +465,32 @@ Not time-critical. Stale locks are rare (only on crashes). 30-minute cleanup is 
 
 **Database Performance:**
 Query uses index on `executionLockId` + `executionLockedAt` for fast lookups.
+
+---
+
+## Storage Deletions
+
+**File:** `apps/isekai-publisher/src/jobs/storage-deletions.ts`
+
+**Purpose:** Delete stored objects that no record needs anymore. This job is the only code that
+deletes from storage.
+
+**Rule:** No failure may lose an image whose record survives. So code that removes file records never
+calls the storage service. It uses `deletePosts`, `deleteFiles` or `queueStorageDeletions` from
+`@isekai/shared/storage`, which write rows to `storage_deletions` in the same transaction. This job
+deletes the objects once that has committed.
+
+- A key that a file still uses is skipped, and so are thumbnails of an image that is still used.
+- A missing object counts as deleted.
+- Failures wait 1, 2, 4 ... minutes, at most 6 hours, and are never given up.
+- A worker claims a row by moving `next_attempt_at`, so two workers never delete the same row.
+- If all of 10 rows fail, storage is probably down and the rest waits for the next run.
+- Rows that failed 6 times or more are logged every hour. Metrics:
+  `publisher_storage_deletions_pending` and `publisher_storage_deletions_failing`.
+
+**New uploads** use the same table the other way around: `reserveUpload` before the upload,
+`claimUpload` in the transaction that saves the file. An upload that is never claimed is deleted once
+its time is over.
 
 ---
 

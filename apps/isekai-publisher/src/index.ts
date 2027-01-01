@@ -30,6 +30,11 @@ import { startStashRefresh } from './jobs/stash-refresh.js';
 import { startAutoScheduler } from './jobs/auto-scheduler.js';
 import { startTrashSweeper } from './jobs/trash-sweeper.js';
 import { startGenerationScheduler } from './jobs/generation-scheduler.js';
+import {
+  countStorageDeletions,
+  startStorageDeletions,
+  stopStorageDeletions,
+} from './jobs/storage-deletions.js';
 import { env } from './lib/env.js';
 
 const HEALTH_CHECK_PORT = env.HEALTH_CHECK_PORT;
@@ -109,6 +114,7 @@ async function startHealthCheckServer() {
     try {
       // Active jobs count not available via Worker API
       const activeJobsCount = 0;
+      const deletions = await countStorageDeletions().catch(() => ({ pending: NaN, failing: NaN }));
 
       res.set('Content-Type', 'text/plain');
       res.send(
@@ -120,6 +126,14 @@ publisher_active_jobs ${activeJobsCount}
 # HELP publisher_uptime_seconds Uptime of the publisher service in seconds
 # TYPE publisher_uptime_seconds counter
 publisher_uptime_seconds ${Math.floor(process.uptime())}
+
+# HELP publisher_storage_deletions_pending Stored objects waiting to be deleted
+# TYPE publisher_storage_deletions_pending gauge
+publisher_storage_deletions_pending ${deletions.pending}
+
+# HELP publisher_storage_deletions_failing Stored objects that could not be deleted several times
+# TYPE publisher_storage_deletions_failing gauge
+publisher_storage_deletions_failing ${deletions.failing}
 `.trim()
       );
     } catch (error: any) {
@@ -145,6 +159,7 @@ async function gracefulShutdown(signal: string) {
     await storageCleanupWorker.pause();
     await trashPurgeWorker.pause();
     await generationWorker.pause();
+    await stopStorageDeletions();
 
     // Wait for active jobs to complete (with timeout)
     console.log('[Publisher] Waiting for active jobs to complete (max 30s)...');
@@ -216,6 +231,7 @@ async function startPublisher() {
     startAutoScheduler();
     startTrashSweeper();
     startGenerationScheduler();
+    startStorageDeletions();
 
     console.log(`Publisher ready (${env.NODE_ENV})`);
   } catch (error) {
