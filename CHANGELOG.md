@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Check your settings before upgrading.** On/off settings set to `false` or `0` now really mean off. Before, any non-empty text, including `false`, turned them on. This affects `TEAM_INVITES_ENABLED`, `WHITELABEL_ENABLED`, `S3_FORCE_PATH_STYLE`, `HEALTH_CHECK_ENABLED`, `CACHE_ENABLED`, `RATE_LIMITER_ENABLED`, `METRICS_ENABLED`, `DISABLE_RATE_LIMIT` and `ENABLE_ALERTS`. An install that relied on the old behaviour will change.
+- **Check your settings before upgrading.** On/off settings set to `false` or `0` now really mean off. The clearest differences: `TEAM_INVITES_ENABLED=false` no longer allows anyone to join, `WHITELABEL_ENABLED=false` no longer turns whitelabeling on, and `HEALTH_CHECK_ENABLED=false` now turns the publisher's health server off, so a health check that depends on it will fail.
+- `1` and `TRUE` now turn on `S3_FORCE_PATH_STYLE`, `DISABLE_RATE_LIMIT` and `ENABLE_ALERTS`, which only reacted to `true` before.
 - These settings accept only `true`, `false`, `1` and `0`, in any case. An empty value means the default. Any other value, such as `yes`, now stops startup with a message naming the setting.
 
 ## [0.1.0-alpha.8] - 2026-01-09
