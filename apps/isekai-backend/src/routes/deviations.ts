@@ -194,6 +194,14 @@ router.patch('/:id', async (req, res) => {
 
   const data = createDeviationSchema.partial().parse(req.body);
 
+  // A date on a post that is not scheduled would block it from ever being scheduled.
+  if (data.scheduledAt !== undefined && deviation.status !== 'scheduled') {
+    throw new AppError(
+      400,
+      'This post is not scheduled, so its date cannot be changed here. Schedule it with the date instead.'
+    );
+  }
+
   const updateData: any = { ...data, updatedAt: new Date() };
   if (data.scheduledAt) {
     updateData.scheduledAt = new Date(data.scheduledAt);

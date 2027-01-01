@@ -48,6 +48,7 @@ export function DraftTableRow({ draft, isSelected, onSelect }: DraftTableRowProp
   const [tags, setTags] = useState<string[]>(draft.tags || []);
   const [description, setDescription] = useState(draft.description || '');
   const [galleryIds, setGalleryIds] = useState<string[]>(draft.galleryIds || []);
+  // Only sent with Schedule. A draft has no date on the server.
   const [scheduledDate, setScheduledDate] = useState<Date | undefined>(undefined);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [descOpen, setDescOpen] = useState(false);
@@ -166,8 +167,7 @@ export function DraftTableRow({ draft, isSelected, onSelect }: DraftTableRowProp
     setTags(draft.tags || []);
     setDescription(draft.description || '');
     setGalleryIds(draft.galleryIds || []);
-    setScheduledDate(draft.scheduledAt ? new Date(draft.scheduledAt) : undefined);
-  }, [draft.tags, draft.description, draft.galleryIds, draft.scheduledAt]);
+  }, [draft.tags, draft.description, draft.galleryIds]);
 
   // Handle ESC key to close lightbox and prevent body scroll
   useEffect(() => {
@@ -386,16 +386,7 @@ export function DraftTableRow({ draft, isSelected, onSelect }: DraftTableRowProp
             </button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-3" align="start">
-            <DateTimePicker
-              date={scheduledDate}
-              setDate={(date) => {
-                setScheduledDate(date);
-                if (date) {
-                  updateMutation.mutate({ scheduledAt: date.toISOString() });
-                }
-              }}
-              label="Schedule"
-            />
+            <DateTimePicker date={scheduledDate} setDate={setScheduledDate} label="Schedule" />
           </PopoverContent>
         </Popover>
       </TableCell>

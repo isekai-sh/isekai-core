@@ -234,12 +234,22 @@ describe('Draft', () => {
       vi.mocked(deviations.update).mockResolvedValue({ id: '1' } as any);
     });
 
-    it.fails('C1: should save a picked date', async () => {
+    // The API refuses a date on a draft, so picking one must only be remembered
+    // until Schedule Selected sends it. Today picking also starts a mutation that
+    // fails with an error toast.
+    it.fails('C1: should keep a picked date for Schedule Selected', async () => {
+      vi.mocked(deviations.batchSchedule).mockResolvedValue({} as any);
       const user = await renderWithSelection();
 
       await user.click(screen.getByRole('button', { name: 'Pick date' }));
+      await user.click(screen.getByRole('button', { name: 'Schedule Selected' }));
 
-      await expectUpdate({ scheduledAt: '2030-01-01T10:00:00.000Z' });
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Scheduled' }))
+      );
+      expect(deviations.batchSchedule).toHaveBeenCalledWith(['1'], '2030-01-01T10:00:00.000Z');
+      expect(deviations.update).not.toHaveBeenCalled();
+      expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' }));
     });
 
     it.fails('C1: should assign folders', async () => {

@@ -435,6 +435,38 @@ describe('Deviations Routes', () => {
 
       expect(res.status).toHaveBeenCalledWith(404);
     });
+
+    const patchDate = async (status: string) => {
+      mockPrisma.deviation.findFirst.mockResolvedValue({ ...mockDeviation, status } as any);
+      mockPrisma.deviation.update.mockResolvedValue({ ...mockDeviation, status } as any);
+      const req = {
+        user: mockUser,
+        params: { id: mockDeviation.id },
+        body: { scheduledAt: '2030-01-01T10:00:00.000Z' },
+      };
+      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+      await callRoute('patch', `/${mockDeviation.id}`, req, res);
+      return res;
+    };
+
+    it.each(['draft', 'review', 'failed', 'trashed'])(
+      'refuses a date on a %s post, which would block it from being scheduled',
+      async (status) => {
+        const res = await patchDate(status);
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(mockPrisma.deviation.update).not.toHaveBeenCalled();
+      }
+    );
+
+    it('still changes the date of a scheduled post', async () => {
+      await patchDate('scheduled');
+
+      expect(mockPrisma.deviation.update).toHaveBeenCalledWith({
+        where: { id: mockDeviation.id },
+        data: expect.objectContaining({ scheduledAt: new Date('2030-01-01T10:00:00.000Z') }),
+      });
+    });
   });
 
   describe('when the queue is down', () => {
