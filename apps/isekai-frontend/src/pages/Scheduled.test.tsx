@@ -195,6 +195,21 @@ describe('Scheduled', () => {
     expect(screen.getByText(badge)).toBeInTheDocument();
   });
 
+  it('shows a post while it is being published, without offering actions for it', async () => {
+    const user = await renderScheduled([
+      createMockScheduledDeviation('1'),
+      createMockScheduledDeviation('2', { status: 'publishing' as Deviation['status'] }),
+    ]);
+
+    expect(screen.getByText('Publishing')).toBeInTheDocument();
+    expect(deviations.list).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'scheduled,uploading,publishing' })
+    );
+    await user.click(screen.getAllByRole('checkbox')[0]);
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')[2]).toBeDisabled();
+  });
+
   it('should navigate to drafts', async () => {
     listReturns([]);
     const user = userEvent.setup();

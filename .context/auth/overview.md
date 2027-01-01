@@ -211,73 +211,13 @@ if (user.tokenExpiresAt < expiresIn5Min) {
 
 **Storage:** Encrypted in database
 
-**Proactive Maintenance:**
+**Proactive Maintenance:** `apps/isekai-publisher/src/queues/token-maintenance.ts` refreshes the
+tokens of accounts with enabled automations or scheduled posts every 10 minutes when they are about
+to expire, and once a day those of every account whose refresh token expires within 60 days.
 
-Token maintenance job (in publisher service) runs every 6 hours:
-
-```typescript
-// Find users with tokens expiring in 7+ days
-const users = await prisma.user.findMany({
-  where: {
-    refreshTokenExpiresAt: {
-      gte: new Date(),
-      lte: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    },
-    refreshTokenWarningEmailSent: false,
-  },
-});
-
-for (const user of users) {
-  // Try to refresh
-  try {
-    const newTokens = await refreshAccessToken(user.refreshToken);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        accessToken: encrypt(newTokens.access_token),
-        refreshToken: encrypt(newTokens.refresh_token),
-        tokenExpiresAt: new Date(Date.now() + newTokens.expires_in * 1000),
-        refreshTokenExpiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
-        refreshTokenWarningEmailSent: false,
-        refreshTokenExpiredEmailSent: false,
-      },
-    });
-  } catch (error) {
-    // Send warning email
-    await sendRefreshTokenWarningEmail(user);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { refreshTokenWarningEmailSent: true },
-    });
-  }
-}
-```
-
-**Email Warnings:**
-
-- **7 days before expiry:** Warning email sent
-- **1 day before expiry:** Urgent email sent
-- **On expiry:** All scheduled posts paused, user must re-login
-
-**Expiration Handling:**
-
-When publishing job detects expired refresh token:
-
-```typescript
-if (error.code === 'REFRESH_TOKEN_EXPIRED') {
-  // Pause ALL scheduled posts for this user
-  await prisma.deviation.updateMany({
-    where: { userId, status: 'scheduled' },
-    data: {
-      status: 'draft',
-      errorMessage: 'DeviantArt authentication expired. Please re-connect your account.',
-    },
-  });
-
-  // Send notification email
-  await sendRefreshTokenExpiredJobNotification(user, deviation.title);
-}
-```
+**Expiration Handling:** The account needs a reconnect. The banner in the app
+(`AuthHealthBanner`) says so; no email is sent. Scheduled posts stay scheduled and are queued again
+after the reconnect.
 
 ---
 

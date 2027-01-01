@@ -18,7 +18,6 @@
 import { Router } from 'express';
 import { RedisClientManager } from '../lib/redis-client.js';
 import { CacheStats } from '../lib/cache-stats.js';
-import { CircuitBreaker } from '../lib/circuit-breaker.js';
 
 const router = Router();
 
@@ -40,12 +39,6 @@ router.get('/', async (req, res) => {
     // Get cache statistics
     const cacheStats = CacheStats.getDetailedStats();
 
-    // Get circuit breaker statuses
-    const circuitStatuses = CircuitBreaker.getAllStatuses();
-    const openCircuits = Object.values(circuitStatuses).filter(
-      (status) => status.state === 'OPEN'
-    ).length;
-
     // Determine overall health status
     let status = 'healthy';
     const issues: string[] = [];
@@ -58,11 +51,6 @@ router.get('/', async (req, res) => {
     if (redisLatency && redisLatency > 100) {
       status = 'degraded';
       issues.push(`Redis latency high (${redisLatency}ms)`);
-    }
-
-    if (openCircuits > 0) {
-      status = 'degraded';
-      issues.push(`${openCircuits} circuit breaker(s) open`);
     }
 
     // Response
@@ -84,10 +72,6 @@ router.get('/', async (req, res) => {
         staleServes: cacheStats.overall.staleServes,
         rateLimitErrors: cacheStats.overall.rateLimitErrors,
         coalescedRequests: cacheStats.coalescedRequests,
-      },
-      circuitBreaker: {
-        enabled: CircuitBreaker.isEnabled(),
-        openCircuits,
       },
     });
   } catch (error) {

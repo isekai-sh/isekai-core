@@ -21,19 +21,8 @@
 - **Refresh Token:** 90 days expiry, used to get new access tokens
 - **Proactive Refresh:** Token maintenance job refreshes 7 days before expiry
 
-**Email Warnings (v0.1.0-alpha.1+):**
-
-```typescript
-if (daysUntilExpiry <= 7 && !user.refreshTokenWarningEmailSent) {
-  await sendEmail('Token expiring in 7 days');
-  await updateUser({ refreshTokenWarningEmailSent: true });
-}
-
-if (daysUntilExpiry <= 1 && !user.refreshTokenExpiredEmailSent) {
-  await sendEmail('URGENT: Token expiring in 1 day');
-  await updateUser({ refreshTokenExpiredEmailSent: true });
-}
-```
+`refreshTokenWarningEmailSent` and `refreshTokenExpiredEmailSent` are left over from the removed
+reconnect emails. Nothing reads or writes them.
 
 **Timezone Field:**
 Used for automation scheduling - converts user's local time to UTC for `actualPublishAt`.
@@ -52,7 +41,7 @@ Used for automation scheduling - converts user's local time to UTC for `actualPu
 4. **uploading** → Publisher worker uploads files to DeviantArt
 5. **publishing** → Publisher submits metadata to DeviantArt API
 6. **published** → Successfully posted (stores `deviationId`, `deviationUrl`)
-7. **failed** → Error occurred (stores `errorMessage`, can retry)
+7. **failed** → Could not be published (stores `errorMessage` and `failedAt`), waits for the artist
 
 **Execution Lock Pattern (CRITICAL):**
 

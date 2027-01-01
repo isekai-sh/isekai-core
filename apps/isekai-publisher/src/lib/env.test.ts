@@ -140,18 +140,12 @@ describe('env validation', () => {
       expect(result.RATE_LIMITER_JITTER_PERCENT).toBe(20);
       expect(result.RATE_LIMITER_SUCCESS_DECREASE_FACTOR).toBe(0.9);
       expect(result.RATE_LIMITER_FAILURE_INCREASE_FACTOR).toBe(2.0);
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(true);
-      expect(result.CIRCUIT_BREAKER_THRESHOLD).toBe(3);
-      expect(result.CIRCUIT_BREAKER_OPEN_DURATION_MS).toBe(300000);
-      expect(result.CIRCUIT_BREAKER_PERSIST_TO_REDIS).toBe(true);
       expect(result.CACHE_ENABLED).toBe(true);
       expect(result.CACHE_DEFAULT_TTL).toBe(300);
       expect(result.CACHE_STALE_TTL).toBe(7200);
       expect(result.METRICS_ENABLED).toBe(true);
       expect(result.METRICS_FLUSH_INTERVAL_MS).toBe(60000);
       expect(result.LOG_LEVEL).toBe('info');
-      expect(result.EMAIL_FROM).toBe('noreply@isekai.sh');
-      expect(result.FRONTEND_URL).toBe('https://isekai.sh');
     });
 
     it('should allow overriding default values', async () => {
@@ -161,8 +155,6 @@ describe('env validation', () => {
         HEALTH_CHECK_PORT: '5000',
         PUBLISHER_CONCURRENCY: '5',
         LOG_LEVEL: 'debug',
-        EMAIL_FROM: 'custom@example.com',
-        FRONTEND_URL: 'https://custom.example.com',
       };
       const { validateEnv } = await import('./env.js');
 
@@ -172,8 +164,6 @@ describe('env validation', () => {
       expect(result.HEALTH_CHECK_PORT).toBe(5000);
       expect(result.PUBLISHER_CONCURRENCY).toBe(5);
       expect(result.LOG_LEVEL).toBe('debug');
-      expect(result.EMAIL_FROM).toBe('custom@example.com');
-      expect(result.FRONTEND_URL).toBe('https://custom.example.com');
     });
   });
 
@@ -199,7 +189,6 @@ describe('env validation', () => {
       process.env = {
         ...createValidEnv(),
         HEALTH_CHECK_ENABLED: 'true',
-        CIRCUIT_BREAKER_ENABLED: '1',
         CACHE_ENABLED: 'yes',
       };
       const { validateEnv } = await import('./env.js');
@@ -207,7 +196,6 @@ describe('env validation', () => {
       const result = validateEnv();
 
       expect(result.HEALTH_CHECK_ENABLED).toBe(true);
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(true);
       expect(result.CACHE_ENABLED).toBe(true);
       expect(typeof result.HEALTH_CHECK_ENABLED).toBe('boolean');
     });
@@ -265,56 +253,6 @@ describe('env validation', () => {
 
     it('should reject invalid LOG_LEVEL', async () => {
       process.env = { ...createValidEnv(), LOG_LEVEL: 'trace' };
-      const { validateEnv } = await import('./env.js');
-
-      validateEnv();
-
-      expect(process.exit).toHaveBeenCalledWith(1);
-    });
-  });
-
-  describe('Format Validation', () => {
-    it('should accept valid email for EMAIL_FROM', async () => {
-      process.env = {
-        ...createValidEnv(),
-        EMAIL_FROM: 'valid@example.com',
-      };
-      const { validateEnv } = await import('./env.js');
-
-      const result = validateEnv();
-
-      expect(result.EMAIL_FROM).toBe('valid@example.com');
-    });
-
-    it('should reject invalid email for EMAIL_FROM', async () => {
-      process.env = {
-        ...createValidEnv(),
-        EMAIL_FROM: 'not-an-email',
-      };
-      const { validateEnv } = await import('./env.js');
-
-      validateEnv();
-
-      expect(process.exit).toHaveBeenCalledWith(1);
-    });
-
-    it('should accept valid URL for FRONTEND_URL', async () => {
-      process.env = {
-        ...createValidEnv(),
-        FRONTEND_URL: 'https://example.com',
-      };
-      const { validateEnv } = await import('./env.js');
-
-      const result = validateEnv();
-
-      expect(result.FRONTEND_URL).toBe('https://example.com');
-    });
-
-    it('should reject invalid URL for FRONTEND_URL', async () => {
-      process.env = {
-        ...createValidEnv(),
-        FRONTEND_URL: 'not-a-url',
-      };
       const { validateEnv } = await import('./env.js');
 
       validateEnv();
@@ -396,29 +334,6 @@ describe('env validation', () => {
       const result = validateEnv();
 
       expect(result.RATE_LIMITER_JITTER_PERCENT).toBe(0);
-    });
-  });
-
-  describe('Optional Fields', () => {
-    it('should allow RESEND_API_KEY to be undefined', async () => {
-      process.env = { ...createValidEnv() };
-      const { validateEnv } = await import('./env.js');
-
-      const result = validateEnv();
-
-      expect(result.RESEND_API_KEY).toBeUndefined();
-    });
-
-    it('should accept RESEND_API_KEY when provided', async () => {
-      process.env = {
-        ...createValidEnv(),
-        RESEND_API_KEY: 're_test_key_12345',
-      };
-      const { validateEnv } = await import('./env.js');
-
-      const result = validateEnv();
-
-      expect(result.RESEND_API_KEY).toBe('re_test_key_12345');
     });
   });
 

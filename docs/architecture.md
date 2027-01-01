@@ -138,9 +138,9 @@ Source: [gallery routes](../apps/isekai-backend/src/routes/galleries.ts).
 
 A manual schedule or Publish now request updates the artwork state and creates a BullMQ job. Automated workflows select eligible drafts, prefer curated inventory, apply configured defaults, and enqueue publication or Sta.sh staging work according to their rules.
 
-The publisher reads original media from storage, uploads it to Sta.sh, and publishes it when requested. It records the resulting identifiers and state in PostgreSQL. Retries, account-token handling, and recovery jobs run in the publisher process. Successful publication can create an exclusive-sale job when the automation enables it.
+The publisher reads original media from storage, uploads it to Sta.sh, and publishes it when requested. It records the resulting identifiers and state in PostgreSQL. Each file has its own state, saved before and after its publish call, so a retry skips the files that are live. A file whose call got no clear answer is never sent again on its own: the publisher looks for it in the account's gallery, and otherwise the artist decides. Retries, account-token handling, and recovery jobs run in the publisher process. Successful publication can create an exclusive-sale job when the automation enables it.
 
-Sources: [queue producers](../apps/isekai-backend/src/queues/deviation-publisher.ts), [scheduler](../apps/isekai-publisher/src/jobs/auto-scheduler.ts), [shared publishing logic](../packages/shared/src/publisher/core.ts), [DeviantArt adapter](../apps/isekai-publisher/src/lib/deviantart.ts).
+Sources: [queue producers](../apps/isekai-backend/src/queues/deviation-publisher.ts), [scheduler](../apps/isekai-publisher/src/jobs/auto-scheduler.ts), [shared publishing logic](../packages/shared/src/publisher/core.ts), [file publishing](../apps/isekai-publisher/src/lib/file-publisher.ts), [gallery check](../apps/isekai-publisher/src/lib/reconcile.ts), [DeviantArt adapter](../apps/isekai-publisher/src/lib/deviantart.ts).
 
 ### Complete commercial website actions
 
@@ -168,4 +168,4 @@ Sources: [dashboard queries](../apps/isekai-backend/src/routes/dashboard.ts), [a
 
 The registered [browse routes](../apps/isekai-backend/src/routes/browse.ts) implement feeds, tag search, topics, related artwork, and deviation details, with [Redis/database caching](../apps/isekai-backend/src/lib/browse-cache.ts). There is no Browse/Inspiration page in the current [frontend route tree](../apps/isekai-frontend/src/App.tsx). Database-only note models likewise do not establish a current notes screen.
 
-Core also has [instance/branding configuration](../apps/isekai-backend/src/routes/config.ts), an optional configured [control-plane health reporter](../apps/isekai-backend/src/lib/health-reporter.ts), and optional [email notifications](../apps/isekai-publisher/src/lib/email-service.ts). These supporting integrations do not make provisioning or billing part of Core's workspace architecture.
+Core also has [instance/branding configuration](../apps/isekai-backend/src/routes/config.ts) and an optional configured [control-plane health reporter](../apps/isekai-backend/src/lib/health-reporter.ts). These supporting integrations do not make provisioning or billing part of Core's workspace architecture.

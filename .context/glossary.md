@@ -17,7 +17,7 @@ A piece of artwork on DeviantArt. In Isekai Core, represents a work to be upload
 - **uploading**: Files being uploaded to DeviantArt
 - **publishing**: Metadata being submitted to DeviantArt
 - **published**: Successfully posted to DeviantArt
-- **failed**: Publishing encountered an error
+- **failed**: Could not be published; waits on the Failed page for the artist
 
 ### Stash
 
@@ -145,16 +145,6 @@ BullMQ job queue for asynchronous task processing:
 - **token-maintenance**: OAuth token refresh
 - **r2-cleanup**: Storage file cleanup
 
-### Circuit Breaker
-
-Rate limit protection mechanism. States:
-
-- **closed**: Normal operation
-- **open**: Too many failures, reject requests temporarily
-- **half-open**: Testing if service recovered
-
-Thresholds: 3 consecutive 429s → 5-minute cooldown
-
 ### Adaptive Rate Limiter
 
 Dynamic delay system that adjusts based on API responses:
@@ -167,7 +157,7 @@ Dynamic delay system that adjusts based on API responses:
 
 ### Token Maintenance
 
-Background job that refreshes OAuth tokens 7 days before expiry. Prevents 90-day token expiration. Sends email warnings at 7 days and 1 day remaining.
+Background job that refreshes OAuth tokens 7 days before expiry. Prevents 90-day token expiration.
 
 ### Stuck Job Recovery
 
@@ -180,7 +170,7 @@ Automated recovery process running every 5 minutes:
 
 ### Past-Due Recovery
 
-Every 1 minute, finds `scheduled` deviations with `actualPublishAt` in the past and queues them for immediate publishing.
+Every 10 minutes, finds deviations whose `actualPublishAt` has passed and that have no job left. Queues them again with the same count of tries, or ends them when the tries are used up.
 
 ### Lock Cleanup
 

@@ -120,7 +120,7 @@
 
 - Sub-millisecond latency
 - Pub/sub for real-time events
-- Atomic operations (circuit breaker state)
+- Atomic operations (rate limit state)
 - Built-in persistence (AOF)
 - Cluster support for scaling
 
@@ -250,10 +250,9 @@
 
 ## External APIs
 
-| Service           | Purpose             | Authentication          |
-| ----------------- | ------------------- | ----------------------- |
-| DeviantArt API    | Publishing, OAuth   | OAuth 2.0 Bearer tokens |
-| Resend (optional) | Email notifications | API key                 |
+| Service        | Purpose           | Authentication          |
+| -------------- | ----------------- | ----------------------- |
+| DeviantArt API | Publishing, OAuth | OAuth 2.0 Bearer tokens |
 
 **DeviantArt SDK:** Custom implementation (no official Node.js SDK)
 

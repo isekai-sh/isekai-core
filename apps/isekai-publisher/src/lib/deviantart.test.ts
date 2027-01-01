@@ -69,13 +69,18 @@ vi.mock('../db/index.js', async () => {
       },
       deviation: {
         update: vi.fn(),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      deviationFile: {
+        updateMany: vi.fn(async () => ({ count: 1 })),
       },
     },
   };
 });
 
 // Import deviantart functions AFTER mocks are set up
-import { refreshTokenIfNeeded, getRefreshTokenStatus, publishToDeviantArt } from './deviantart';
+import { refreshTokenIfNeeded, getRefreshTokenStatus } from './deviantart';
+import { publishToDeviantArt } from './file-publisher';
 import { prisma } from '../db/index.js';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 
@@ -422,9 +427,9 @@ describe('deviantart', () => {
           files: [],
         };
 
-        await expect(publishToDeviantArt(deviationNoFiles, mockUser, 'single')).rejects.toThrow(
-          'No files to upload'
-        );
+        await expect(
+          publishToDeviantArt(deviationNoFiles, mockUser, 'single', 'lock')
+        ).rejects.toThrow('No files to upload');
       });
 
       it('should sort files by sortOrder before uploading', async () => {
@@ -454,7 +459,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        await publishToDeviantArt(deviation, mockUser, 'single');
+        await publishToDeviantArt(deviation, mockUser, 'single', 'lock');
 
         // Should upload the file with sortOrder 0 first
         expect(mockFetch).toHaveBeenCalled();
@@ -476,7 +481,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        const result = await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        const [result] = await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         expect(mockFetch).toHaveBeenCalledWith(
           'https://www.deviantart.com/api/v1/oauth2/stash/submit',
@@ -513,7 +518,8 @@ describe('deviantart', () => {
         await publishToDeviantArt(
           { ...mockDeviation, title: unicodeTitle },
           mockUser,
-          'single'
+          'single',
+          'lock'
         );
 
         const request = mockFetch.mock.calls[0]?.[1] as RequestInit;
@@ -528,6 +534,7 @@ describe('deviantart', () => {
         const deviationWithStash = {
           ...mockDeviation,
           stashItemId: 'existing-12345',
+          files: [{ ...mockFile, stashItemId: 'existing-12345' }],
         };
 
         mockFetch.mockResolvedValueOnce({
@@ -540,7 +547,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationWithStash as any);
 
-        await publishToDeviantArt(deviationWithStash, mockUser, 'single');
+        await publishToDeviantArt(deviationWithStash, mockUser, 'single', 'lock');
 
         // Should only have 1 fetch call (publish), not 2 (upload + publish)
         expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -566,7 +573,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         expect(mockPrisma.deviation.update).toHaveBeenCalledWith({
           where: { id: 'dev-1' },
@@ -593,7 +600,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         expect(mockPrisma.deviation.update).toHaveBeenCalledWith({
           where: { id: 'dev-1' },
@@ -610,9 +617,9 @@ describe('deviantart', () => {
           json: async () => ({ status: 'ok' }), // Missing ID
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toThrow(
-          'DeviantArt did not return an item ID'
-        );
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toThrow('DeviantArt did not return an item ID');
       });
 
       it('should skip publish and return stashItemId when stashOnly mode enabled', async () => {
@@ -628,7 +635,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(stashOnlyDeviation as any);
 
-        const result = await publishToDeviantArt(stashOnlyDeviation, mockUser, 'single');
+        const [result] = await publishToDeviantArt(stashOnlyDeviation, mockUser, 'single', 'lock');
 
         // Should only have upload call, no publish call
         expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -662,7 +669,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationWithMeta as any);
 
-        await publishToDeviantArt(deviationWithMeta, mockUser, 'single');
+        await publishToDeviantArt(deviationWithMeta, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -701,7 +708,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationWithSpecialTags as any);
 
-        await publishToDeviantArt(deviationWithSpecialTags, mockUser, 'single');
+        await publishToDeviantArt(deviationWithSpecialTags, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -733,7 +740,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationWithEmptyTags as any);
 
-        await publishToDeviantArt(deviationWithEmptyTags, mockUser, 'single');
+        await publishToDeviantArt(deviationWithEmptyTags, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -766,7 +773,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationNoMeta as any);
 
-        await publishToDeviantArt(deviationNoMeta, mockUser, 'single');
+        await publishToDeviantArt(deviationNoMeta, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -798,7 +805,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(matureDeviation as any);
 
-        await publishToDeviantArt(matureDeviation, mockUser, 'single');
+        await publishToDeviantArt(matureDeviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -829,7 +836,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(matureDeviation as any);
 
-        await publishToDeviantArt(matureDeviation, mockUser, 'single');
+        await publishToDeviantArt(matureDeviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -859,7 +866,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(nonMatureDeviation as any);
 
-        await publishToDeviantArt(nonMatureDeviation, mockUser, 'single');
+        await publishToDeviantArt(nonMatureDeviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -892,7 +899,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviationWithWatermark as any);
 
-        await publishToDeviantArt(deviationWithWatermark, mockUser, 'single');
+        await publishToDeviantArt(deviationWithWatermark, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -922,7 +929,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        await publishToDeviantArt(deviation, mockUser, 'single');
+        await publishToDeviantArt(deviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -951,7 +958,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        await publishToDeviantArt(deviation, mockUser, 'single');
+        await publishToDeviantArt(deviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -980,7 +987,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        await publishToDeviantArt(deviation, mockUser, 'single');
+        await publishToDeviantArt(deviation, mockUser, 'single', 'lock');
 
         const publishCall = mockFetch.mock.calls[1];
         const body = publishCall[1]?.body as string;
@@ -1004,7 +1011,9 @@ describe('deviantart', () => {
           headers: mockHeaders,
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 429,
           retryAfter: '120',
           rateLimitReset: '1234567890',
@@ -1021,7 +1030,9 @@ describe('deviantart', () => {
           headers: new Headers(),
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 401,
           message: expect.stringContaining('authentication failed'),
         });
@@ -1035,7 +1046,9 @@ describe('deviantart', () => {
           headers: new Headers(),
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 403,
           message: expect.stringContaining('permission denied'),
         });
@@ -1049,7 +1062,9 @@ describe('deviantart', () => {
           headers: new Headers(),
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 400,
           message: expect.stringContaining('validation error'),
         });
@@ -1063,7 +1078,9 @@ describe('deviantart', () => {
           headers: new Headers(),
         } as Response);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 500,
           message: expect.stringContaining('server error'),
         });
@@ -1078,14 +1095,55 @@ describe('deviantart', () => {
           .mockResolvedValueOnce({
             ok: false,
             status: 400,
+            headers: new Headers(),
             text: async () => 'Invalid publish data',
           } as Response);
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toMatchObject({
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
           status: 400,
           message: expect.stringContaining('publish error'),
+        });
+      });
+
+      it.each([
+        ['the upload', []],
+        ['publishing', [{ ok: true, json: async () => ({ itemid: '12345' }) }]],
+      ])('says why DeviantArt refused %s', async (_step, before) => {
+        before.forEach((response) => mockFetch.mockResolvedValueOnce(response as Response));
+        const reason = 'Title is too long.';
+        const body = { error: 'invalid_request', error_description: reason, status: 'error' };
+        mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 400 }));
+        mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
+
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
+          message: expect.stringMatching(
+            /^DeviantArt (validation|publish) error.*Title is too long\.$/
+          ),
+        });
+      });
+
+      it('keeps the status and Retry-After of a 429 from stash/publish', async () => {
+        mockFetch
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ itemid: '12345' }),
+          } as Response)
+          .mockResolvedValueOnce(
+            new Response('slow down', { status: 429, headers: { 'Retry-After': '90' } })
+          );
+        mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
+
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
+          status: 429,
+          retryAfter: '90',
         });
       });
 
@@ -1102,9 +1160,12 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toThrow(
-          'did not return a deviation ID'
-        );
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toMatchObject({
+          name: 'MayBeLiveError',
+          cause: { message: expect.stringContaining('did not return a deviation ID') },
+        });
       });
 
       it('should provide default URL if missing in response', async () => {
@@ -1123,7 +1184,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        const result = await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        const [result] = await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         expect(result).toEqual({
           deviationId: 'da-dev-456',
@@ -1149,7 +1210,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         expect(mockSend).toHaveBeenCalled();
         expect(GetObjectCommand).toHaveBeenCalledWith({
@@ -1161,17 +1222,17 @@ describe('deviantart', () => {
       it('should handle storage fetch error', async () => {
         mockSend.mockRejectedValueOnce(new Error('S3 connection failed'));
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toThrow(
-          'S3 connection failed'
-        );
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toThrow('S3 connection failed');
       });
 
       it('should handle storage response with no Body', async () => {
         mockSend.mockResolvedValueOnce({ Body: null });
 
-        await expect(publishToDeviantArt(mockDeviation, mockUser, 'single')).rejects.toThrow(
-          'Failed to fetch file from storage'
-        );
+        await expect(
+          publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock')
+        ).rejects.toThrow('Failed to fetch file from storage');
       });
 
       it('should convert storage stream to buffer', async () => {
@@ -1199,7 +1260,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(mockDeviation as any);
 
-        await publishToDeviantArt(mockDeviation, mockUser, 'single');
+        await publishToDeviantArt(mockDeviation, mockUser, 'single', 'lock');
 
         // Successfully processed the stream
         expect(mockSend).toHaveBeenCalled();
@@ -1236,7 +1297,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        const results = await publishToDeviantArt(deviation, mockUser, 'multiple');
+        const results = await publishToDeviantArt(deviation, mockUser, 'multiple', 'lock');
 
         expect(Array.isArray(results)).toBe(true);
         expect(results).toHaveLength(3);
@@ -1274,7 +1335,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        await publishToDeviantArt(deviation, mockUser, 'multiple');
+        await publishToDeviantArt(deviation, mockUser, 'multiple', 'lock');
 
         // Should have uploaded 2 files
         expect(mockFetch).toHaveBeenCalledTimes(4); // 2 files × (stash + publish)
@@ -1309,7 +1370,7 @@ describe('deviantart', () => {
 
         mockPrisma.deviation.update.mockResolvedValue(deviation as any);
 
-        const result = await publishToDeviantArt(deviation, mockUser, 'single');
+        const [result] = await publishToDeviantArt(deviation, mockUser, 'single', 'lock');
 
         // Should have 2 calls (stash + publish) not 6 (3 files × 2)
         expect(mockFetch).toHaveBeenCalledTimes(2);

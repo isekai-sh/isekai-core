@@ -1,7 +1,8 @@
 import cron from 'node-cron';
-import { returnToDraft } from '@isekai/shared';
-import { prisma, Deviation, User } from '../db/index.js';
-import { scheduleDeviation } from '../queues/deviation-publisher.js';
+import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { prisma, Deviation, DeviationFile, User } from '../db/index.js';
+import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
+import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
 
 /**
  * Stuck Job Recovery System
@@ -9,17 +10,30 @@ import { scheduleDeviation } from '../queues/deviation-publisher.js';
  * Recovers deviations stuck in intermediate states due to worker crashes.
  * Runs every 15 minutes to check for jobs stuck > 1 hour.
  *
- * Three recovery scenarios:
- * 1. Ghost publish: Has deviationId but status is 'publishing' → Complete the publish
- * 2. Partial publish: Has stashItemId but no deviationId → Reset and retry
- * 3. Failed upload: No external IDs → Reset to draft
+ * Recovery scenarios:
+ * 1. A job still waiting or running → Leave it alone, it will finish the post itself
+ * 2. A file that is or may be live → Queue it, however often it was tried. The job settles
+ *    what may be live before it sends anything, and only saves a post that is fully live.
+ * 3. Interrupted before that → Reset and retry
+ * 4. Retried too many times → End it as failed, or as a draft if it only went to Sta.sh
  */
 
 const STUCK_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 const BATCH_SIZE = 100; // Process in batches to avoid overwhelming DB
 
+/**
+ * True if a job for this post will still run. Ending its post would make
+ * the publisher refuse that job.
+ */
+async function hasPendingJob(deviationId: string): Promise<boolean> {
+  const job = await deviationPublisherQueue.getJob(`deviation-${deviationId}`);
+  if (!job) return false;
+  return !['completed', 'failed', 'unknown'].includes(await job.getState());
+}
+
 interface DeviationWithUser extends Deviation {
   user: User;
+  files: DeviationFile[];
 }
 
 /**
@@ -52,10 +66,10 @@ async function recoverStuckJobs(): Promise<void> {
     const stuckDeviations = await prisma.deviation.findMany({
       where: {
         OR: [
-          // Jobs with active lock but stuck > 1 hour. A failed post waits for the
-          // artist: recovering one would queue it again or return it to draft.
+          // Jobs with active lock but stuck > 1 hour. Only posts on their way out:
+          // recovering a draft or a failed post would publish it unasked.
           {
-            status: { not: 'failed' },
+            status: { in: ['scheduled', 'uploading', 'publishing'] },
             executionLockId: { not: null },
             executionLockedAt: { lt: cutoffTime },
           },
@@ -64,7 +78,7 @@ async function recoverStuckJobs(): Promise<void> {
           { status: 'publishing', updatedAt: { lt: cutoffTime } },
         ],
       },
-      include: { user: true },
+      include: { user: true, files: true },
       take: BATCH_SIZE,
       orderBy: [
         { executionLockedAt: 'asc' }, // Oldest locks first
@@ -105,25 +119,25 @@ async function recoverStuckJobs(): Promise<void> {
           continue;
         }
 
-        // FIRST: Always release stale lock before recovery
+        if (await hasPendingJob(deviation.id)) {
+          console.log(`[Stuck Job Recovery] Job still pending, skipping: ${deviation.id}`);
+          continue;
+        }
+
+        // Always release stale lock before recovery
         await releaseStaleLocksForRecovery(deviation);
 
-        // Case 1: Ghost publish - has deviationId but stuck in 'publishing'
-        if (deviation.deviationId) {
-          await completeGhostPublish(deviation);
-          console.log(`[Stuck Job Recovery] Completed ghost publish: ${deviation.id}`);
-          recovered++;
-        }
-        // Case 2: Partial publish - has stashItemId but no deviationId
-        else if (deviation.stashItemId && deviation.retryCount < 7) {
+        // Cases 2 and 3
+        const isSent =
+          mayBeLive(deviation.files) || isFullyLive(deviation.files, deviation.uploadMode);
+        if (isSent || deviation.retryCount < MAX_PUBLISH_ATTEMPTS) {
           await resetAndRetry(deviation);
           console.log(`[Stuck Job Recovery] Reset and queued retry: ${deviation.id}`);
           recovered++;
         }
-        // Case 3: Failed upload - no external IDs
+        // Case 4: Retried too many times
         else {
-          await resetToDraft(deviation);
-          console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
+          await giveUp(deviation);
           recovered++;
         }
       } catch (error) {
@@ -146,95 +160,41 @@ async function recoverStuckJobs(): Promise<void> {
 }
 
 /**
- * Case 1: Complete a ghost publish
- * The deviation was published to DeviantArt but DB wasn't updated due to crash
- */
-async function completeGhostPublish(deviation: DeviationWithUser): Promise<void> {
-  console.log(`[Stuck Job Recovery] Completing ghost publish for ${deviation.id}`);
-
-  await prisma.$transaction(async (tx) => {
-    // Mark as published
-    await tx.deviation.update({
-      where: { id: deviation.id },
-      data: {
-        status: 'published',
-        publishedAt: new Date(),
-        errorMessage: null,
-        updatedAt: new Date(),
-      },
-    });
-
-    // Increment counter ONLY if not already done (idempotent with post count guard)
-    // Count actual files to determine increment
-    const fileCount = await tx.deviationFile.count({
-      where: { deviationId: deviation.id },
-    });
-
-    const postsIncrement = deviation.uploadMode === 'multiple' ? fileCount : 1;
-
-    // Use updateMany with condition to ensure idempotency
-    const incrementResult = await tx.deviation.updateMany({
-      where: {
-        id: deviation.id,
-        postCountIncremented: false, // Guard: only update if flag is false
-      },
-      data: {
-        postCountIncremented: true,
-      },
-    });
-
-    // Post count tracking removed (open-source version)
-  });
-
-  // Queue storage cleanup
-  const { queueStorageCleanup } = await import('../queues/storage-cleanup.js');
-  await queueStorageCleanup(deviation.id, deviation.userId);
-
-  console.log(
-    `[Stuck Job Recovery] Ghost publish completed: ${deviation.id} (${deviation.deviationUrl})`
-  );
-}
-
-/**
- * Case 2: Reset and retry a partial publish
- * The deviation has stashItemId but failed to complete publish
+ * Cases 2 and 3: Reset and retry an interrupted publish
+ * The worker stopped before DeviantArt confirmed the post
  */
 async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
   console.log(`[Stuck Job Recovery] Resetting stuck job for retry: ${deviation.id}`);
 
-  await prisma.deviation.update({
-    where: { id: deviation.id },
+  const now = new Date();
+  const reset = await prisma.deviation.updateMany({
+    // Not if the artist cancelled it in the meantime
+    where: { id: deviation.id, status: deviation.status },
     data: {
       status: 'scheduled',
-      retryCount: 0, // Reset retry counter for fresh start
+      // Past-due recovery only sees posts with a publish time
+      scheduledAt: deviation.scheduledAt ?? now,
+      actualPublishAt: deviation.actualPublishAt ?? now,
       errorMessage: 'Job was stuck and has been automatically retried',
-      updatedAt: new Date(),
+      updatedAt: now,
     },
   });
+  if (reset.count === 0) return;
 
-  // Re-queue job with 1 minute delay
-  const retryAt = new Date(Date.now() + 60000);
+  const retryAt = new Date(now.getTime() + recoveryDelayMs(deviation.retryCount));
   await scheduleDeviation(deviation.id, deviation.userId, retryAt, deviation.uploadMode);
 
   console.log(`[Stuck Job Recovery] Retry queued for ${deviation.id}`);
 }
 
 /**
- * Case 3: Reset to draft
- * The deviation has no external IDs, likely failed during upload
+ * Case 4: Give up
+ * Retrying did not help
  */
-async function resetToDraft(deviation: DeviationWithUser): Promise<void> {
-  console.log(`[Stuck Job Recovery] Resetting to draft: ${deviation.id}`);
+async function giveUp(deviation: DeviationWithUser): Promise<void> {
+  await stopPublishing(prisma, deviation, interruptedMessage(deviation.retryCount));
 
-  await prisma.deviation.update({
-    where: { id: deviation.id },
-    data: {
-      ...returnToDraft('Job failed after timeout. Please try scheduling again.'),
-      updatedAt: new Date(),
-    },
-  });
-
-  console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
+  console.log(`[Stuck Job Recovery] Gave up: ${deviation.id}`);
 }
 
 /**

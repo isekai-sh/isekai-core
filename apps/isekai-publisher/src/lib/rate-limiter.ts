@@ -124,9 +124,13 @@ export class AdaptiveRateLimiter {
 
   /**
    * Record a failed request (increase delays, parse Retry-After)
+   *
+   * @returns how long to wait before the next request, in ms: DeviantArt's own
+   * Retry-After, or the adaptive delay when it sent none
    */
-  async recordFailure(userId: string, retryAfterHeader?: string): Promise<void> {
-    if (!this.isEnabled()) return;
+  async recordFailure(userId: string, retryAfterHeader?: string | null): Promise<number> {
+    const retryAfterMs = retryAfterHeader ? this.parseRetryAfter(retryAfterHeader) * 1000 : 0;
+    if (!this.isEnabled()) return retryAfterMs || this.baseDelayMs;
 
     const state = await this.getState(userId);
 
@@ -134,18 +138,15 @@ export class AdaptiveRateLimiter {
     state.consecutiveFailures++;
     state.consecutiveSuccesses = 0;
 
-    // Parse and store Retry-After if provided
-    if (retryAfterHeader) {
-      const retryAfterSeconds = this.parseRetryAfter(retryAfterHeader);
-      if (retryAfterSeconds > 0) {
-        state.retryAfter = Date.now() + retryAfterSeconds * 1000;
-      }
+    if (retryAfterMs > 0) {
+      state.retryAfter = Date.now() + retryAfterMs;
     }
 
     // Increase base delay on consecutive failures
     state.baseDelay = Math.min(this.maxDelayMs, state.baseDelay * this.failureIncreaseFactor);
 
     await this.setState(userId, state);
+    return retryAfterMs || this.addJitter(state.baseDelay);
   }
 
   /**
@@ -375,7 +376,9 @@ export class AdaptiveRateLimiter {
 
     try {
       const key = this.getRedisKey(userId);
-      const ttl = 3600; // 1 hour TTL
+      // An hour, or longer if DeviantArt asked for a longer wait
+      const retryAfterSeconds = Math.ceil(((state.retryAfter ?? 0) - Date.now()) / 1000);
+      const ttl = Math.max(3600, retryAfterSeconds);
 
       await this.redis.setex(key, ttl, JSON.stringify(state));
     } catch (error) {

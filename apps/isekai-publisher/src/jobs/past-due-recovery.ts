@@ -1,22 +1,30 @@
 import cron from 'node-cron';
-import { prisma } from '../db/index.js';
+import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { prisma, type Deviation, type DeviationFile } from '../db/index.js';
+import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
 
 /**
  * Past Due Recovery System
  *
- * Recovers deviations that are stuck in 'scheduled' status past their publish time.
+ * Recovers deviations still 'scheduled' or 'publishing' past their publish time.
  * This happens when:
  * - BullMQ job queueing fails (Redis timeout, network error)
  * - Worker crashes before job is processed
  * - Jobs are lost from queue for any reason
  *
- * Runs every 10 minutes to check for scheduled items past their actualPublishAt time.
+ * Runs every 10 minutes to check for items past their actualPublishAt time. Publish
+ * now sets that time to now, so an interrupted one is found here too.
+ *
+ * A job that will still run is left alone: it may be waiting out a retry delay or a long
+ * Retry-After. A recovered post keeps its count of tries and ends once they are used up,
+ * so a post that kills the worker every time does not loop.
+ *
+ * Recovery never publishes. The job it queues first settles files that may already be live,
+ * so those posts are queued even without tries left.
  */
 
 const PAST_DUE_GRACE_PERIOD_MS = 2 * 60 * 1000; // 2 minutes grace period
-const BATCH_SIZE = 100; // Process in batches to avoid overwhelming DB
-const MAX_RETRY_COUNT = 7; // Don't retry items that have failed too many times
 
 /**
  * Main recovery function - finds and re-queues past due scheduled deviations
@@ -25,21 +33,29 @@ async function recoverPastDueDeviations(): Promise<void> {
   const cutoffTime = new Date(Date.now() - PAST_DUE_GRACE_PERIOD_MS);
 
   try {
-    // Find deviations that should have been published but are still scheduled
+    // Find deviations that should have been published but are not
     const pastDueDeviations = await prisma.deviation.findMany({
       where: {
-        status: 'scheduled',
+        status: { in: ['scheduled', 'publishing'] },
         actualPublishAt: { lt: cutoffTime },
-        // Don't recover items that have been retried too many times
-        retryCount: { lt: MAX_RETRY_COUNT },
+        // Accounts waiting for a reconnect would fail at once and fill the batch,
+        // hiding everyone else's posts. Reconnecting queues their posts again.
+        user: { deviantArtAuthState: 'active' },
         // Don't recover actively locked jobs (avoid interfering with running workers)
         OR: [
           { executionLockId: null },
           { executionLockedAt: { lt: new Date(Date.now() - 10 * 60 * 1000) } }, // 10-min stale
         ],
       },
-      include: { user: true },
-      take: BATCH_SIZE,
+      // No limit: many posts waiting for a retry would hide the lost ones behind them
+      select: {
+        id: true,
+        userId: true,
+        uploadMode: true,
+        stashOnly: true,
+        retryCount: true,
+        files: { select: { id: true, sortOrder: true, createdAt: true, publishState: true } },
+      },
       orderBy: { actualPublishAt: 'asc' }, // Oldest first
     });
 
@@ -63,9 +79,7 @@ async function recoverPastDueDeviations(): Promise<void> {
         const existingJob = await deviationPublisherQueue.getJob(jobId);
 
         if (existingJob) {
-          // Job exists in queue, check its state and attempts
           const jobState = await existingJob.getState();
-          const attemptsMade = existingJob.attemptsMade;
 
           if (jobState === 'completed' || jobState === 'failed') {
             // Job completed/failed but DB not updated - this is a stuck state
@@ -74,36 +88,19 @@ async function recoverPastDueDeviations(): Promise<void> {
             await reQueueDeviation(deviation);
             recovered++;
             console.log(
-              `[Past Due Recovery] Re-queued deviation ${deviation.id} (old job state: ${jobState})`
-            );
-          } else if ((jobState === 'waiting' || jobState === 'delayed') && attemptsMade >= 2) {
-            // Job has burned attempts (likely due to infrastructure issues) - reset it
-            // This prevents jobs from silently failing after schema bugs, network issues, etc.
-            await existingJob.remove();
-            await reQueueDeviation(deviation);
-            recovered++;
-            console.log(
-              `[Past Due Recovery] Reset job with ${attemptsMade} burned attempts (state: ${jobState}) - deviation ${deviation.id}`
-            );
-          } else if (jobState === 'active' && attemptsMade >= 4) {
-            // Active job with high attempts - log warning but let it finish
-            // It might succeed, and we don't want to interfere with active processing
-            alreadyQueued++;
-            console.warn(
-              `[Past Due Recovery] Job ${deviation.id} is active but has ${attemptsMade} attempts - monitoring`
+              `[Past Due Recovery] Recovered deviation ${deviation.id} (old job state: ${jobState})`
             );
           } else {
-            // Job is processing normally
             alreadyQueued++;
             console.log(
-              `[Past Due Recovery] Deviation ${deviation.id} already in queue (state: ${jobState}, attempts: ${attemptsMade}), skipping`
+              `[Past Due Recovery] Deviation ${deviation.id} already in queue (state: ${jobState}), skipping`
             );
           }
         } else {
           // No job found - this is the main recovery case
           await reQueueDeviation(deviation);
           recovered++;
-          console.log(`[Past Due Recovery] Re-queued deviation ${deviation.id} (no job found)`);
+          console.log(`[Past Due Recovery] Recovered deviation ${deviation.id} (no job found)`);
         }
       } catch (error) {
         console.error(`[Past Due Recovery] Failed to recover deviation ${deviation.id}:`, error);
@@ -149,23 +146,30 @@ async function recoverPastDueDeviations(): Promise<void> {
   }
 }
 
+type PastDueDeviation = Pick<
+  Deviation,
+  'id' | 'userId' | 'uploadMode' | 'stashOnly' | 'retryCount'
+> & { files: Pick<DeviationFile, 'id' | 'sortOrder' | 'createdAt' | 'publishState'>[] };
+
 /**
- * Re-queue a deviation for immediate publishing
+ * Queue a deviation again, or end it if it has used up its tries
  */
-async function reQueueDeviation(deviation: any): Promise<void> {
-  // Update deviation to indicate it's being retried and reset retry count
-  // This gives the job a fresh start with all 7 attempts available
+async function reQueueDeviation(deviation: PastDueDeviation): Promise<void> {
+  const isSent = mayBeLive(deviation.files) || isFullyLive(deviation.files, deviation.uploadMode);
+  if (deviation.retryCount >= MAX_PUBLISH_ATTEMPTS && !isSent) {
+    await stopPublishing(prisma, deviation, interruptedMessage(deviation.retryCount));
+    return;
+  }
+
   await prisma.deviation.update({
     where: { id: deviation.id },
     data: {
-      retryCount: 0, // Reset retry counter for fresh start
       errorMessage: 'Scheduled job was lost and has been automatically recovered',
       updatedAt: new Date(),
     },
   });
 
-  // Queue with 1 minute delay to avoid overwhelming the system
-  const retryAt = new Date(Date.now() + 60000);
+  const retryAt = new Date(Date.now() + recoveryDelayMs(deviation.retryCount));
   await scheduleDeviation(deviation.id, deviation.userId, retryAt, deviation.uploadMode);
 }
 

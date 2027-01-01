@@ -46,6 +46,7 @@ vi.mock('../db/index.js', async () => {
       deviation: {
         findMany: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
       },
     },
   };
@@ -80,6 +81,17 @@ describe('past-due-recovery', () => {
       expect(mockGetJob).not.toHaveBeenCalled();
     });
 
+    it('looks for interrupted publishes too, but skips accounts waiting for a reconnect', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([]);
+
+      await runPastDueRecovery();
+
+      expect(prisma.deviation.findMany.mock.calls[0][0].where).toMatchObject({
+        status: { in: ['scheduled', 'publishing'] },
+        user: { deviantArtAuthState: 'active' },
+      });
+    });
+
     it('should re-queue deviation when job not found in queue', async () => {
       const mockDeviation = {
         id: 'dev-1',
@@ -100,7 +112,6 @@ describe('past-due-recovery', () => {
       expect(prisma.deviation.update).toHaveBeenCalledWith({
         where: { id: 'dev-1' },
         data: {
-          retryCount: 0,
           errorMessage: 'Scheduled job was lost and has been automatically recovered',
           updatedAt: expect.any(Date),
         },
@@ -112,7 +123,7 @@ describe('past-due-recovery', () => {
         'single'
       );
       expect(console.log).toHaveBeenCalledWith(
-        '[Past Due Recovery] Re-queued deviation dev-1 (no job found)'
+        '[Past Due Recovery] Recovered deviation dev-1 (no job found)'
       );
     });
 
@@ -139,7 +150,7 @@ describe('past-due-recovery', () => {
 
       expect(mockJob.remove).toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(
-        '[Past Due Recovery] Re-queued deviation dev-1 (old job state: completed)'
+        '[Past Due Recovery] Recovered deviation dev-1 (old job state: completed)'
       );
     });
 
@@ -166,83 +177,69 @@ describe('past-due-recovery', () => {
 
       expect(mockJob.remove).toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(
-        '[Past Due Recovery] Re-queued deviation dev-1 (old job state: failed)'
+        '[Past Due Recovery] Recovered deviation dev-1 (old job state: failed)'
       );
     });
 
-    it('should reset waiting job with burned attempts', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'user-1',
-        uploadMode: 'single',
-        user: { id: 'user-1' },
-      };
+    it.each(['waiting', 'prioritized', 'delayed', 'active'])(
+      'leaves a %s job alone, however many attempts it used',
+      async (state) => {
+        const job = {
+          getState: vi.fn().mockResolvedValue(state),
+          remove: vi.fn(),
+          attemptsMade: 5,
+        };
+        prisma.deviation.findMany.mockResolvedValueOnce([
+          { id: 'dev-1', userId: 'user-1', retryCount: 7 },
+        ]);
+        mockGetJob.mockResolvedValueOnce(job);
 
-      const mockJob = {
-        getState: vi.fn().mockResolvedValue('waiting'),
-        remove: vi.fn(),
-        attemptsMade: 3, // >= 2
-      };
+        await runPastDueRecovery();
 
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      mockGetJob.mockResolvedValueOnce(mockJob);
-      prisma.deviation.update.mockResolvedValueOnce({});
-      mockScheduleDeviation.mockResolvedValueOnce({});
+        expect(job.remove).not.toHaveBeenCalled();
+        expect(prisma.deviation.update).not.toHaveBeenCalled();
+        expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
+        expect(mockScheduleDeviation).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps the count of tries and waits longer after more of them', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([
+        { id: 'dev-1', userId: 'user-1', uploadMode: 'single', retryCount: 4 },
+      ]);
+      mockGetJob.mockResolvedValueOnce(null);
 
       await runPastDueRecovery();
 
-      expect(mockJob.remove).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalledWith(
-        '[Past Due Recovery] Reset job with 3 burned attempts (state: waiting) - deviation dev-1'
-      );
+      expect(prisma.deviation.update.mock.calls[0][0].data).not.toHaveProperty('retryCount');
+      expect(mockScheduleDeviation.mock.calls[0][2].getTime() - Date.now()).toBe(10 * 60_000);
     });
 
-    it('should warn about active job with high attempts', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'user-1',
-        user: { id: 'user-1' },
-      };
-
-      const mockJob = {
-        getState: vi.fn().mockResolvedValue('active'),
-        remove: vi.fn(),
-        attemptsMade: 4, // >= 4
-      };
-
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      mockGetJob.mockResolvedValueOnce(mockJob);
+    it('ends a post that has used up its tries', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([
+        { id: 'dev-1', userId: 'user-1', uploadMode: 'single', stashOnly: false, retryCount: 7 },
+      ]);
+      mockGetJob.mockResolvedValueOnce(null);
+      prisma.deviation.updateMany.mockResolvedValueOnce({ count: 1 });
 
       await runPastDueRecovery();
 
-      expect(mockJob.remove).not.toHaveBeenCalled();
-      expect(console.warn).toHaveBeenCalledWith(
-        '[Past Due Recovery] Job dev-1 is active but has 4 attempts - monitoring'
-      );
-    });
-
-    it('should skip job processing normally', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'user-1',
-        user: { id: 'user-1' },
-      };
-
-      const mockJob = {
-        getState: vi.fn().mockResolvedValue('waiting'),
-        attemptsMade: 1, // < 2
-      };
-
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-      mockGetJob.mockResolvedValueOnce(mockJob);
-
-      await runPastDueRecovery();
-
-      expect(prisma.deviation.update).not.toHaveBeenCalled();
       expect(mockScheduleDeviation).not.toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalledWith(
-        '[Past Due Recovery] Deviation dev-1 already in queue (state: waiting, attempts: 1), skipping'
-      );
+      expect(prisma.deviation.updateMany.mock.calls[0][0].data).toMatchObject({
+        status: 'failed',
+        scheduledAt: null,
+        errorMessage: expect.stringContaining('7 tries'),
+      });
+    });
+
+    it('looks at every overdue post, so waiting ones cannot hide a lost one', async () => {
+      prisma.deviation.findMany.mockResolvedValueOnce([]);
+
+      await runPastDueRecovery();
+
+      const query = prisma.deviation.findMany.mock.calls[0][0];
+      expect(query.take).toBeUndefined();
+      expect(query.where).not.toHaveProperty('retryCount');
     });
 
     it('should handle errors during recovery and update deviation', async () => {

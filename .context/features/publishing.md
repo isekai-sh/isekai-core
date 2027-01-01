@@ -7,7 +7,7 @@
 
 ## Overview
 
-The **Publishing System** manages the complete lifecycle of deviations from creation to publication on DeviantArt. It uses BullMQ for reliable job processing and implements circuit breaker and adaptive rate limiting patterns.
+The **Publishing System** manages the complete lifecycle of deviations from creation to publication on DeviantArt. It uses BullMQ for reliable job processing and implements retries and adaptive rate limiting patterns.
 
 **Core Components:**
 
@@ -42,20 +42,20 @@ publishing
   ↓ (metadata submitted to DeviantArt)
 published ✅
   OR
-failed ❌ (with retry logic)
+failed ❌ (out of tries, or refused)
 ```
 
 **Status Definitions:**
 
-| Status       | Description                        | User Actions                        |
-| ------------ | ---------------------------------- | ----------------------------------- |
-| `review`     | Initial state, needs files         | Attach files, edit metadata         |
-| `draft`      | Ready but not scheduled            | Schedule, publish now, edit, delete |
-| `scheduled`  | Queued for future publishing       | Unschedule, view queue position     |
-| `uploading`  | Files being uploaded to DeviantArt | View progress (via logs)            |
-| `publishing` | Metadata being submitted           | View progress (via logs)            |
-| `published`  | Successfully posted                | View on DeviantArt, cannot edit     |
-| `failed`     | Error occurred                     | View error, retry, edit, delete     |
+| Status       | Description                        | User Actions                           |
+| ------------ | ---------------------------------- | -------------------------------------- |
+| `review`     | Initial state, needs files         | Attach files, edit metadata            |
+| `draft`      | Ready but not scheduled            | Schedule, publish now, edit, delete    |
+| `scheduled`  | Queued for future publishing       | Unschedule, view queue position        |
+| `uploading`  | Files being uploaded to DeviantArt | View progress (via logs)               |
+| `publishing` | Metadata being submitted           | View progress (via logs)               |
+| `published`  | Successfully posted                | View on DeviantArt, cannot edit        |
+| `failed`     | Could not be published             | Retry, schedule, back to draft, delete |
 
 ### Field Tracking
 
@@ -252,7 +252,7 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
   connection: redisConnection,
   defaultJobOptions: {
     attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
-    backoff: calculateBackoff, // Custom backoff strategy
+    backoff: { type: 'custom' }, // publishBackoff, in the worker's settings
     removeOnComplete: {
       age: 48 * 3600, // Keep completed jobs for 48 hours
       count: 5000,
@@ -295,42 +295,9 @@ export const deviationPublisherWorker = new Worker<DeviationPublishJobData>(
 
 ### Custom Backoff Strategy
 
-**Adaptive Backoff:**
+`publishBackoff` in `apps/isekai-publisher/src/lib/publish-retry.ts` picks the delay from the error's category and the post's count of tries. The delays are listed in `.context/errors.md`.
 
-```typescript
-function calculateBackoff(attemptsMade: number, err: Error): number {
-  const errorMessage = err?.message || '';
-
-  // 1. Rate limit error - respect Retry-After header
-  if (errorMessage.includes('RATE_LIMITED')) {
-    const match = errorMessage.match(/Wait (\d+)ms/);
-    if (match) {
-      const waitMs = parseInt(match[1]);
-      console.log(`Rate limited - respecting Retry-After: ${waitMs}ms`);
-      return waitMs;
-    }
-  }
-
-  // 2. Circuit breaker open - wait for cooldown
-  if (errorMessage.includes('CIRCUIT_OPEN')) {
-    const waitMs = 30000; // 30 seconds
-    console.log(`Circuit breaker open - waiting ${waitMs}ms`);
-    return waitMs;
-  }
-
-  // 3. Default exponential backoff
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
-  console.log(`Using exponential backoff: ${exponentialDelay}ms (attempt ${attemptsMade + 1})`);
-  return exponentialDelay;
-}
-```
-
-**Why Adaptive?**
-
-- DeviantArt's rate limits vary (some endpoints have specific Retry-After headers)
-- Circuit breaker prevents wasting retries during known outages
-- Exponential backoff prevents thundering herd on transient errors
+A rate limit does not go through the backoff: the worker delays that one job by `Retry-After` or the limiter's adaptive delay, and no attempt is used.
 
 ### Job Processing Flow
 
@@ -491,48 +458,27 @@ if (error.code === 'INVALID_METADATA' || error.status === 400) {
 
 **3. Token Expiration (Special Handling)**
 
-```typescript
-if (error.code === 'REFRESH_TOKEN_EXPIRED') {
-  // Pause ALL scheduled posts for this user
-  await prisma.deviation.updateMany({
-    where: { userId, status: 'scheduled' },
-    data: {
-      status: 'draft',
-      errorMessage: 'DeviantArt authentication expired. Please re-connect your account.',
-    },
-  });
-
-  // Send notification email
-  await sendRefreshTokenExpiredJobNotification(user, deviation.title);
-}
-```
-
-**Action:** User must re-authenticate via OAuth.
+**Action:** Posts stay `scheduled` and are queued again after the artist reconnects. The banner in
+the app (`AuthHealthBanner`) asks for that. No email is sent.
 
 ### Failure Handling
 
-**On Permanent Failure (7 attempts exhausted):**
+`stopPublishing()` in `packages/shared/src/publisher/post-state.ts` is the one way to give up on a
+post. The publisher and the recovery jobs all use it.
 
-```typescript
-await prisma.deviation.update({
-  where: { id: deviationId },
-  data: {
-    status: 'failed',
-    errorMessage: error.message,
-    errorCode: error.code,
-    retryCount: job.attemptsMade,
-    lastRetryAt: new Date(),
-    executionLockId: null, // Release lock
-    updatedAt: new Date(),
-  },
-});
-```
+- The post becomes `failed`, with `errorMessage` and `failedAt`, and its schedule is cleared.
+  Automations, generators and curation only take drafts, so nothing publishes it by itself.
+- A draft that only went to Sta.sh (`stashOnly`) is a draft again, with the reason on its
+  `SubscriptionQueue` row.
 
-**User Actions:**
+**User Actions, on the Failed page:**
 
-- View error details
-- Edit metadata and retry
-- Contact support if DeviantArt issue
+- Retry, Schedule, Back to draft or Delete, for one or several posts
+- For a post that may already be live, only its two questions and Delete. See "Deviations that may
+  already be live" in `.context/api/endpoints.md`.
+
+`lib/failure-reason.ts` in the frontend turns `errorMessage` into words. `failedAt` only means
+something while the status is `failed`; `updatedAt` also moves when a failed post is edited.
 
 ---
 
@@ -667,7 +613,7 @@ if (job) {
 **Actual Throughput:**
 
 - Depends on DeviantArt API latency (~2-5 seconds per publish)
-- Circuit breaker reduces throughput during rate limit events
+- Rate limits reduce the throughput of the limited account only
 - Typically: 100-500 publishes/hour
 
 ### Job Retention
@@ -777,35 +723,11 @@ for (const job of activeJobs) {
 
 **Cause:** Multiple users or automations triggering simultaneously.
 
-**Solution:** Circuit breaker pattern opens after 3 consecutive failures:
-
-```typescript
-// apps/isekai-publisher/src/lib/circuit-breaker.ts
-if (error.status === 429) {
-  circuitBreaker.recordFailure(userId);
-  if (circuitBreaker.isOpen(userId)) {
-    throw new Error('CIRCUIT_OPEN: Wait 5 minutes');
-  }
-}
-```
+**Solution:** None needed. The rate limiter delays the affected posts and they publish when the limit ends.
 
 ### "Past-due recovery isn't running"
 
-**Cause:** Past-due recovery job runs every 1 minute, may miss deviations if actualPublishAt is >1 minute ago.
-
-**Solution:** Past-due recovery batches 50 at a time:
-
-```typescript
-const pastDueDeviations = await prisma.deviation.findMany({
-  where: {
-    status: 'scheduled',
-    actualPublishAt: { lt: new Date() }, // Past due
-    executionLockId: null, // Not locked
-  },
-  take: 50,
-  orderBy: { actualPublishAt: 'asc' },
-});
-```
+**Cause:** It runs every 10 minutes and leaves a post alone while its job is waiting, delayed or active, for example during a long `Retry-After`. Posts of accounts that need to reconnect are skipped.
 
 ---
 
@@ -814,7 +736,7 @@ const pastDueDeviations = await prisma.deviation.findMany({
 - `.context/database/models.md` - Deviation model details
 - `.context/workers/publisher.md` - Publisher microservice architecture
 - `.context/workers/background-jobs.md` - Recovery jobs
-- `.context/architecture/patterns.md` - Execution lock, circuit breaker
+- `.context/architecture/patterns.md` - Execution lock, retries
 - `.context/api/endpoints.md` - Deviation API routes
 - `.context/glossary.md` - Status definitions
 

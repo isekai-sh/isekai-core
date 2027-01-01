@@ -19,6 +19,16 @@ Isekai Core uses **Vitest** for unit and integration testing with a **30% baseli
 
 ---
 
+### Integration Tests with Redis
+
+`deviation-publisher.integration.test.ts` runs the real queue and worker against a local stand-in for DeviantArt. It is skipped unless `INTEGRATION_REDIS_URL` names an **empty** Redis database, which it clears afterwards:
+
+```bash
+INTEGRATION_REDIS_URL=redis://localhost:6379/15 pnpm --filter isekai-publisher test
+```
+
+---
+
 ## Test Infrastructure
 
 ### Configuration

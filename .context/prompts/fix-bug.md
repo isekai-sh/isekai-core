@@ -59,8 +59,8 @@ psql "postgresql://..." -c "SELECT * FROM deviations WHERE id = 'xxx';"
 # Connect to Redis
 docker exec -it isekai-redis redis-cli
 
-# Check circuit breaker state
-GET circuit-breaker:state
+# Check an account's rate limit state
+GET rate_limit:<userId>:state
 
 # Check queue
 LRANGE bull:deviation-publisher:wait 0 -1

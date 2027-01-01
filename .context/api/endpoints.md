@@ -174,7 +174,8 @@
 
 **Query Params:**
 
-- `status`: Filter by status (optional)
+- `status`: Filter by status, or by several separated by commas (optional). `failed` alone is
+  ordered by when it failed, everything else by creation, newest first
 - `page`: Page number (default: 1)
 - `limit`: Items per page (default: 20, max: 100)
 
@@ -232,8 +233,12 @@
 
 **Description:** Update deviation metadata.
 
-**Body:** Partial deviation object. `scheduledAt` is refused with `400` unless the deviation is
-scheduled; send the date to `/schedule` instead.
+**Body:** Partial deviation object. `scheduledAt` is refused with `400`; send the date to
+`/schedule`, or to `/reschedule` if the deviation is already scheduled.
+
+Changing what was sent to Sta.sh (title, description, maturity and similar) marks that copy as
+outdated. The same Sta.sh item is overwritten before it is used again, and dry runs for
+subscribers start over. `409` while the publisher or the browser works with the post.
 
 **Response:** Updated deviation object.
 
@@ -243,7 +248,20 @@ scheduled; send the date to `/schedule` instead.
 
 **Description:** Delete deviation and associated files.
 
-**Response:** `204 No Content`
+**Query Params:** `mayBeLive=true` if the artist was warned that the deviation may already be live
+and that its original may be the only copy. Without it such a deviation is refused.
+
+**Response:** `204 No Content`. `409` if it may be live and the parameter is missing, or if a draft
+or failed deviation changed meanwhile.
+
+### POST /api/deviations/:id/return-to-draft
+
+**Auth:** Session
+
+**Description:** Move a `failed` deviation back to drafts, where automations can pick it up again.
+
+**Response:** Updated deviation with `status: "draft"`. `400` if it is not failed, `409` if it is or
+may be live.
 
 ### POST /api/deviations/:id/schedule
 
@@ -268,7 +286,18 @@ scheduled; send the date to `/schedule` instead.
 
 **Response:** Updated deviation with `status: "scheduled"`.
 
-### POST /api/deviations/:id/publish
+### POST /api/deviations/:id/reschedule
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** Move a scheduled deviation to another date. Same body and validation as
+`/schedule`.
+
+**Response:** Updated deviation. `400` if it is not scheduled, `409` if it is being published.
+
+### POST /api/deviations/:id/publish-now
 
 **Auth:** Session
 
@@ -276,15 +305,89 @@ scheduled; send the date to `/schedule` instead.
 
 **Description:** Publish deviation immediately.
 
-**Response:** Deviation queued for immediate publishing.
+**Response:** Deviation with `status: "publishing"`, dated now.
 
-### POST /api/deviations/:id/unschedule
+### POST /api/deviations/:id/cancel
 
 **Auth:** Session
 
 **Description:** Cancel scheduled deviation.
 
-**Response:** Deviation moved back to `draft` status.
+**Response:** Deviation moved back to `draft` status. `409` if it is being published. A deviation
+that may already be live becomes `failed` instead.
+
+### Deviations that may already be live
+
+If DeviantArt does not confirm a publish call, the file's `publishState` is `started` or
+`unknown`, and every deviation response has `mayBeLive: true`. Scheduling, rescheduling and
+publishing then answer `409`, also in the batch routes, and automations skip it. The publisher
+looks in the gallery for about 15 minutes. If it finds nothing certain, the deviation becomes
+`failed` and waits for one of these two answers.
+
+### POST /api/deviations/:id/confirm-live
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** "It is live." Saves the link and sends nothing.
+
+**Body:** `fileId` is only required if several files are `started` or `unknown`.
+
+```json
+{
+  "url": "https://www.deviantart.com/name/art/title-123",
+  "fileId": "file-uuid"
+}
+```
+
+**Response:** Updated deviation: `published` once all its files are live, otherwise `failed`, with
+`mayBeLive: true` if another file still needs an answer.
+
+### POST /api/deviations/:id/publish-again
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** "Publish again." Uploads the file again and publishes the deviation now, without
+the files that are already live.
+
+**Body:** `{}`, or `{ "fileId": "file-uuid" }` as above.
+
+**Response:** Updated deviation with `status: "publishing"`, or `failed` with `mayBeLive: true` if
+another file still needs an answer.
+
+**Errors of both:** `400` for a bad link or a missing `fileId`, `404` for an unknown deviation or
+file, `409` if nothing waits for an answer, it is still being checked, it was just answered, or
+the link belongs to another deviation.
+
+### POST /api/deviations/batch-\*
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** `batch-schedule`, `batch-reschedule`, `batch-publish-now`, `batch-cancel`,
+`batch-return-to-draft` and `batch-delete` (drafts and failed deviations, except ones that may be
+live). One refused deviation does not stop the others.
+
+**Body:** `deviationIds`, plus `scheduledAt` for `batch-schedule` and `batch-reschedule`.
+
+**Response:** `200`, even if every deviation was refused. Only an invalid body gets a `400`.
+
+```json
+{
+  "deviations": [
+    /* the updated deviations */
+  ],
+  "errors": [{ "id": "deviation-uuid", "error": "Deviation not found" }],
+  "summary": { "total": 2, "succeeded": 1, "failed": 1 }
+}
+```
+
+`errors` is left out when there are none. Repeated ids count once. `batch-delete` returns
+`success: true` and `deletedCount` instead of `deviations`.
 
 ---
 

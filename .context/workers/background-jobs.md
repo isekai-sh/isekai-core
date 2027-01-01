@@ -19,7 +19,7 @@
 
 1. Auto-Scheduler (every 5 minutes)
 2. Stuck Job Recovery (every 5 minutes)
-3. Past-Due Recovery (every 1 minute)
+3. Past-Due Recovery (every 10 minutes)
 4. Lock Cleanup (every 30 minutes)
 
 ---
@@ -366,7 +366,7 @@ Track recovery frequency - high recovery rate indicates worker stability issues.
 ## 3. Past-Due Recovery
 
 **File:** `apps/isekai-publisher/src/jobs/past-due-recovery.ts`
-**Schedule:** Every 1 minute (`*/1 * * * *`)
+**Schedule:** Every 10 minutes (`*/10 * * * *`)
 **Purpose:** Queue deviations whose `actualPublishAt` has passed
 
 **Problem:**
@@ -377,76 +377,14 @@ Track recovery frequency - high recovery rate indicates worker stability issues.
 - Automation scheduled for past time
 
 **Solution:**
-Scan for scheduled deviations past their time, queue immediately.
+Scan for deviations past their time and look at their job.
 
-**Implementation:**
+- A job that is waiting, delayed or active is left alone. It may be waiting out a retry delay or a long `Retry-After`.
+- Otherwise the post is queued again. It keeps its `retryCount` and waits as long as that count calls for.
+- A post that has used up `PUBLISHER_MAX_ATTEMPTS` tries ends with a reason instead, so one that kills the worker every time does not loop.
 
-```typescript
-const BATCH_SIZE = 50; // Process 50 at a time
-
-async function recoverPastDue() {
-  console.log('[Past-Due Recovery] Checking for past-due deviations...');
-
-  try {
-    const now = new Date();
-
-    // Find scheduled deviations past their publish time
-    const pastDue = await prisma.deviation.findMany({
-      where: {
-        status: 'scheduled',
-        actualPublishAt: { lte: now },
-        executionLockId: null, // Not currently being processed
-      },
-      take: BATCH_SIZE,
-      orderBy: { actualPublishAt: 'asc' }, // Oldest first
-    });
-
-    if (pastDue.length === 0) {
-      console.log('[Past-Due Recovery] No past-due deviations');
-      return;
-    }
-
-    console.log(`[Past-Due Recovery] Found ${pastDue.length} past-due deviations`);
-
-    for (const deviation of pastDue) {
-      const delay = Date.now() - deviation.actualPublishAt.getTime();
-      console.log(
-        `[Past-Due Recovery] Queueing ${deviation.id} (${Math.floor(delay / 1000)}s late)`
-      );
-
-      try {
-        // Add to queue with high priority
-        await deviationQueue.add(
-          'publish',
-          {
-            deviationId: deviation.id,
-          },
-          {
-            priority: 1, // High priority (default is 0)
-            attempts: 7,
-            backoff: { type: 'exponential', delay: 5000 },
-          }
-        );
-      } catch (error) {
-        console.error(`[Past-Due Recovery] Failed to queue ${deviation.id}:`, error);
-      }
-    }
-
-    console.log(`[Past-Due Recovery] Queued ${pastDue.length} past-due deviations`);
-  } catch (error) {
-    console.error('[Past-Due Recovery] Error in past-due recovery:', error);
-  }
-}
-```
-
-**Why 1-Minute Interval:**
-Frequent checks minimize delay for time-sensitive posts. Lightweight query (indexed on `status` + `actualPublishAt`).
-
-**Priority Queue:**
-Past-due jobs get priority 1 (higher than default 0) to process before newly scheduled jobs.
-
-**Batch Size:**
-Limit to 50 to prevent overwhelming queue if large backlog exists.
+**No Batch Size:**
+Posts waiting for a retry would fill a batch and hide the lost ones.
 
 ---
 
@@ -614,23 +552,6 @@ async function refreshUserToken(user: User) {
       lastRefreshTokenRefresh: new Date(),
     },
   });
-
-  // Send email if within 7 days
-  const daysUntilExpiry =
-    (user.refreshTokenExpiresAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000);
-
-  if (daysUntilExpiry <= 7 && !user.refreshTokenWarningEmailSent) {
-    await sendEmail({
-      to: user.email,
-      subject: 'DeviantArt Token Expiring Soon',
-      body: `Your refresh token expires in ${Math.floor(daysUntilExpiry)} days.`,
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { refreshTokenWarningEmailSent: true },
-    });
-  }
 }
 ```
 
@@ -653,7 +574,7 @@ async function startPublisher() {
   // Start cron jobs
   startAutoScheduler(); // Every 5 minutes
   startStuckJobRecovery(); // Every 5 minutes
-  startPastDueRecovery(); // Every 1 minute
+  startPastDueRecovery(); // Every 10 minutes
   startLockCleanup(); // Every 30 minutes
 
   console.log('Publisher ready');

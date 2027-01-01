@@ -1,16 +1,10 @@
 import { prisma, User, Deviation, DeviationFile } from '../db/index.js';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
-import type { UploadMode } from '@isekai/shared';
+import type { PublishResult } from '@isekai/shared';
 import { getDeviantArtAccessToken, stashUploadTitle } from '@isekai/shared';
 import { getS3Client, getStorageConfig } from '@isekai/shared/storage';
 
 // DeviantArt API response types
-interface DeviantArtTokenResponse {
-  access_token: string;
-  refresh_token: string;
-  expires_in: number;
-}
-
 interface DeviantArtStashSubmitResponse {
   itemid: string;
   stackid: string;
@@ -22,7 +16,18 @@ interface DeviantArtPublishResponse {
   url: string;
 }
 
-const DEVIANTART_TOKEN_URL = 'https://www.deviantart.com/oauth2/token';
+interface DeviantArtGalleryResponse {
+  results?: {
+    deviationid: string;
+    url?: string;
+    title?: string;
+    published_time?: string; // Seconds since 1970
+    is_deleted?: boolean;
+  }[];
+  has_more?: boolean;
+  next_offset?: number | null;
+}
+
 const DEVIANTART_API_URL = 'https://www.deviantart.com/api/v1/oauth2';
 
 // Get S3 client and config from shared storage module
@@ -63,11 +68,6 @@ export function getRefreshTokenStatus(user: User): RefreshTokenStatus {
   };
 }
 
-export interface PublishResult {
-  deviationId: string;
-  url: string;
-}
-
 // Helper function to fetch file from S3 storage
 async function fetchFileFromStorage(storageKey: string): Promise<Buffer> {
   const getCommand = new GetObjectCommand({
@@ -88,174 +88,222 @@ async function fetchFileFromStorage(storageKey: string): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-// Helper function to upload a single file to DeviantArt
-async function uploadSingleFileToDeviantArt(
+/** DeviantArt's own error code from an error body. Each endpoint has its own list. */
+function parseErrorCode(body: string): number | undefined {
+  try {
+    const code = JSON.parse(body).error_code;
+    return code === undefined || code === null ? undefined : Number(code);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What DeviantArt says is wrong with a post, for the artist to read. */
+function parseErrorReason(body: string): string {
+  try {
+    const { error_description: reason } = JSON.parse(body);
+    if (typeof reason === 'string' && reason.trim()) return reason.trim().slice(0, 500);
+  } catch {
+    // Not JSON
+  }
+  return body.trim().slice(0, 500);
+}
+
+/** Documented for /stash/submit: the submission to overwrite does not exist, for example. */
+const SUBMIT_CLIENT_ERROR = 1;
+
+/** True if the Sta.sh item to overwrite is gone: deleted by hand, or published. */
+export function isStashItemGone(error: any): boolean {
+  return error?.status === 400 && error.errorCode === SUBMIT_CLIENT_ERROR;
+}
+
+/**
+ * Upload a file with its metadata to Sta.sh. With `itemId` it replaces the file and
+ * metadata of that item, which keeps its links valid.
+ *
+ * @returns the Sta.sh item id
+ */
+export async function uploadToStash(
   file: DeviationFile,
   deviation: Deviation,
   accessToken: string,
-  isMultiImage: boolean = false
-): Promise<PublishResult> {
-  let itemId: string;
+  existingItemId?: string | null
+): Promise<string> {
+  // Fetch file from S3 storage
+  const fileBuffer = await fetchFileFromStorage(file.storageKey);
 
-  // Check if we already have a stashItemId from a previous attempt
-  if (deviation.stashItemId) {
-    console.log(`Reusing existing stash item ID: ${deviation.stashItemId}`);
-    itemId = deviation.stashItemId;
-  } else {
-    // Upload to sta.sh
-    // Fetch file from S3 storage
-    const fileBuffer = await fetchFileFromStorage(file.storageKey);
+  // Create form data for DeviantArt upload
+  const formData = new FormData();
+  const blob = new Blob([fileBuffer], { type: file.mimeType });
+  formData.append('file', blob, file.originalFilename);
 
-    // Create form data for DeviantArt upload
-    const formData = new FormData();
-    const blob = new Blob([fileBuffer], { type: file.mimeType });
-    formData.append('file', blob, file.originalFilename);
+  // For multi-image deviations, use the main deviation title
+  // For single files in multiple mode, could use original filename
+  // DeviantArt rejects Sta.sh titles longer than 50 UTF-8 bytes (despite
+  // describing the limit as characters). Keep Core's full title, but send
+  // the longest valid Unicode prefix to Sta.sh.
+  const stashTitle = stashUploadTitle(deviation.title);
+  formData.append('title', stashTitle);
 
-    // For multi-image deviations, use the main deviation title
-    // For single files in multiple mode, could use original filename
-    // DeviantArt rejects Sta.sh titles longer than 50 UTF-8 bytes (despite
-    // describing the limit as characters). Keep Core's full title, but send
-    // the longest valid Unicode prefix to Sta.sh.
-    const stashTitle = stashUploadTitle(deviation.title);
-    formData.append('title', stashTitle);
+  if (existingItemId) {
+    formData.append('itemid', existingItemId);
+    // What is empty or off is sent too, or the item would keep its old values
+    formData.append('artist_comments', deviation.description ?? '');
+    if (!deviation.isMature) formData.append('is_mature', 'false');
+    if (!deviation.isAiGenerated) formData.append('is_ai_generated', 'false');
+  } else if (deviation.description) {
+    formData.append('artist_comments', deviation.description);
+  }
 
-    if (deviation.description) {
-      formData.append('artist_comments', deviation.description);
+  // Note: Tags are NOT sent during stash/submit - they will be added during publish
+  // This is because DeviantArt's stash/submit doesn't properly handle tags
+
+  if (deviation.isMature) {
+    formData.append('is_mature', 'true');
+    if (deviation.matureLevel) {
+      formData.append('mature_level', deviation.matureLevel);
     }
+  }
 
-    // Note: Tags are NOT sent during stash/submit - they will be added during publish
-    // This is because DeviantArt's stash/submit doesn't properly handle tags
+  if (deviation.categoryPath) {
+    formData.append('catpath', deviation.categoryPath);
+  }
 
-    if (deviation.isMature) {
-      formData.append('is_mature', 'true');
-      if (deviation.matureLevel) {
-        formData.append('mature_level', deviation.matureLevel);
-      }
-    }
+  // Note: Gallery IDs are also NOT sent during stash/submit - will be added during publish
 
-    if (deviation.categoryPath) {
-      formData.append('catpath', deviation.categoryPath);
-    }
+  if (deviation.allowComments !== undefined) {
+    formData.append('allow_comments', deviation.allowComments.toString());
+  }
 
-    // Note: Gallery IDs are also NOT sent during stash/submit - will be added during publish
+  // Always send allow_free_download (DeviantArt needs explicit false)
+  formData.append('allow_free_download', deviation.allowFreeDownload.toString());
 
-    if (deviation.allowComments !== undefined) {
-      formData.append('allow_comments', deviation.allowComments.toString());
-    }
+  // Send watermark and display resolution settings
+  if (deviation.addWatermark !== undefined) {
+    formData.append('add_watermark', deviation.addWatermark.toString());
+  }
 
-    // Always send allow_free_download (DeviantArt needs explicit false)
-    formData.append('allow_free_download', deviation.allowFreeDownload.toString());
+  if (deviation.displayResolution !== undefined && deviation.displayResolution > 0) {
+    formData.append('display_resolution', deviation.displayResolution.toString());
+  }
 
-    // Send watermark and display resolution settings
-    if (deviation.addWatermark !== undefined) {
-      formData.append('add_watermark', deviation.addWatermark.toString());
-    }
+  if (deviation.isAiGenerated) {
+    formData.append('is_ai_generated', 'true');
+  }
 
-    if (deviation.displayResolution !== undefined && deviation.displayResolution > 0) {
-      formData.append('display_resolution', deviation.displayResolution.toString());
-    }
+  // Submit to DeviantArt
+  const uploadResponse = await fetch(`${DEVIANTART_API_URL}/stash/submit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: formData,
+  });
 
-    if (deviation.isAiGenerated) {
-      formData.append('is_ai_generated', 'true');
-    }
+  if (!uploadResponse.ok) {
+    const errorText = await uploadResponse.text();
 
-    // Submit to DeviantArt
-    const uploadResponse = await fetch(`${DEVIANTART_API_URL}/stash/submit`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: formData,
+    // Extract headers for rate limiting and debugging
+    const retryAfter = uploadResponse.headers.get('Retry-After');
+    const xRateLimit = uploadResponse.headers.get('X-RateLimit-Reset');
+    const xRateLimitRemaining = uploadResponse.headers.get('X-RateLimit-Remaining');
+
+    console.error('DeviantArt upload failed:', {
+      status: uploadResponse.status,
+      error: errorText,
+      retryAfter,
+      xRateLimit,
+      xRateLimitRemaining,
     });
 
-    if (!uploadResponse.ok) {
-      const errorText = await uploadResponse.text();
+    // Build detailed error with headers
+    const error: any = new Error(`DeviantArt API error: ${uploadResponse.status}`);
+    error.status = uploadResponse.status;
+    error.statusCode = uploadResponse.status;
+    error.response = uploadResponse;
+    error.retryAfter = retryAfter;
+    error.rateLimitReset = xRateLimit;
+    error.rateLimitRemaining = xRateLimitRemaining;
+    error.headers = Object.fromEntries(uploadResponse.headers.entries());
+    error.responseBody = errorText;
+    error.errorCode = parseErrorCode(errorText);
 
-      // Extract headers for rate limiting and debugging
-      const retryAfter = uploadResponse.headers.get('Retry-After');
-      const xRateLimit = uploadResponse.headers.get('X-RateLimit-Reset');
-      const xRateLimitRemaining = uploadResponse.headers.get('X-RateLimit-Remaining');
-
-      console.error('DeviantArt upload failed:', {
-        status: uploadResponse.status,
-        error: errorText,
-        retryAfter,
-        xRateLimit,
-        xRateLimitRemaining,
-      });
-
-      // Build detailed error with headers
-      const error: any = new Error(`DeviantArt API error: ${uploadResponse.status}`);
-      error.status = uploadResponse.status;
-      error.statusCode = uploadResponse.status;
-      error.response = uploadResponse;
-      error.retryAfter = retryAfter;
-      error.rateLimitReset = xRateLimit;
-      error.rateLimitRemaining = xRateLimitRemaining;
-      error.headers = Object.fromEntries(uploadResponse.headers.entries());
-      error.responseBody = errorText;
-
-      // Specific error messages based on status code
-      if (uploadResponse.status === 429) {
-        error.message = retryAfter
-          ? `DeviantArt API rate limit exceeded. Retry after ${retryAfter} seconds.`
-          : 'DeviantArt API rate limit exceeded. Please try again later.';
-      } else if (uploadResponse.status === 401) {
-        error.message = 'DeviantArt authentication failed. Please reconnect your account.';
-      } else if (uploadResponse.status === 403) {
-        error.message = 'DeviantArt permission denied. Check your account permissions.';
-      } else if (uploadResponse.status === 400) {
-        error.message = `DeviantArt validation error: ${errorText}`;
-      } else if (uploadResponse.status >= 500) {
-        error.message = `DeviantArt server error (${uploadResponse.status}). This is temporary.`;
-      } else {
-        error.message = `DeviantArt API error: ${uploadResponse.status} ${errorText}`;
-      }
-
-      throw error;
+    // Specific error messages based on status code
+    if (uploadResponse.status === 429) {
+      error.message = retryAfter
+        ? `DeviantArt API rate limit exceeded. Retry after ${retryAfter} seconds.`
+        : 'DeviantArt API rate limit exceeded. Please try again later.';
+    } else if (uploadResponse.status === 401) {
+      error.message = 'DeviantArt authentication failed. Please reconnect your account.';
+    } else if (uploadResponse.status === 403) {
+      error.message = 'DeviantArt permission denied. Check your account permissions.';
+    } else if (uploadResponse.status === 400) {
+      error.message = `DeviantArt validation error: ${parseErrorReason(errorText)}`;
+    } else if (uploadResponse.status >= 500) {
+      error.message = `DeviantArt server error (${uploadResponse.status}). This is temporary.`;
+    } else {
+      error.message = `DeviantArt API error: ${uploadResponse.status} ${errorText}`;
     }
 
-    const uploadResult = (await uploadResponse.json()) as DeviantArtStashSubmitResponse;
+    throw error;
+  }
 
-    // Log the full response for debugging
-    console.log('DeviantArt stash/submit response:', JSON.stringify(uploadResult, null, 2));
+  const uploadResult = (await uploadResponse.json()) as DeviantArtStashSubmitResponse;
 
-    // The stash/submit response should contain itemid or stackid
-    const rawItemId = uploadResult.itemid || uploadResult.stackid;
+  // Log the full response for debugging
+  console.log('DeviantArt stash/submit response:', JSON.stringify(uploadResult, null, 2));
 
-    if (!rawItemId) {
-      console.error('DeviantArt response missing item/stack ID. Full response:', uploadResult);
-      throw new Error(
-        `DeviantArt did not return an item ID. Response keys: ${Object.keys(uploadResult).join(', ')}`
-      );
-    }
+  // The stash/submit response should contain itemid or stackid
+  const rawItemId = uploadResult.itemid || uploadResult.stackid;
 
-    // Convert to string explicitly (DeviantArt returns numeric IDs, but Prisma expects String)
-    itemId = String(rawItemId);
-
-    console.log(
-      `Item uploaded to stash with ID: ${itemId} (type: ${typeof itemId}), storing for future retries...`
+  if (!rawItemId) {
+    console.error('DeviantArt response missing item/stack ID. Full response:', uploadResult);
+    throw new Error(
+      `DeviantArt did not return an item ID. Response keys: ${Object.keys(uploadResult).join(', ')}`
     );
-
-    // Store the itemId in the database to avoid duplicate uploads on retry
-    await prisma.deviation.update({
-      where: { id: deviation.id },
-      data: { stashItemId: itemId, updatedAt: new Date() },
-    });
   }
 
-  // Check if this is Sta.sh-only mode (don't publish, just submit)
-  if (deviation.stashOnly) {
-    console.log(`Sta.sh-only mode enabled. Skipping publish step for stash item ${itemId}`);
-    return {
-      deviationId: itemId, // Return stashItemId in deviationId field for consistency
-      url: '', // No URL for Sta.sh-only items
-    };
-  }
+  // Convert to string explicitly (DeviantArt returns numeric IDs, but Prisma expects String)
+  const itemId = String(rawItemId);
 
-  console.log(`Now publishing stash item ${itemId}...`);
+  console.log(`Item uploaded to stash with ID: ${itemId}`);
+  return itemId;
+}
 
-  // Step 2: Publish the stashed item
+/** Connection errors that come before anything is sent. */
+const NOT_SENT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function neverReachedDeviantArt(error: any): boolean {
+  const cause = error?.cause;
+  return NOT_SENT_CODES.has(cause?.code) || cause?.syscall === 'connect';
+}
+
+/** /stash/publish codes for an item that is gone or already published: it may be live. */
+const PUBLISH_MAYBE_LIVE_CODES = [7, 9];
+
+/**
+ * True if this answer to a publish call means that nothing went live. A server error or a
+ * timeout at their end (408) says nothing about it.
+ */
+function isRefusal(status: number, errorCode: number | undefined): boolean {
+  if (status < 400 || status >= 500 || status === 408 || status === 409) return false;
+  return errorCode === undefined || !PUBLISH_MAYBE_LIVE_CODES.includes(errorCode);
+}
+
+/**
+ * Publish a Sta.sh item. Never call it again for the same image unless the error has
+ * `nothingPublished`: after any other error the image may be live.
+ */
+export async function publishStashItem(
+  itemId: string,
+  deviation: Deviation,
+  accessToken: string
+): Promise<PublishResult> {
   // Build form data manually to properly handle arrays
   const formParts: string[] = [
     `itemid=${encodeURIComponent(itemId)}`,
@@ -318,25 +366,39 @@ async function uploadSingleFileToDeviantArt(
   const publishBody = formParts.join('&');
   console.log('Publishing with body:', publishBody);
 
-  const publishResponse = await fetch(`${DEVIANTART_API_URL}/stash/publish`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: publishBody,
-  });
+  let publishResponse: Response;
+  try {
+    publishResponse = await fetch(`${DEVIANTART_API_URL}/stash/publish`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: publishBody,
+    });
+  } catch (error) {
+    if (neverReachedDeviantArt(error)) Object.assign(error as Error, { nothingPublished: true });
+    throw error;
+  }
 
   if (!publishResponse.ok) {
     const errorText = await publishResponse.text();
+    const retryAfter = publishResponse.headers.get('Retry-After');
     console.error('DeviantArt publish failed:', {
       status: publishResponse.status,
       error: errorText,
+      retryAfter,
     });
 
-    const error: any = new Error(`DeviantArt publish error: ${publishResponse.status}`);
+    // Only for a refused post. In other answers the text could change how the error is handled.
+    const reason = publishResponse.status === 400 ? parseErrorReason(errorText) : '';
+    const error: any = new Error(
+      `DeviantArt publish error: ${publishResponse.status}${reason && ` - ${reason}`}`
+    );
     error.status = publishResponse.status;
+    error.retryAfter = retryAfter;
     error.responseBody = errorText;
+    error.nothingPublished = isRefusal(publishResponse.status, parseErrorCode(errorText));
     throw error;
   }
 
@@ -365,62 +427,41 @@ async function uploadSingleFileToDeviantArt(
   };
 }
 
-export async function publishToDeviantArt(
-  deviation: Deviation & { files: DeviationFile[] },
-  user: User,
-  uploadMode: UploadMode
-): Promise<PublishResult | PublishResult[]> {
-  // Refresh token if needed
-  const accessToken = await refreshTokenIfNeeded(user);
+export interface GalleryItem {
+  deviationId: string;
+  url: string;
+  title: string;
+  publishedAt: Date;
+}
 
-  if (!deviation.files || deviation.files.length === 0) {
-    throw new Error('No files to upload');
+/** One page of the account's own gallery. Not documented: that the newest come first. */
+export async function fetchGalleryPage(
+  accessToken: string,
+  offset: number
+): Promise<{ items: GalleryItem[]; nextOffset: number | null }> {
+  const query = new URLSearchParams({
+    limit: '24',
+    offset: String(offset),
+    mature_content: 'true',
+  });
+  const response = await fetch(`${DEVIANTART_API_URL}/gallery/all?${query}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error(`DeviantArt gallery error: ${response.status}`), {
+      status: response.status,
+    });
   }
 
-  // Sort files by sortOrder to ensure correct order
-  const sortedFiles = [...deviation.files].sort((a, b) => a.sortOrder - b.sortOrder);
-
-  if (uploadMode === 'multiple') {
-    // Multiple mode: Create separate deviation for each file
-    const results: PublishResult[] = [];
-
-    for (const file of sortedFiles) {
-      console.log(`Publishing file ${file.originalFilename} as separate deviation...`);
-
-      // Refresh token before EACH file upload to prevent expiration during long batch uploads
-      const freshAccessToken = await refreshTokenIfNeeded(user);
-
-      const result = await uploadSingleFileToDeviantArt(file, deviation, freshAccessToken, false);
-      results.push(result);
-
-      // Adaptive delay between uploads to avoid rate limiting
-      if (sortedFiles.indexOf(file) < sortedFiles.length - 1) {
-        const baseDelay = 3000; // 3 seconds base delay
-        const jitter = Math.random() * 1000; // 0-1s jitter
-        const delay = baseDelay + jitter;
-
-        console.log(`Waiting ${Math.round(delay)}ms before next upload to respect rate limits`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-
-    return results;
-  } else {
-    // Single mode: Upload first file (multi-image support TBD)
-    // TODO: Research DeviantArt multi-image API
-    // For now, we only upload the primary (first) file
-    console.log(`Publishing single deviation with ${sortedFiles.length} file(s)...`);
-
-    if (sortedFiles.length > 1) {
-      console.warn('Multi-image upload not yet supported. Uploading first file only.');
-    }
-
-    const primaryFile = sortedFiles[0];
-    return await uploadSingleFileToDeviantArt(
-      primaryFile,
-      deviation,
-      accessToken,
-      sortedFiles.length > 1
-    );
-  }
+  const page = (await response.json()) as DeviantArtGalleryResponse;
+  const items = (page.results ?? [])
+    .filter((item) => !item.is_deleted && item.url && item.published_time)
+    .map((item) => ({
+      deviationId: item.deviationid,
+      url: item.url!,
+      title: item.title ?? '',
+      publishedAt: new Date(Number(item.published_time) * 1000),
+    }));
+  return { items, nextOffset: page.has_more ? (page.next_offset ?? null) : null };
 }

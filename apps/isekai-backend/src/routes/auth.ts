@@ -214,8 +214,6 @@ router.get('/deviantart/callback', async (req, res) => {
           refreshToken: refresh_token,
           tokenExpiresAt,
           refreshTokenExpiresAt,
-          refreshTokenWarningEmailSent: false,
-          refreshTokenExpiredEmailSent: false,
           lastRefreshTokenRefresh: null,
           deviantArtAuthState: 'active',
           credentialVersion: { increment: 1 },

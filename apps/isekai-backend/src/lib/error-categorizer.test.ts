@@ -26,7 +26,6 @@ describe('ErrorCategorizer', () => {
 
       expect(result.category).toBe(ErrorCategory.RATE_LIMIT);
       expect(result.isRetryable).toBe(true);
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
     });
 
     it('should categorize 401 as AUTH_ERROR by default', () => {
@@ -180,7 +179,6 @@ describe('ErrorCategorizer', () => {
       const result = ErrorCategorizer.categorize(error);
 
       expect(result.category).toBe(ErrorCategory.QUOTA_EXCEEDED);
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
     });
 
     it('should detect token expiration from message', () => {
@@ -300,11 +298,10 @@ describe('ErrorCategorizer', () => {
   });
 
   describe('retry strategies', () => {
-    it('should configure RATE_LIMIT with circuit breaker', () => {
+    it('should configure RATE_LIMIT', () => {
       const error = { status: 429 };
       const result = ErrorCategorizer.categorize(error);
 
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
       expect(result.retryStrategy.maxAttempts).toBe(7);
       expect(result.retryStrategy.backoffMs).toEqual([
         5000, 10000, 20000, 40000, 80000, 160000, 300000,
@@ -319,7 +316,6 @@ describe('ErrorCategorizer', () => {
 
       expect(result.retryStrategy.maxAttempts).toBe(3);
       expect(result.retryStrategy.backoffMs).toEqual([2000, 5000, 10000]);
-      expect(result.retryStrategy.useCircuitBreaker).toBe(false);
       expect(result.retryStrategy.shouldRetry).toBe(true);
     });
 
@@ -361,11 +357,10 @@ describe('ErrorCategorizer', () => {
       expect(result.retryStrategy.shouldRetry).toBe(true);
     });
 
-    it('should configure QUOTA_EXCEEDED with circuit breaker and long delays', () => {
+    it('should configure QUOTA_EXCEEDED with long delays', () => {
       const error = { message: 'API quota exceeded' };
       const result = ErrorCategorizer.categorize(error);
 
-      expect(result.retryStrategy.useCircuitBreaker).toBe(true);
       expect(result.retryStrategy.maxAttempts).toBe(3);
       expect(result.retryStrategy.backoffMs).toEqual([60000, 120000, 180000]);
       expect(result.retryStrategy.shouldRetry).toBe(true);
@@ -464,7 +459,6 @@ describe('ErrorCategorizer', () => {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [null as any, null as any, null as any], // Simulate missing values
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         },
         errorContext: {

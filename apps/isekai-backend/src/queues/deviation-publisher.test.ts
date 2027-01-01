@@ -76,6 +76,19 @@ describe('backend deviation publisher queue producer', () => {
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
+  it.each(['delayed', 'waiting', 'prioritized'])(
+    'replaces a %s job, which would publish at its old time',
+    async (state) => {
+      mocks.getState.mockResolvedValue(state);
+      mocks.getJob.mockResolvedValue({ getState: mocks.getState, remove: mocks.remove });
+      const { publishDeviationNow, scheduleDeviation } = await import('./deviation-publisher.js');
+      await publishDeviationNow('dev-1', 'user-1', 'single');
+      await scheduleDeviation('dev-1', 'user-1', new Date(Date.now() + 60_000), 'single');
+      expect(mocks.remove).toHaveBeenCalledTimes(2);
+      expect(mocks.add).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('replaces a failed job before requeueing', async () => {
     mocks.getState.mockResolvedValue('failed');
     mocks.getJob.mockResolvedValue({ getState: mocks.getState, remove: mocks.remove });

@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { PublishDeferredError } from '@isekai/shared';
+import { Backoffs, DelayedError, type Job } from 'bullmq';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Set environment before imports
@@ -38,7 +40,8 @@ let queueOptions: any = {};
 let workerOptions: any = {};
 const eventHandlers: Map<string, (...args: any[]) => any> = new Map();
 
-vi.mock('bullmq', () => ({
+vi.mock('bullmq', async () => ({
+  ...(await vi.importActual<typeof import('bullmq')>('bullmq')),
   Queue: class MockQueue {
     name: string;
     opts: any;
@@ -56,10 +59,6 @@ vi.mock('bullmq', () => ({
     getJobs = mockQueueGetJobs;
   },
   Worker: class MockWorker {
-    static RateLimitError() {
-      return new Error('bullmq:rateLimitExceeded');
-    }
-
     constructor(name: string, processor: (...args: any[]) => any, options: any) {
       workerProcessor = processor;
       workerOptions = options;
@@ -95,13 +94,6 @@ vi.mock('./storage-cleanup.js', () => ({
   queueStorageCleanup: (...args: any[]) => mockQueueStorageCleanup(...args),
 }));
 
-// Mock email service
-const mockSendRefreshTokenExpiredJobNotification = vi.fn();
-vi.mock('../lib/email-service.js', () => ({
-  sendRefreshTokenExpiredJobNotification: (...args: any[]) =>
-    mockSendRefreshTokenExpiredJobNotification(...args),
-}));
-
 // Mock StructuredLogger
 const mockLoggerInfo = vi.fn();
 const mockLoggerError = vi.fn();
@@ -121,15 +113,9 @@ vi.mock('../lib/structured-logger.js', () => ({
 
 // Mock shared publisher core
 const mockPublishDeviationJob = vi.fn();
-vi.mock('@isekai/shared', () => ({
+vi.mock('@isekai/shared', async () => ({
+  ...(await vi.importActual<typeof import('@isekai/shared')>('@isekai/shared')),
   publishDeviationJob: (...args: any[]) => mockPublishDeviationJob(...args),
-}));
-
-// Mock error categorizer
-vi.mock('../lib/error-categorizer.js', () => ({
-  ErrorCategorizer: class MockErrorCategorizer {
-    categorize = vi.fn();
-  },
 }));
 
 // Mock rate limiter
@@ -155,23 +141,12 @@ vi.mock('../lib/publisher-metrics.js', () => ({
   },
 }));
 
-// Mock circuit breaker
-vi.mock('../lib/circuit-breaker.js', () => ({
-  CircuitBreaker: {
-    shouldAllowRequest: vi.fn(),
-  },
-  withCircuitBreaker: vi.fn(),
-}));
-
 // Mock prisma
 vi.mock('../db/index.js', async () => {
   const actual = await vi.importActual('../db/index.js');
   return {
     ...actual,
     prisma: {
-      user: {
-        updateMany: vi.fn(),
-      },
       deviation: {
         findFirst: vi.fn(),
         update: vi.fn(),
@@ -205,7 +180,6 @@ describe('deviation-publisher', () => {
     // Import mocked prisma
     const db = await import('../db/index.js');
     prisma = db.prisma;
-    prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
     // Import module to initialize queue and worker
     // This will call mockWorkerOn for each event handler
@@ -252,8 +226,6 @@ describe('deviation-publisher', () => {
           logger: expect.any(Object),
           rateLimiter: expect.any(Object),
           metricsCollector: expect.any(Object),
-          CircuitBreaker: expect.any(Object),
-          withCircuitBreaker: expect.any(Function),
           publishToDeviantArt: expect.any(Function),
           queueStorageCleanup: expect.any(Function),
           errorCategorizer: expect.any(Object),
@@ -261,141 +233,24 @@ describe('deviation-publisher', () => {
       );
     });
 
-    it('should handle refresh token expired error', async () => {
-      const tokenExpiredError: any = new Error(
-        'REFRESH_TOKEN_EXPIRED: DeviantArt refresh token has expired'
-      );
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-
-      const mockDeviation = {
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test Deviation',
-        user: {
-          id: 'user-123',
-          username: 'testuser',
-          email: 'test@example.com',
-        },
-      };
-
-      prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
+    it.each([
+      Object.assign(new Error('Token is gone'), { code: 'REFRESH_TOKEN_EXPIRED' }),
+      new Error('Something went wrong: REFRESH_TOKEN_EXPIRED'),
+    ])('keeps the posts of an account that must reconnect: %s', async (error) => {
+      mockPublishDeviationJob.mockRejectedValue(error);
       const mockJob = {
         id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
+        data: { deviationId: 'dev-123', userId: 'user-123', uploadMode: 'single' },
         attemptsMade: 0,
         opts: { attempts: 7 },
       };
 
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
+      await expect(workerProcessor(mockJob)).rejects.toThrow(error);
 
-      // Scheduled work is preserved; only the once-per-incident notification is claimed.
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalledWith({
-        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
-        data: { refreshTokenExpiredEmailSent: true },
+      expect(mockLoggerError).toHaveBeenCalledWith(expect.stringContaining('pending reconnect'), {
+        userId: 'user-123',
       });
-
-      // Verify notification was sent
-      expect(mockSendRefreshTokenExpiredJobNotification).toHaveBeenCalledWith(
-        mockDeviation.user,
-        mockDeviation.title
-      );
-    });
-
-    it('should handle refresh token expired error with message check', async () => {
-      const tokenExpiredError = new Error('Something went wrong: REFRESH_TOKEN_EXPIRED');
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-
-      const mockDeviation = {
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test Deviation',
-        user: {
-          id: 'user-123',
-          username: 'testuser',
-          email: 'test@example.com',
-        },
-      };
-
-      prisma.deviation.findFirst.mockResolvedValue(mockDeviation);
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).toHaveBeenCalled();
-    });
-
-    it('should skip notification if deviation not found', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue(null);
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
-    });
-
-    it('should skip notification if user not found', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue({
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test',
-        user: null,
-      });
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
     it('should re-throw non-refresh-token errors', async () => {
@@ -418,29 +273,28 @@ describe('deviation-publisher', () => {
 
       expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
       expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
-    it('should defer rate-limited jobs without consuming their retry budget', async () => {
-      mockPublishDeviationJob.mockRejectedValue(
-        new Error('RATE_LIMITED: Wait 229ms - ADAPTIVE_DELAY')
-      );
-
-      const mockJob = {
+    it('delays only the limited job, by the time core asked for', async () => {
+      mockPublishDeviationJob.mockRejectedValue(new PublishDeferredError(60_000, 'RETRY_AFTER'));
+      const job = {
         id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
+        data: { deviationId: 'dev-123', userId: 'user-123', uploadMode: 'single' },
         attemptsMade: 0,
+        attemptsStarted: 1,
         opts: { attempts: 7 },
+        moveToDelayed: vi.fn(),
       };
+      const before = Date.now();
 
-      await expect(workerProcessor(mockJob)).rejects.toThrow('bullmq:rateLimitExceeded');
-      expect(mockWorkerRateLimit).toHaveBeenCalledWith(229);
-      expect(prisma.deviation.findFirst).not.toHaveBeenCalled();
+      // BullMQ leaves a job that throws DelayedError alone, so no attempt is used
+      await expect(workerProcessor(job, 'token')).rejects.toBeInstanceOf(DelayedError);
+
+      expect(job.moveToDelayed).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 'token');
+      const waitMs = job.moveToDelayed.mock.calls[0][0] - before;
+      expect(waitMs).toBeGreaterThanOrEqual(60_000);
+      expect(waitMs).toBeLessThan(62_000);
+      expect(mockWorkerRateLimit).not.toHaveBeenCalled();
     });
 
     it('should pass queueStorageCleanup function to publishDeviationJob', async () => {
@@ -516,37 +370,23 @@ describe('deviation-publisher', () => {
       expect(delay).toBe(0);
     });
 
-    it('should skip if job already exists in waiting state', async () => {
-      const { scheduleDeviation } = await import('./deviation-publisher.js');
+    it.each(['waiting', 'delayed', 'prioritized'])(
+      'replaces a %s job, which would publish at its old time',
+      async (state) => {
+        const { scheduleDeviation } = await import('./deviation-publisher.js');
+        const remove = vi.fn();
+        mockQueueGetJob.mockResolvedValue({
+          id: 'job-existing',
+          getState: vi.fn().mockResolvedValue(state),
+          remove,
+        });
 
-      const mockExistingJob = {
-        id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('waiting'),
-      };
+        await scheduleDeviation('dev-123', 'user-123', new Date(Date.now() + 60000), 'single');
 
-      mockQueueGetJob.mockResolvedValue(mockExistingJob);
-
-      const publishAt = new Date(Date.now() + 60000);
-      await scheduleDeviation('dev-123', 'user-123', publishAt, 'single');
-
-      expect(mockQueueAdd).not.toHaveBeenCalled();
-    });
-
-    it('should skip if job already exists in delayed state', async () => {
-      const { scheduleDeviation } = await import('./deviation-publisher.js');
-
-      const mockExistingJob = {
-        id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('delayed'),
-      };
-
-      mockQueueGetJob.mockResolvedValue(mockExistingJob);
-
-      const publishAt = new Date(Date.now() + 60000);
-      await scheduleDeviation('dev-123', 'user-123', publishAt, 'single');
-
-      expect(mockQueueAdd).not.toHaveBeenCalled();
-    });
+        expect(remove).toHaveBeenCalledOnce();
+        expect(mockQueueAdd).toHaveBeenCalledOnce();
+      }
+    );
 
     it('should skip if job already exists in active state', async () => {
       const { scheduleDeviation } = await import('./deviation-publisher.js');
@@ -651,12 +491,12 @@ describe('deviation-publisher', () => {
       expect(addCall[2].delay).toBeUndefined();
     });
 
-    it('should skip if job already exists', async () => {
+    it('should skip if the job is already running', async () => {
       const { publishDeviationNow } = await import('./deviation-publisher.js');
 
       const mockExistingJob = {
         id: 'job-existing',
-        getState: vi.fn().mockResolvedValue('waiting'),
+        getState: vi.fn().mockResolvedValue('active'),
       };
 
       mockQueueGetJob.mockResolvedValue(mockExistingJob);
@@ -665,6 +505,24 @@ describe('deviation-publisher', () => {
 
       expect(mockQueueAdd).not.toHaveBeenCalled();
     });
+
+    it.each(['waiting', 'delayed', 'prioritized'])(
+      'replaces a %s job, which would publish at its old time',
+      async (state) => {
+        const { publishDeviationNow } = await import('./deviation-publisher.js');
+        const remove = vi.fn();
+        mockQueueGetJob.mockResolvedValue({
+          id: 'job-existing',
+          getState: vi.fn().mockResolvedValue(state),
+          remove,
+        });
+
+        await publishDeviationNow('dev-123', 'user-123', 'single');
+
+        expect(remove).toHaveBeenCalledOnce();
+        expect(mockQueueAdd).toHaveBeenCalledOnce();
+      }
+    );
 
     it('should remove and re-queue if job exists in failed state', async () => {
       const { publishDeviationNow } = await import('./deviation-publisher.js');
@@ -716,99 +574,38 @@ describe('deviation-publisher', () => {
     });
   });
 
-  describe('calculateBackoff', () => {
-    it('should extract wait time from RATE_LIMITED error message', async () => {
-      // Import the module to initialize the queue
-      await import('./deviation-publisher.js');
+  describe('retry delay', () => {
+    /** The delay BullMQ works out for a failed job, after its options went through Redis. */
+    const delayFor = (attemptsMade: number, error: Error, jobOptions = queueOptions) => {
+      const stored = JSON.parse(JSON.stringify(jobOptions.defaultJobOptions));
+      return Backoffs.calculate(
+        stored.backoff,
+        attemptsMade,
+        error,
+        {} as Job,
+        workerOptions.settings?.backoffStrategy
+      );
+    };
+    const outage = (fields = {}) => Object.assign(new Error('x'), { status: 503 }, fields);
 
-      // Create a rate limit error
-      const error = new Error('RATE_LIMITED: Wait 5000ms');
-
-      // Access the backoff function from captured queue options
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(5000);
+    it('survives Redis and follows the error category', () => {
+      expect(delayFor(1, outage())).toBeGreaterThanOrEqual(48_000);
+      expect(delayFor(1, outage())).toBeLessThanOrEqual(72_000);
+      expect(delayFor(5, outage())).toBeGreaterThanOrEqual(16 * 60_000);
+      expect(delayFor(1, new Error('Something odd'))).toBeLessThanOrEqual(6_000);
     });
 
-    it('should extract wait time from RATE_LIMIT error message', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('RATE_LIMIT: Wait 15000ms');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(15000);
+    it("uses the post's own count of tries when recovery started a new job", () => {
+      expect(delayFor(1, outage({ publishAttempt: 5 }))).toBeGreaterThanOrEqual(16 * 60_000);
     });
 
-    it('should handle CIRCUIT_OPEN error with 30 second wait', async () => {
-      await import('./deviation-publisher.js');
+    it('applies to jobs queued before the strategy existed', async () => {
+      mockPublishDeviationJob.mockResolvedValue({ success: true, results: [] });
+      const job = { id: 'old', data: {}, opts: { attempts: 7 } as any };
 
-      const error = new Error('CIRCUIT_OPEN: Circuit breaker is open');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
+      await workerProcessor(job);
 
-      const backoff = backoffFn(2, error);
-      expect(backoff).toBe(30000);
-    });
-
-    it('should use exponential backoff for regular errors - attempt 0', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(0, error);
-      expect(backoff).toBe(2000); // 2s
-    });
-
-    it('should use exponential backoff for regular errors - attempt 1', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // 4s
-    });
-
-    it('should use exponential backoff for regular errors - attempt 2', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(2, error);
-      expect(backoff).toBe(8000); // 8s
-    });
-
-    it('should cap exponential backoff at 64 seconds', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('Network error');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(10, error);
-      expect(backoff).toBe(64000); // Max 64s
-    });
-
-    it('should handle error without message gracefully', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = {} as Error;
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // Default exponential
-    });
-
-    it('should handle rate limit without wait time in message', async () => {
-      await import('./deviation-publisher.js');
-
-      const error = new Error('RATE_LIMITED: Too many requests');
-      const backoffFn = queueOptions.defaultJobOptions.backoff;
-
-      const backoff = backoffFn(1, error);
-      expect(backoff).toBe(4000); // Falls back to exponential
+      expect(job.opts.backoff).toEqual({ type: 'custom' });
     });
   });
 
@@ -908,7 +705,7 @@ describe('deviation-publisher', () => {
       await import('./deviation-publisher.js');
 
       expect(queueOptions.defaultJobOptions.attempts).toBe(7);
-      expect(queueOptions.defaultJobOptions.backoff).toBeTypeOf('function');
+      expect(queueOptions.defaultJobOptions.backoff).toEqual({ type: 'custom' });
       expect(queueOptions.defaultJobOptions.removeOnComplete).toEqual({
         age: 48 * 3600,
         count: 5000,
@@ -1006,44 +803,6 @@ describe('deviation-publisher', () => {
 
       await expect(workerProcessor(mockJob)).rejects.toThrow('Connection timeout');
     });
-
-    it('should handle refresh token error and still throw', async () => {
-      const tokenError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenError);
-
-      prisma.deviation.findFirst.mockResolvedValue({
-        id: 'dev-123',
-        userId: 'user-123',
-        title: 'Test',
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-        },
-      });
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      // Should throw after handling
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      // The schedule is preserved and the incident notification is claimed once.
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(prisma.user.updateMany).toHaveBeenCalledWith({
-        where: { id: 'user-123', refreshTokenExpiredEmailSent: false },
-        data: { refreshTokenExpiredEmailSent: true },
-      });
-    });
   });
 
   describe('Upload Mode Support', () => {
@@ -1132,8 +891,6 @@ describe('deviation-publisher', () => {
       expect(deps).toHaveProperty('logger');
       expect(deps).toHaveProperty('rateLimiter');
       expect(deps).toHaveProperty('metricsCollector');
-      expect(deps).toHaveProperty('CircuitBreaker');
-      expect(deps).toHaveProperty('withCircuitBreaker');
       expect(deps).toHaveProperty('publishToDeviantArt');
       expect(deps).toHaveProperty('queueStorageCleanup');
       expect(deps).toHaveProperty('errorCategorizer');
@@ -1235,31 +992,6 @@ describe('deviation-publisher', () => {
         }),
         expect.any(Object)
       );
-    });
-
-    it('should handle refresh token expiration when deviation has no user', async () => {
-      const tokenExpiredError: any = new Error('REFRESH_TOKEN_EXPIRED');
-      tokenExpiredError.code = 'REFRESH_TOKEN_EXPIRED';
-
-      mockPublishDeviationJob.mockRejectedValue(tokenExpiredError);
-      prisma.deviation.findFirst.mockResolvedValue(null);
-
-      const mockJob = {
-        id: 'job-123',
-        data: {
-          deviationId: 'dev-123',
-          userId: 'user-123',
-          uploadMode: 'single',
-        },
-        attemptsMade: 0,
-        opts: { attempts: 7 },
-      };
-
-      await expect(workerProcessor(mockJob)).rejects.toThrow('REFRESH_TOKEN_EXPIRED');
-
-      // Should not try to update or send email
-      expect(prisma.deviation.updateMany).not.toHaveBeenCalled();
-      expect(mockSendRefreshTokenExpiredJobNotification).not.toHaveBeenCalled();
     });
 
     it('should handle completed event with different result types', async () => {

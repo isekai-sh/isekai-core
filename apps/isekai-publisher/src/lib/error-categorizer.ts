@@ -6,7 +6,7 @@
  */
 
 export enum ErrorCategory {
-  RATE_LIMIT = 'RATE_LIMIT', // 429 - Use circuit breaker + adaptive backoff
+  RATE_LIMIT = 'RATE_LIMIT', // 429 - Delayed by the rate limiter
   AUTH_ERROR = 'AUTH_ERROR', // 401, 403 - Refresh token, then retry
   NETWORK_ERROR = 'NETWORK_ERROR', // Timeout, connection errors
   VALIDATION_ERROR = 'VALIDATION_ERROR', // 400 - No retry, move to DLQ
@@ -21,7 +21,6 @@ export interface RetryStrategy {
   shouldRetry: boolean;
   maxAttempts: number;
   backoffMs: number[];
-  useCircuitBreaker: boolean;
   requiresTokenRefresh: boolean;
 }
 
@@ -41,6 +40,30 @@ export interface CategorizedError {
   retryStrategy: RetryStrategy;
   errorContext: ErrorContext;
 }
+
+/**
+ * Waits between tries when DeviantArt or the network is down: 38 minutes in total,
+ * at least 30 after jitter, because shorter outages used to cost real posts.
+ */
+export const OUTAGE_BACKOFF_MS = [1, 2, 5, 10, 20].map((minutes) => minutes * 60_000);
+
+/** Codes of a request that got no answer, from Node, undici and the token manager. */
+const NETWORK_ERROR_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'TOKEN_REFRESH_BUSY',
+  'TOKEN_REFRESH_NETWORK_ERROR',
+]);
 
 /**
  * Error Categorizer
@@ -116,8 +139,13 @@ export class ErrorCategorizer {
       return ErrorCategory.VALIDATION_ERROR;
     }
 
-    if (status >= 500 && status <= 504) {
+    if (status >= 500 && status < 600) {
       return ErrorCategory.SERVER_ERROR;
+    }
+
+    // A failed fetch is a TypeError whose reason is only in its cause
+    if (NETWORK_ERROR_CODES.has(error.code) || NETWORK_ERROR_CODES.has(error.cause?.code)) {
+      return ErrorCategory.NETWORK_ERROR;
     }
 
     // Check error message patterns
@@ -148,10 +176,7 @@ export class ErrorCategorizer {
       message.includes('econnreset') ||
       message.includes('econnrefused') ||
       message.includes('network') ||
-      error.code === 'ETIMEDOUT' ||
-      error.code === 'ECONNRESET' ||
-      error.code === 'ECONNREFUSED' ||
-      error.code === 'ENETUNREACH'
+      message.includes('fetch failed')
     ) {
       return ErrorCategory.NETWORK_ERROR;
     }
@@ -182,12 +207,13 @@ export class ErrorCategorizer {
    */
   private static getRetryStrategy(category: ErrorCategory): RetryStrategy {
     switch (category) {
+      // Never reaches these numbers in the publisher: a rate limit delays the job
+      // for as long as the rate limiter says and uses no attempt.
       case ErrorCategory.RATE_LIMIT:
         return {
           shouldRetry: true,
           maxAttempts: 7,
           backoffMs: [5000, 10000, 20000, 40000, 80000, 160000, 300000], // Up to 5 minutes
-          useCircuitBreaker: true,
           requiresTokenRefresh: false,
         };
 
@@ -196,7 +222,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [2000, 5000, 10000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false, // Will be handled by refresh logic
         };
 
@@ -205,7 +230,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 2,
           backoffMs: [1000, 3000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: true,
         };
 
@@ -214,25 +238,22 @@ export class ErrorCategorizer {
           shouldRetry: false, // Cannot retry - user must re-authenticate
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
       case ErrorCategory.NETWORK_ERROR:
         return {
           shouldRetry: true,
-          maxAttempts: 5,
-          backoffMs: [2000, 4000, 8000, 16000, 32000],
-          useCircuitBreaker: false,
+          maxAttempts: OUTAGE_BACKOFF_MS.length + 1,
+          backoffMs: OUTAGE_BACKOFF_MS,
           requiresTokenRefresh: false,
         };
 
       case ErrorCategory.SERVER_ERROR:
         return {
           shouldRetry: true,
-          maxAttempts: 5,
-          backoffMs: [3000, 6000, 12000, 24000, 48000],
-          useCircuitBreaker: false,
+          maxAttempts: OUTAGE_BACKOFF_MS.length + 1,
+          backoffMs: OUTAGE_BACKOFF_MS,
           requiresTokenRefresh: false,
         };
 
@@ -241,7 +262,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [60000, 120000, 180000], // 1, 2, 3 minutes
-          useCircuitBreaker: true,
           requiresTokenRefresh: false,
         };
 
@@ -250,7 +270,6 @@ export class ErrorCategorizer {
           shouldRetry: false,
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -259,7 +278,6 @@ export class ErrorCategorizer {
           shouldRetry: true,
           maxAttempts: 3,
           backoffMs: [5000, 15000, 30000],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
 
@@ -268,7 +286,6 @@ export class ErrorCategorizer {
           shouldRetry: false,
           maxAttempts: 0,
           backoffMs: [],
-          useCircuitBreaker: false,
           requiresTokenRefresh: false,
         };
     }

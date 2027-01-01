@@ -103,41 +103,23 @@ if (result.count === 0) {
 **Problem:** Hammering API with rapid requests triggers 429 rate limit bans
 
 ```typescript
-// ❌ BAD: No rate limiting or circuit breaker
+// ❌ BAD: No rate limiting
 for (const deviation of deviations) {
   await publishToDeviantArt(deviation); // Rapid-fire requests!
 }
 ```
 
-**✅ CORRECT: Use circuit breaker and adaptive rate limiter**
+**✅ CORRECT: Ask the rate limiter and delay the job**
 
 ```typescript
-import { circuitBreaker } from '../lib/circuit-breaker';
-import { rateLimiter } from '../lib/adaptive-rate-limiter';
-
-for (const deviation of deviations) {
-  if (circuitBreaker.isOpen()) {
-    console.log('Circuit breaker open, skipping publish');
-    continue;
-  }
-
-  await rateLimiter.waitForSlot(); // Adaptive delay
-
-  try {
-    await publishToDeviantArt(deviation);
-    circuitBreaker.recordSuccess();
-    rateLimiter.recordSuccess();
-  } catch (error) {
-    if (error.status === 429) {
-      circuitBreaker.recordFailure();
-      rateLimiter.recordFailure();
-    }
-    throw error;
-  }
+const check = await rateLimiter.shouldAllowRequest(userId);
+if (!check.allowed) {
+  // The worker delays this job only; no attempt is used
+  throw new PublishDeferredError(check.waitMs, check.reason);
 }
 ```
 
-**Why:** DeviantArt API has strict rate limits. Three consecutive 429s trigger circuit breaker for 5-minute cooldown.
+**Why:** DeviantArt limits each account. Waiting must not use up the post's tries or hold up other accounts.
 
 ### ❌ Not Handling Token Expiry
 

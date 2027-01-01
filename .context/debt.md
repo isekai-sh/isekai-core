@@ -91,7 +91,6 @@
 **Plan:**
 
 - Add retry logic with exponential backoff
-- Send email notifications on repeated failures
 - Provide clear UI for re-authentication
 - Add token health dashboard
 

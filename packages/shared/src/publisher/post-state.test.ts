@@ -15,8 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from 'vitest';
-import { markFailed, returnToDraft } from './post-state.js';
+import { describe, expect, it, vi } from 'vitest';
+import { markFailed, returnToDraft, stopPublishing } from './post-state.js';
 
 const unscheduled = { scheduledAt: null, actualPublishAt: null, jitterSeconds: 0 };
 
@@ -39,6 +39,42 @@ describe('post state', () => {
       status: 'failed',
       ...unscheduled,
       errorMessage: 'Title too long',
+      failedAt: expect.any(Date),
+    });
+  });
+
+  describe('a post that is given up', () => {
+    const stop = async (stashOnly: boolean) => {
+      const prisma = {
+        deviation: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        subscriptionQueue: { updateMany: vi.fn() },
+      };
+      await stopPublishing(prisma as any, { id: 'post', stashOnly }, 'Title too long');
+      return {
+        post: prisma.deviation.updateMany.mock.calls[0][0].data,
+        subscription: prisma.subscriptionQueue.updateMany.mock.calls[0]?.[0],
+      };
+    };
+
+    it('waits as failed, where no automation picks it up', async () => {
+      const { post, subscription } = await stop(false);
+
+      expect(post).toMatchObject({
+        status: 'failed',
+        errorMessage: 'Title too long',
+        executionLockId: null,
+      });
+      expect(subscription).toBeUndefined();
+    });
+
+    it('is a draft again if it only went to Sta.sh, with the reason on its subscription', async () => {
+      const { post, subscription } = await stop(true);
+
+      expect(post).toMatchObject({ status: 'draft', stashOnly: false, ...unscheduled });
+      expect(subscription).toMatchObject({
+        where: { deviationId: 'post', status: 'pending' },
+        data: { status: 'failed', errorMessage: 'Title too long' },
+      });
     });
   });
 });

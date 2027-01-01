@@ -217,18 +217,6 @@ describe('publisher-metrics', () => {
     });
   });
 
-  describe('recordCircuitBreakerOpen', () => {
-    it('should increment circuit breaker open count', () => {
-      const collector = new PublisherMetricsCollector(null);
-
-      collector.recordCircuitBreakerOpen();
-      collector.recordCircuitBreakerOpen();
-
-      const metrics = collector.getMetrics();
-      expect(metrics.circuitBreakerOpenCount).toBe(2);
-    });
-  });
-
   describe('recordJobRetry', () => {
     it('should increment retry count', () => {
       const collector = new PublisherMetricsCollector(null);
@@ -385,16 +373,14 @@ describe('publisher-metrics', () => {
       expect(output).toContain(`publisher_errors_total{category="${ErrorCategory.RATE_LIMIT}"} 1`);
     });
 
-    it('should include rate limit and circuit breaker metrics', () => {
+    it('should include rate limit metrics', () => {
       const collector = new PublisherMetricsCollector(null);
 
       collector.recordRateLimitHit('user-1', 1000);
-      collector.recordCircuitBreakerOpen();
 
       const output = collector.exportPrometheusFormat();
 
       expect(output).toContain('publisher_rate_limit_hits_total 1');
-      expect(output).toContain('publisher_circuit_breaker_opens_total 1');
     });
 
     it('should include HELP and TYPE comments', () => {
@@ -512,7 +498,6 @@ describe('publisher-metrics', () => {
         200
       );
       collector.recordRateLimitHit('user-1', 1000);
-      collector.recordCircuitBreakerOpen();
       collector.recordJobRetry('job-1');
 
       collector.reset();
@@ -523,7 +508,6 @@ describe('publisher-metrics', () => {
       expect(metrics.failedJobs).toBe(0);
       expect(metrics.retriedJobs).toBe(0);
       expect(metrics.rateLimitHits).toBe(0);
-      expect(metrics.circuitBreakerOpenCount).toBe(0);
       expect(Object.keys(metrics.errorsByCategory).length).toBe(0);
     });
   });

@@ -160,6 +160,7 @@ model User {
   refreshToken                 String    @map("refresh_token")
   tokenExpiresAt               DateTime  @map("token_expires_at")
   refreshTokenExpiresAt        DateTime  @map("refresh_token_expires_at")
+  // Unused since the reconnect emails were removed. Kept so that older versions still run.
   refreshTokenWarningEmailSent Boolean   @default(false) @map("refresh_token_warning_email_sent")
   refreshTokenExpiredEmailSent Boolean   @default(false) @map("refresh_token_expired_email_sent")
   lastRefreshTokenRefresh      DateTime? @map("last_refresh_token_refresh")
@@ -262,6 +263,8 @@ model Deviation {
   deviationId  String? @map("deviation_id")
   deviationUrl String? @map("deviation_url")
   errorMessage String? @map("error_message")
+  // When it last failed. `updatedAt` also moves when a failed post is edited.
+  failedAt     DateTime? @map("failed_at")
 
   // Retry tracking
   retryCount  Int       @default(0) @map("retry_count")

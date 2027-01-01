@@ -1,6 +1,11 @@
 import cron from 'node-cron';
 import * as dateFnsTz from 'date-fns-tz';
-import { canonicalizeSubscriptionTierNames, makeSubscriptionIdempotencyKey } from '@isekai/shared';
+import {
+  canonicalizeSubscriptionTierNames,
+  makeSubscriptionIdempotencyKey,
+  NO_FILE_MAY_BE_LIVE,
+  NO_FILE_WAS_PUBLISHED,
+} from '@isekai/shared';
 import {
   prisma,
   Automation,
@@ -245,6 +250,7 @@ async function prepareDraftsForSubscribers(
       userId: automation.userId,
       status: 'draft',
       stashItemId: { not: null },
+      ...NO_FILE_WAS_PUBLISHED,
       AND: [
         {
           subscriptionQueues: {
@@ -324,6 +330,7 @@ async function prepareDraftsForSubscribers(
         userId: automation.userId,
         status: 'draft',
         stashItemId: { not: null },
+        ...NO_FILE_WAS_PUBLISHED,
         AND: [
           {
             subscriptionQueues: {
@@ -494,9 +501,7 @@ async function stageDraftForSubscription(
   });
   if (!claimed) return false;
 
-  // If Redis is temporarily unavailable, the past-due recovery worker sees
-  // the persisted scheduled row and safely enqueues it later.
-  await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
+  await queueClaimedDraft(draft, actualPublishAt);
   return true;
 }
 
@@ -730,10 +735,29 @@ async function claimDraft(
       stashItemId: null,
       executionLockId: null,
       executionVersion: draft.executionVersion,
+      ...(data.stashOnly ? NO_FILE_WAS_PUBLISHED : NO_FILE_MAY_BE_LIVE),
     },
-    data: { ...data, status: 'scheduled', executionVersion: { increment: 1 } },
+    data: { ...data, status: 'scheduled', retryCount: 0, executionVersion: { increment: 1 } },
   });
   return result.count > 0;
+}
+
+/**
+ * Queue a claimed draft. Call it only after the claim has committed: a job queued
+ * inside the transaction outlives a rollback and publishes an unscheduled draft.
+ *
+ * A failure is not passed on. The draft is scheduled and counts toward the run, and
+ * past-due recovery queues it, as it also does after a crash before this call.
+ */
+async function queueClaimedDraft(draft: DraftCandidate, actualPublishAt: Date): Promise<void> {
+  try {
+    await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
+  } catch (error) {
+    console.error(
+      `[Auto-Scheduler] Failed to queue draft ${draft.id}, leaving it to past-due recovery:`,
+      error
+    );
+  }
 }
 
 function effectiveCurationFilter(
@@ -772,12 +796,13 @@ async function findDraftCandidates(
   count: number,
   curationTier: 'curated' | 'uncurated'
 ) {
+  const sendable = automation.kind === 'subscription' ? NO_FILE_WAS_PUBLISHED : NO_FILE_MAY_BE_LIVE;
   const where: Prisma.DeviationWhereInput = {
     userId: automation.userId,
     status: 'draft',
     scheduledAt: null,
     stashItemId: null,
-    files: { some: {} },
+    files: { some: {}, ...sendable.files },
     ...(automation.kind === 'subscription'
       ? {
           subscriptionQueues: {
@@ -857,7 +882,6 @@ function automationDefaultUpdates(
 
 /**
  * Schedule a single draft
- * Uses transaction to ensure atomicity - if queueing fails, deviation is not marked as scheduled
  *
  * @returns false if the draft was taken or changed since it was selected
  */
@@ -894,22 +918,19 @@ async function scheduleDraft(
   const jitterSeconds = automation.jitterMinSeconds + Math.floor(Math.random() * (jitterRange + 1));
   const actualPublishAt = new Date(now.getTime() + jitterSeconds * 1000);
 
-  // 3. Claim draft and queue in transaction (atomic operation)
-  const claimed = await prisma.$transaction(async (tx) => {
-    const isClaimed = await claimDraft(tx, draft, {
+  // 3. Claim the draft, then queue it once the claim has committed
+  const claimed = await prisma.$transaction((tx) =>
+    claimDraft(tx, draft, {
       ...updates,
       scheduledAt: now,
       jitterSeconds,
       actualPublishAt,
       automationId: automation.id, // Track which automation scheduled this
-    });
-    if (!isClaimed) return false;
-
-    // Queue the deviation (if this fails, transaction rolls back)
-    await scheduleDeviation(draft.id, draft.userId, actualPublishAt, draft.uploadMode);
-    return true;
-  });
+    })
+  );
   if (!claimed) return false;
+
+  await queueClaimedDraft(draft, actualPublishAt);
 
   console.log(
     `[Auto-Scheduler] Scheduled deviation ${draft.id} for ${actualPublishAt.toISOString()}`

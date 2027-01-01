@@ -177,8 +177,12 @@ describe('storage-cleanup', () => {
       expect(mockDelete).toHaveBeenCalledWith('key-1');
       expect(mockDelete).toHaveBeenCalledWith('key-2');
 
+      // Files that are not confirmed live keep their originals and records
+      expect(prisma.deviationFile.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { deviationId: 'dev-1', publishState: 'published' } })
+      );
       expect(prisma.deviationFile.deleteMany).toHaveBeenCalledWith({
-        where: { deviationId: 'dev-1' },
+        where: { id: { in: ['file-1', 'file-2'] } },
       });
 
       expect(mockLoggerInfo).toHaveBeenCalledWith(

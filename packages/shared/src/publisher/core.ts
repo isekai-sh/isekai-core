@@ -16,6 +16,7 @@
  */
 
 import type { Job } from 'bullmq';
+import type { DeviationStatus } from '@prisma/client';
 import { UnrecoverableError } from 'bullmq';
 import type {
   PublisherDependencies,
@@ -23,18 +24,65 @@ import type {
   PublishJobResult,
   DeviationWithRelations,
 } from './types.js';
-import { returnToDraft } from './post-state.js';
+import {
+  CHECKING_MESSAGE,
+  filesToPublish,
+  isFullyLive,
+  mayBeLive,
+  MAY_BE_LIVE_MESSAGE,
+  MayBeLiveError,
+} from './file-state.js';
+import {
+  interruptedMessage,
+  markFailed,
+  returnToDraft,
+  stopAsMayBeLive,
+  stopPublishing,
+} from './post-state.js';
+import { savePublished } from './save-published.js';
+
+/**
+ * The account is rate limited, so the post has to wait. The worker delays only this
+ * job and the wait does not count as a try.
+ */
+export class PublishDeferredError extends Error {
+  constructor(
+    readonly waitMs: number,
+    reason: string
+  ) {
+    super(`Publishing waits ${Math.round(waitMs)}ms: ${reason}`);
+    this.name = 'PublishDeferredError';
+  }
+}
+
+/** Every file is live, but the post could not be saved. Trying again sends nothing. */
+class SaveError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'SaveError';
+  }
+}
+
+const SAVE_FAILED_MESSAGE =
+  'This post is live on DeviantArt, but saving that failed. Retry to finish it; nothing is sent again.';
+
+/** How long to wait before looking for an unconfirmed post in the gallery again. */
+const CHECK_INTERVAL_MS = 2 * 60 * 1000;
+
+/** In any other state the post was cancelled, trashed or finished, and its job is a leftover. */
+const PUBLISHABLE_STATUSES: DeviationStatus[] = ['scheduled', 'publishing'];
 
 /**
  * Acquire execution lock using optimistic locking
  *
- * Prevents concurrent execution of the same deviation publish job across multiple workers.
+ * Prevents concurrent execution of the same deviation publish job across multiple workers,
+ * and publishing a post that is no longer meant to go out.
  * Uses updateMany with conditional WHERE clause to ensure atomic lock acquisition.
  *
  * @param deviationId - ID of the deviation to lock
  * @param lockId - Unique lock identifier (typically job.id + timestamp)
  * @param prisma - Prisma client instance
- * @returns true if lock acquired, false if already locked by another worker
+ * @returns true if lock acquired, false if already locked by another worker or not publishable
  */
 async function acquireExecutionLock(
   deviationId: string,
@@ -46,6 +94,7 @@ async function acquireExecutionLock(
     const result = await prisma.deviation.updateMany({
       where: {
         id: deviationId,
+        status: { in: PUBLISHABLE_STATUSES },
         OR: [
           { executionLockId: null }, // No lock exists
           { executionLockedAt: { lt: new Date(Date.now() - 30 * 60 * 1000) } }, // Stale lock (30 min)
@@ -100,98 +149,76 @@ async function releaseExecutionLock(
 }
 
 /**
- * Automatically create sale queue entry if automation has it enabled
- *
- * This function is called after successful deviation publish to create a sale queue
- * entry when the automation has auto-add-to-sale-queue enabled.
- *
- * @param deviation - The deviation that was published
- * @param tx - Prisma transaction client
- * @param logger - Logger instance
+ * Result for a job that could not take the lock. None of these are errors, so all
+ * report success and BullMQ does not retry them.
  */
-async function autoCreateSaleQueue(deviation: any, tx: any, logger: any): Promise<void> {
-  // Only proceed if scheduled by automation
-  if (!deviation.automationId) {
-    return;
+async function resultWithoutLock(
+  deviationId: string,
+  prisma: PublisherDependencies['prisma'],
+  logger: any
+): Promise<PublishJobResult> {
+  const current = await prisma.deviation.findFirst({
+    where: { id: deviationId },
+    select: { status: true, deviationId: true, deviationUrl: true },
+  });
+
+  if (current?.status === 'published') {
+    logger.info('Deviation already published, skipping', {
+      deviationId: current.deviationId,
+      deviationUrl: current.deviationUrl,
+    });
+    return {
+      success: true,
+      alreadyPublished: true,
+      results: [{ deviationId: current.deviationId, url: current.deviationUrl! }],
+    };
   }
 
-  // Skip if Sta.sh-only
-  if (deviation.stashOnly) {
-    logger.info('Skipping sale queue - Sta.sh only mode', {
-      deviationId: deviation.id,
+  if (!current || !PUBLISHABLE_STATUSES.includes(current.status)) {
+    logger.warn('Deviation is no longer scheduled, skipping leftover job', {
+      deviationId,
+      status: current?.status ?? 'deleted',
     });
-    return;
+    return { success: true, noLongerScheduled: true, results: [] };
   }
 
-  try {
-    // Fetch automation with preset
-    const automation = await tx.automation.findUnique({
-      where: { id: deviation.automationId },
-      include: { saleQueuePreset: true },
-    });
+  logger.warn('Failed to acquire execution lock - job already running elsewhere', { deviationId });
+  return { success: true, alreadyRunning: true, results: [] };
+}
 
-    // Check if sale queue is enabled
-    if (!automation?.autoAddToSaleQueue || !automation.saleQueuePresetId) {
-      return;
-    }
+async function loadPost(
+  prisma: PublisherDependencies['prisma'],
+  { deviationId, userId }: DeviationPublishJobData
+): Promise<DeviationWithRelations> {
+  const deviation = (await prisma.deviation.findFirst({
+    where: { id: deviationId },
+    include: {
+      files: true,
+      user: true,
+    },
+  })) as DeviationWithRelations | null;
 
-    const preset = automation.saleQueuePreset;
-    if (!preset) {
-      logger.warn('Sale queue preset not found', {
-        automationId: automation.id,
-        presetId: automation.saleQueuePresetId,
-      });
-      return;
-    }
-
-    // Calculate final price (always INT in cents)
-    let finalPrice: number;
-    if (preset.minPrice !== null && preset.maxPrice !== null) {
-      // Random price within range - use Math.floor to ensure INT
-      const range = preset.maxPrice - preset.minPrice;
-      finalPrice = preset.minPrice + Math.floor(Math.random() * (range + 1));
-      logger.info('Using random price', {
-        minPrice: preset.minPrice,
-        maxPrice: preset.maxPrice,
-        finalPrice,
-      });
-    } else {
-      // Fixed price
-      finalPrice = preset.price;
-      logger.info('Using fixed price', { finalPrice });
-    }
-
-    // Create sale queue entry with calculated price
-    await tx.saleQueue.create({
-      data: {
-        userId: deviation.userId,
-        deviationId: deviation.id,
-        pricePresetId: preset.id,
-        price: finalPrice,
-        status: 'pending',
-      },
-    });
-
-    logger.info('Created sale queue entry', {
-      deviationId: deviation.id,
-      presetId: preset.id,
-      finalPrice,
-    });
-  } catch (error: any) {
-    // Handle duplicate (unique constraint on deviationId)
-    if (error.code === 'P2002') {
-      logger.info('Sale queue entry already exists', {
-        deviationId: deviation.id,
-      });
-      return;
-    }
-
-    // Log error but don't fail the publish
-    logger.warn('Failed to create sale queue entry', {
-      error: error.message,
-      deviationId: deviation.id,
-    });
+  if (!deviation) {
+    throw new Error(`Deviation ${deviationId} not found`);
   }
+
+  if (!deviation.user) {
+    throw new Error(`User ${userId} not found`);
+  }
+
+  return deviation;
+}
+
+/** Keep the post scheduled and look for it in the gallery again in a while. */
+async function checkAgainLater(
+  deviationId: string,
+  prisma: PublisherDependencies['prisma']
+): Promise<never> {
+  await prisma.deviation.update({
+    where: { id: deviationId },
+    data: { status: 'scheduled', errorMessage: CHECKING_MESSAGE, updatedAt: new Date() },
+  });
+  throw new PublishDeferredError(CHECK_INTERVAL_MS, 'DeviantArt did not confirm a file');
 }
 
 /**
@@ -209,7 +236,7 @@ export async function publishDeviationJob(
   deps: PublisherDependencies
 ): Promise<PublishJobResult> {
   const { deviationId, userId, uploadMode } = job.data;
-  const attemptNumber = job.attemptsMade + 1;
+  const maxAttempts = job.opts.attempts || 7;
   const logger = deps.logger.createJobLogger(job);
   const startTime = Date.now();
 
@@ -218,17 +245,7 @@ export async function publishDeviationJob(
   const lockAcquired = await acquireExecutionLock(deviationId, lockId, deps.prisma);
 
   if (!lockAcquired) {
-    logger.warn('Failed to acquire execution lock - job already running elsewhere', {
-      deviationId,
-      lockId,
-    });
-    // This is NOT an error - just means another worker is handling it
-    // Return success to prevent retry
-    return {
-      success: true,
-      alreadyRunning: true,
-      results: [],
-    };
+    return resultWithoutLock(deviationId, deps.prisma, logger);
   }
 
   logger.info('Acquired execution lock', { lockId });
@@ -236,57 +253,55 @@ export async function publishDeviationJob(
   try {
     logger.info('Starting deviation publish job', {
       uploadMode,
-      maxAttempts: job.opts.attempts,
+      maxAttempts,
       lockId,
     });
 
-    deps.metricsCollector.recordJobStart(job.id!, deviationId);
-
-    // STEP 1: Rate Limit Check (circuit breaker and rate limiter)
-    const circuitKey = `deviantart:publish:${userId}`;
-    const circuitAllowed = await deps.CircuitBreaker.shouldAllowRequest(circuitKey);
-
-    if (!circuitAllowed) {
-      logger.warn('Circuit breaker is open, deferring job');
-      throw new Error('CIRCUIT_OPEN: Circuit breaker is open for this user');
-    }
-
+    // STEP 1: Rate Limit Check
     const rateLimitCheck = await deps.rateLimiter.shouldAllowRequest(userId);
     if (!rateLimitCheck.allowed) {
       logger.warn('Rate limit active, will retry', {
         waitMs: rateLimitCheck.waitMs,
         reason: rateLimitCheck.reason,
       });
-      throw new Error(`RATE_LIMITED: Wait ${rateLimitCheck.waitMs}ms - ${rateLimitCheck.reason}`);
+      throw new PublishDeferredError(rateLimitCheck.waitMs, rateLimitCheck.reason);
     }
 
-    // STEP 2: Update retry tracking in database
+    // STEP 2: A file that may already be live is settled before anything else, also before
+    // the limit of tries. This is the one way into publishing, for first tries, retries and
+    // recovered posts alike.
+    let deviation = await loadPost(deps.prisma, job.data);
+    if (mayBeLive(deviation.files)) {
+      const outcome = await deps.reconcile(deviation, deviation.user);
+      if (outcome === 'wait') return await checkAgainLater(deviationId, deps.prisma);
+      if (outcome === 'ask') {
+        await stopAsMayBeLive(deps.prisma, deviation);
+        logger.warn('Post may already be live, waiting for the artist');
+        throw new UnrecoverableError(MAY_BE_LIVE_MESSAGE);
+      }
+      deviation = await loadPost(deps.prisma, job.data);
+    }
+
+    deps.metricsCollector.recordJobStart(job.id!, deviationId);
+
+    // STEP 3: Count this try before it starts. The count lives on the post, not on the
+    // job, so a worker that dies and a job that recovery replaces still use one up.
     // Note: Status stays 'scheduled' until publish succeeds (atomic update after API call)
-    await deps.prisma.deviation.update({
+    const { retryCount: attemptNumber } = await deps.prisma.deviation.update({
       where: { id: deviationId },
       data: {
-        retryCount: attemptNumber - 1,
+        retryCount: { increment: 1 },
         lastRetryAt: new Date(),
-        // Status NOT updated here - remains 'scheduled' until DeviantArt API succeeds
         updatedAt: new Date(),
       },
+      select: { retryCount: true },
     });
 
-    // Fetch deviation with files and user data
-    const deviation = (await deps.prisma.deviation.findFirst({
-      where: { id: deviationId },
-      include: {
-        files: true,
-        user: true,
-      },
-    })) as DeviationWithRelations | null;
-
-    if (!deviation) {
-      throw new Error(`Deviation ${deviationId} not found`);
-    }
-
-    if (!deviation.user) {
-      throw new Error(`User ${userId} not found`);
+    if (attemptNumber > maxAttempts && !isFullyLive(deviation.files, uploadMode)) {
+      const message = interruptedMessage(maxAttempts);
+      await stopPublishing(deps.prisma, deviation, message);
+      logger.error(message);
+      throw new UnrecoverableError(message);
     }
 
     if (!deviation.files || deviation.files.length === 0) {
@@ -294,26 +309,12 @@ export async function publishDeviationJob(
     }
 
     try {
-      // STEP 3: Idempotency check - prevent duplicate publish on retry
-      if (deviation.status === 'published' && deviation.deviationId) {
-        logger.info('Deviation already published, skipping', {
-          deviationId: deviation.deviationId,
-          deviationUrl: deviation.deviationUrl,
-        });
-        return {
-          success: true,
-          alreadyPublished: true,
-          results: [
-            {
-              deviationId: deviation.deviationId,
-              url: deviation.deviationUrl!,
-            },
-          ],
-        };
-      }
-
-      // STEP 3.5: Check for Sta.sh-only mode (only submit to Sta.sh, don't publish)
-      if (deviation.stashOnly && deviation.stashItemId) {
+      // STEP 4: Check for Sta.sh-only mode (only submit to Sta.sh, don't publish). A copy
+      // that is out of date since an edit is uploaded again.
+      const isStaged =
+        deviation.stashItemId &&
+        !filesToPublish(deviation.files, uploadMode).some((file) => file.stashOutdated);
+      if (deviation.stashOnly && isStaged) {
         // Already submitted to Sta.sh. Keep the local record in Drafts while
         // the browser-side subscription workflow is pending.
         logger.info('Deviation already in Sta.sh (Sta.sh-only mode), skipping publish', {
@@ -339,21 +340,13 @@ export async function publishDeviationJob(
         };
       }
 
-      // STEP 4: Publish to DeviantArt with circuit breaker wrapper (EXTERNAL API - cannot rollback)
+      // STEP 5: Publish to DeviantArt (EXTERNAL API - cannot rollback)
       // Note: Status remains 'scheduled' until transaction completes after successful API call
       // For Sta.sh-only mode, this will only submit to Sta.sh and not publish
       logger.info(
         deviation.stashOnly ? 'Submitting to Sta.sh (Sta.sh-only mode)' : 'Publishing to DeviantArt'
       );
-      const result = await deps.withCircuitBreaker(
-        circuitKey,
-        async () => {
-          return await deps.publishToDeviantArt(deviation, deviation.user, uploadMode);
-        },
-        async () => {
-          throw new Error('CIRCUIT_OPEN: Circuit breaker fallback triggered');
-        }
-      );
+      const result = await deps.publishToDeviantArt(deviation, deviation.user, uploadMode, lockId);
 
       // Handle single result (single mode) or array of results (multiple mode)
       const results = Array.isArray(result) ? result : [result];
@@ -362,58 +355,30 @@ export async function publishDeviationJob(
       // In multiple mode, each file creates a separate deviation on DeviantArt
       const primaryResult = results[0];
 
-      // STEP 5: Atomic post-publish updates (CRITICAL - prevents ghost posts and double-counting)
-      await deps.prisma.$transaction(async (tx) => {
-        // 5a. Sta.sh is intermediate storage. Keep the Core item as a draft
-        // (with Sta.sh metadata) until the browser verifies tier submission.
-        await tx.deviation.update({
+      // STEP 6: Save the post
+      if (deviation.stashOnly) {
+        // Sta.sh is intermediate storage. Keep the Core item as a draft (with Sta.sh
+        // metadata) until the browser verifies tier submission.
+        await deps.prisma.deviation.update({
           where: { id: deviationId },
           data: {
-            ...(deviation.stashOnly
-              ? {
-                  // Sta.sh-only mode: store stash item ID
-                  ...returnToDraft(null),
-                  stashOnly: false,
-                  stashedAt: new Date(),
-                  publishedAt: null,
-                  stashItemId: primaryResult.deviationId, // The result contains stashItemId in deviationId field
-                }
-              : {
-                  // Normal mode: store deviation ID and URL
-                  status: 'published',
-                  publishedAt: new Date(),
-                  errorMessage: null,
-                  deviationId: primaryResult.deviationId,
-                  deviationUrl: primaryResult.url,
-                }),
-            postCountIncremented: deviation.stashOnly ? deviation.postCountIncremented : true,
+            ...returnToDraft(null),
+            stashOnly: false,
+            stashedAt: new Date(),
+            publishedAt: null,
+            stashItemId: primaryResult.deviationId, // The result contains stashItemId in deviationId field
             updatedAt: new Date(),
           },
         });
-
-        if (!deviation.stashOnly) {
-          // 5b. Increment user's posts count ONLY if not already incremented (idempotent)
-          const postsIncrement = uploadMode === 'multiple' ? deviation.files.length : 1;
-
-          // Use updateMany with condition to ensure idempotency
-          const incrementResult = await tx.deviation.updateMany({
-            where: {
-              id: deviationId,
-              postCountIncremented: false, // Guard: only update if flag is false
-            },
-            data: {
-              postCountIncremented: true,
-            },
-          });
-
-          // Post count tracking removed (open-source version)
-
-          // 5c. Auto-create sale queue if automation enabled it
-          await autoCreateSaleQueue(deviation, tx, logger);
+      } else {
+        try {
+          await savePublished(deps.prisma, deviation, primaryResult, logger);
+        } catch (error) {
+          throw new SaveError(error);
         }
-      });
+      }
 
-      // STEP 6: Queue storage cleanup (fire-and-forget, separate queue with retries)
+      // STEP 7: Queue storage cleanup (fire-and-forget, separate queue with retries)
       // Don't fail the job if storage cleanup queueing fails - the deviation is already published
       // Keep local originals for stashed items until subscriber submission has
       // been verified. They remain useful for reconciliation and recovery.
@@ -431,8 +396,14 @@ export async function publishDeviationJob(
         }
       }
 
-      // Record success
-      await deps.rateLimiter.recordSuccess(userId);
+      // The post is saved, so nothing after this may send it back to be tried again
+      try {
+        await deps.rateLimiter.recordSuccess(userId);
+      } catch (error) {
+        logger.warn('Failed to record the success in the rate limiter', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
 
       const latencyMs = Date.now() - startTime;
       deps.metricsCollector.recordJobSuccess(job.id!, latencyMs);
@@ -448,8 +419,26 @@ export async function publishDeviationJob(
         results,
       };
     } catch (error: any) {
-      // STEP 7: Enhanced Error Handling
-      const categorized = deps.errorCategorizer.categorize(error);
+      // STEP 8: Enhanced Error Handling
+      // After a long stall another worker may have taken the post over and finished it
+      const held = await deps.prisma.deviation.updateMany({
+        where: { id: deviationId, executionLockId: lockId },
+        data: { executionLockedAt: new Date() },
+      });
+      if (held.count === 0) {
+        logger.warn('Another worker took over this post, leaving it alone', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { success: true, alreadyRunning: true, results: [] };
+      }
+
+      if (error instanceof MayBeLiveError) {
+        logger.error('DeviantArt did not confirm a publish call', error.cause ?? error);
+        return await checkAgainLater(deviationId, deps.prisma);
+      }
+
+      const isSaveError = error instanceof SaveError;
+      const categorized = deps.errorCategorizer.categorize(isSaveError ? error.cause : error);
       const latencyMs = Date.now() - startTime;
 
       logger.error('Failed to publish deviation', error, {
@@ -461,62 +450,64 @@ export async function publishDeviationJob(
         scheduledTime: deviation.scheduledAt?.toISOString(),
       });
 
-      deps.metricsCollector.recordJobFailure(job.id!, categorized, latencyMs);
-
-      // Handle specific error categories
-      if (categorized.category === 'RATE_LIMIT') {
-        const retryAfter = error.retryAfter;
-        await deps.rateLimiter.recordFailure(userId, retryAfter);
-        deps.metricsCollector.recordRateLimitHit(
-          userId,
-          retryAfter ? parseInt(retryAfter) * 1000 : 60000
-        );
+      if (categorized.category === 'RATE_LIMIT' && !isSaveError) {
+        const waitMs: number = await deps.rateLimiter.recordFailure(userId, error.retryAfter);
+        deps.metricsCollector.recordRateLimitHit(userId, waitMs);
+        await deps.prisma.deviation.update({
+          where: { id: deviationId },
+          data: {
+            status: 'scheduled',
+            retryCount: { decrement: 1 }, // Not the post's fault, so not one of its tries
+            errorMessage: 'DeviantArt is limiting this account. Publishing continues by itself.',
+            updatedAt: new Date(),
+          },
+        });
+        throw new PublishDeferredError(waitMs, 'DeviantArt answered with a rate limit');
       }
 
+      deps.metricsCollector.recordJobFailure(job.id!, categorized, latencyMs);
+
       const categoryMaxAttempts = categorized.retryStrategy?.maxAttempts ?? 0;
-      const configuredMaxAttempts = job.opts.attempts || 7;
       const allowedAttempts = categorized.isRetryable
-        ? Math.min(configuredMaxAttempts, Math.max(1, categoryMaxAttempts))
+        ? Math.min(maxAttempts, Math.max(1, categoryMaxAttempts))
         : 1;
-      const shouldRetry = categorized.isRetryable && attemptNumber < allowedAttempts;
-      const isAuthBlocked = categorized.category === 'REFRESH_TOKEN_EXPIRED';
+      const shouldRetry = isSaveError
+        ? attemptNumber < maxAttempts
+        : categorized.isRetryable && attemptNumber < allowedAttempts;
+      const isAuthBlocked = !isSaveError && categorized.category === 'REFRESH_TOKEN_EXPIRED';
 
       if (!shouldRetry) {
         // Authentication failures are account-level. Preserve the scheduled
         // item so reconnecting can resume it instead of silently losing the
-        // intended schedule. Other terminal failures return to Draft.
-        await deps.prisma.deviation.update({
-          where: { id: deviationId },
-          data: {
-            ...(isAuthBlocked
-              ? {
-                  status: 'scheduled',
-                  errorMessage:
-                    'Publishing is paused until this DeviantArt account is reconnected.',
-                }
-              : {
-                  ...returnToDraft(error instanceof Error ? error.message : 'Unknown error'),
-                  stashOnly: false,
-                }),
-            updatedAt: new Date(),
-          },
-        });
-
-        if (deviation.stashOnly && !isAuthBlocked) {
-          await deps.prisma.subscriptionQueue.updateMany({
-            where: { deviationId, status: 'pending' },
+        // intended schedule. Other posts end as failed.
+        if (isAuthBlocked) {
+          await deps.prisma.deviation.update({
+            where: { id: deviationId },
             data: {
-              status: 'failed',
-              errorMessage: error instanceof Error ? error.message : 'Sta.sh upload failed',
-              completedAt: new Date(),
+              status: 'scheduled',
+              retryCount: 0, // Reconnecting gives the post all its tries again
+              errorMessage: 'Publishing is paused until this DeviantArt account is reconnected.',
+              updatedAt: new Date(),
             },
           });
+        } else if (isSaveError) {
+          // Not a draft: it is live
+          await deps.prisma.deviation.update({
+            where: { id: deviationId },
+            data: { ...markFailed(SAVE_FAILED_MESSAGE), updatedAt: new Date() },
+          });
+        } else {
+          await stopPublishing(
+            deps.prisma,
+            deviation,
+            error instanceof Error ? error.message : 'Unknown error'
+          );
         }
 
         logger.error(
           isAuthBlocked
             ? 'Publishing blocked by account authorization; scheduled item preserved'
-            : 'Job reached its retry limit; status reset to draft'
+            : 'Job will not be retried; the post waits for the artist'
         );
       } else {
         // Reset to scheduled status for retry
@@ -543,7 +534,9 @@ export async function publishDeviationJob(
         throw terminalError;
       }
 
-      throw error;
+      // The worker picks the wait from this, as the job's own count restarts when
+      // recovery replaces the job.
+      throw Object.assign(error, { publishAttempt: attemptNumber });
     }
   } finally {
     // ALWAYS release lock, even on error

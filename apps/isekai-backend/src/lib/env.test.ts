@@ -275,15 +275,6 @@ describe('validateEnv', () => {
       expect(result.CACHE_ENABLED).toBe(true);
     });
 
-    it('should coerce CIRCUIT_BREAKER_ENABLED from empty string to false', async () => {
-      process.env.CIRCUIT_BREAKER_ENABLED = '';
-
-      const { validateEnv } = await import('./env.js');
-      const result = validateEnv();
-
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(false);
-    });
-
     it('should default COMFYUI_ALLOW_DIRECT_TO_DRAFT to false', async () => {
       delete process.env.COMFYUI_ALLOW_DIRECT_TO_DRAFT;
 
@@ -454,8 +445,6 @@ describe('validateEnv', () => {
       expect(result.CACHE_ENABLED).toBe(true);
       expect(result.CACHE_DEFAULT_TTL).toBe(300);
       expect(result.CACHE_STALE_TTL).toBe(7200);
-      expect(result.CIRCUIT_BREAKER_ENABLED).toBe(true);
-      expect(result.CIRCUIT_BREAKER_THRESHOLD).toBe(3);
       expect(result.RATE_LIMITER_ENABLED).toBe(true);
       expect(result.METRICS_ENABLED).toBe(true);
       expect(result.LOG_LEVEL).toBe('info');

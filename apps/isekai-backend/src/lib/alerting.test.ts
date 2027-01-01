@@ -241,18 +241,6 @@ describe('alerting', () => {
       expect(payload.embeds[0].color).toBe(0xff0000); // Critical
     });
 
-    it('should send circuit breaker open alert', async () => {
-      const { PublisherAlerts } = await import('./alerting.js');
-
-      await PublisherAlerts.circuitBreakerOpen('user-123', 'testuser', 600000);
-
-      expect(mockFetch).toHaveBeenCalled();
-      const payload = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(payload.embeds[0].title).toContain('Circuit Breaker Open');
-      expect(payload.embeds[0].description).toContain('10 minutes');
-      expect(payload.embeds[0].color).toBe(0xffa500); // Warning
-    });
-
     it('should send high token refresh failure rate alert', async () => {
       const { PublisherAlerts } = await import('./alerting.js');
 

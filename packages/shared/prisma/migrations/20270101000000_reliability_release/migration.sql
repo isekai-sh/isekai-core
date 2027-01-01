@@ -18,7 +18,9 @@ CREATE TYPE "FilePublishState" AS ENUM ('pending', 'started', 'published', 'unkn
 
 ALTER TABLE "users" ADD COLUMN "timezone_confirmed_at" TIMESTAMP(3);
 
-ALTER TABLE "deviations" ADD COLUMN "trashed_from" "DeviationStatus";
+ALTER TABLE "deviations"
+  ADD COLUMN "trashed_from" "DeviationStatus",
+  ADD COLUMN "failed_at" TIMESTAMP(3);
 
 ALTER TABLE "deviation_files"
   ADD COLUMN "stash_item_id" TEXT,
@@ -76,10 +78,7 @@ SET "publish_state" = 'published'
 FROM "deviations" d
 WHERE d."id" = f."deviation_id" AND d."status" = 'published';
 
--- Posts only kept the ids of one file, the first in publishing order. A dated
--- draft with a Sta.sh item got as far as DeviantArt and then failed, so its file
--- may already be live: `unknown`. This reads scheduled_at, so it must run before
--- the dates are cleared below.
+-- Posts only kept the ids of one file, the first in publishing order.
 UPDATE "deviation_files" f
 SET
   "stash_item_id" = d."stash_item_id",
@@ -88,8 +87,6 @@ SET
   "publish_state" = CASE
     WHEN d."status" = 'published' OR d."deviation_id" IS NOT NULL
       THEN 'published'::"FilePublishState"
-    WHEN d."status" = 'draft' AND d."scheduled_at" IS NOT NULL
-      THEN 'unknown'::"FilePublishState"
     ELSE f."publish_state"
   END
 FROM (
@@ -100,6 +97,57 @@ FROM (
 JOIN "deviations" d ON d."id" = first_file."deviation_id"
 WHERE f."id" = first_file."id"
   AND (d."stash_item_id" IS NOT NULL OR d."deviation_id" IS NOT NULL);
+
+-- Posts that may already be live without a record of it: `unknown`, which nothing
+-- publishes until the artist answers. Outside Sta.sh-only mode the old code made the
+-- publish call right after saving the Sta.sh item, so an item without a result means
+-- that the call was made, or may have been. A staged draft (stashed_at) only counts if
+-- it was tried again after staging. In multiple mode the saved item can belong to any
+-- file, so all of them count. This reads the dates and tries, so it must run before
+-- they are cleared below.
+UPDATE "deviation_files" f
+SET "publish_state" = 'unknown'
+FROM "deviations" d
+WHERE d."id" = f."deviation_id"
+  AND d."stash_item_id" IS NOT NULL
+  AND d."deviation_id" IS NULL
+  AND NOT d."stash_only"
+  AND d."status" IN ('draft', 'scheduled', 'uploading', 'publishing', 'failed', 'trashed')
+  AND (
+    d."stashed_at" IS NULL
+    OR d."last_retry_at" > d."stashed_at"
+    OR (d."status" = 'draft' AND d."scheduled_at" IS NOT NULL)
+  )
+  AND (
+    d."upload_mode" = 'multiple'
+    OR f."id" = (
+      SELECT first_file."id"
+      FROM "deviation_files" first_file
+      WHERE first_file."deviation_id" = d."id"
+      ORDER BY first_file."sort_order", first_file."created_at", first_file."id"
+      LIMIT 1
+    )
+  );
+
+-- As drafts they would stay hidden, so they wait with the failed posts. Scheduled ones
+-- get there by themselves when their job finds the unknown file.
+UPDATE "deviations" d
+SET
+  "status" = 'failed',
+  "scheduled_at" = NULL,
+  "actual_publish_at" = NULL,
+  "jitter_seconds" = 0,
+  "execution_lock_id" = NULL,
+  "execution_locked_at" = NULL,
+  "error_message" = coalesce(
+    nullif(btrim(d."error_message"), ''),
+    'This post may already be live on DeviantArt.'
+  )
+WHERE d."status" = 'draft'
+  AND EXISTS (
+    SELECT 1 FROM "deviation_files" f
+    WHERE f."deviation_id" = d."id" AND f."publish_state" = 'unknown'
+  );
 
 -- ---------------------------------------------------------------------------
 -- Drafts left with a date, which could not be scheduled, published or discarded
@@ -120,11 +168,22 @@ WHERE "status" = 'draft'
   AND "scheduled_at" IS NOT NULL
   AND btrim(coalesce("error_message", '')) <> '';
 
+-- The last try is the best known time of an old failure.
+UPDATE "deviations"
+SET "failed_at" = coalesce("last_retry_at", "updated_at")
+WHERE "status" = 'failed';
+
 -- Without one: a date was picked but the draft was never scheduled.
 UPDATE "deviations"
 SET "scheduled_at" = NULL, "actual_publish_at" = NULL, "jitter_seconds" = 0
 WHERE "status" = 'draft'
   AND ("scheduled_at" IS NOT NULL OR "actual_publish_at" IS NOT NULL OR "jitter_seconds" <> 0);
+
+-- retry_count now limits the tries of a post. The old code left it as it was when a
+-- post was scheduled again, so posts on their way out start with all their tries.
+UPDATE "deviations"
+SET "retry_count" = 0
+WHERE "status" IN ('scheduled', 'publishing') AND "retry_count" <> 0;
 
 -- ---------------------------------------------------------------------------
 -- Generators

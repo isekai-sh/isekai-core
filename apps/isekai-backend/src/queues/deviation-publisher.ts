@@ -36,48 +36,12 @@ export interface DeviationPublishJobData {
   uploadMode: UploadMode;
 }
 
-// Custom backoff strategy that respects rate limit Retry-After headers
-function calculateBackoff(attemptsMade: number, err: Error): number {
-  const errorMessage = err?.message || '';
-
-  // Check if this is a rate limit error with explicit wait time
-  if (errorMessage.includes('RATE_LIMITED') || errorMessage.includes('RATE_LIMIT')) {
-    // Extract wait time from error message (format: "Wait Xms")
-    const match = errorMessage.match(/Wait (\d+)ms/);
-    if (match) {
-      const waitMs = parseInt(match[1]);
-      console.log(
-        `[Backoff] Rate limited - respecting Retry-After: ${waitMs}ms (${Math.round(
-          waitMs / 1000
-        )}s)`
-      );
-      return waitMs;
-    }
-  }
-
-  // Check for circuit breaker open
-  if (errorMessage.includes('CIRCUIT_OPEN')) {
-    // Wait 30 seconds for circuit breaker to potentially close
-    const waitMs = 30000;
-    console.log(`[Backoff] Circuit breaker open - waiting ${waitMs}ms`);
-    return waitMs;
-  }
-
-  // Default exponential backoff for other errors
-  // 2s, 4s, 8s, 16s, 32s, 64s (max)
-  const exponentialDelay = Math.min(2000 * Math.pow(2, attemptsMade), 64000);
-  console.log(
-    `[Backoff] Using exponential backoff: ${exponentialDelay}ms (attempt ${attemptsMade + 1})`
-  );
-  return exponentialDelay;
-}
-
 // Queue for scheduling deviations
 export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('deviation-publisher', {
   connection,
   defaultJobOptions: {
     attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
-    backoff: calculateBackoff as any, // BullMQ accepts function for custom backoff
+    backoff: { type: 'custom' }, // The publisher's worker decides the delays
     removeOnComplete: {
       age: 48 * 3600, // Keep completed jobs for 48 hours
       count: 5000,
@@ -89,6 +53,25 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
   },
 });
 
+/**
+ * Remove the post's previous job. A job still waiting from an earlier schedule must
+ * not be kept, because it would publish at the old time.
+ *
+ * @returns false if that job is running now, so no new one may be added
+ */
+async function clearPreviousJob(jobId: string): Promise<boolean> {
+  const existingJob = await deviationPublisherQueue.getJob(jobId);
+  if (!existingJob) return true;
+
+  if ((await existingJob.getState()) === 'active') {
+    console.log(`[Deviation Publisher] Job ${jobId} is already running, skipping`);
+    return false;
+  }
+
+  await existingJob.remove();
+  return true;
+}
+
 // Helper function to schedule a deviation with jitter
 export async function scheduleDeviation(
   deviationId: string,
@@ -98,19 +81,7 @@ export async function scheduleDeviation(
 ) {
   const jobId = `deviation-${deviationId}`;
 
-  // Check if job already exists (de-duplication)
-  const existingJob = await deviationPublisherQueue.getJob(jobId);
-  if (existingJob) {
-    const state = await existingJob.getState();
-    if (state === 'waiting' || state === 'delayed' || state === 'active') {
-      console.log(
-        `[Deviation Publisher] Job ${jobId} already exists with state ${state}, skipping`
-      );
-      return;
-    }
-    // Remove if completed/failed to allow re-queueing
-    await existingJob.remove();
-  }
+  if (!(await clearPreviousJob(jobId))) return;
 
   const delay = actualPublishAt.getTime() - Date.now();
 
@@ -136,19 +107,7 @@ export async function publishDeviationNow(
 ) {
   const jobId = `deviation-${deviationId}`;
 
-  // Check if job already exists (de-duplication)
-  const existingJob = await deviationPublisherQueue.getJob(jobId);
-  if (existingJob) {
-    const state = await existingJob.getState();
-    if (state === 'waiting' || state === 'delayed' || state === 'active') {
-      console.log(
-        `[Deviation Publisher] Job ${jobId} already exists with state ${state}, skipping`
-      );
-      return;
-    }
-    // Remove if completed/failed to allow re-queueing
-    await existingJob.remove();
-  }
+  if (!(await clearPreviousJob(jobId))) return;
 
   await deviationPublisherQueue.add(
     'publish-deviation',

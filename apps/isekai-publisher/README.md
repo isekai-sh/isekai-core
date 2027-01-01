@@ -23,7 +23,7 @@ Dedicated microservice for processing DeviantArt publishing jobs. This service i
 │                                                             │
 │  Shared Resources:                                          │
 │  - PostgreSQL (deviation state)                             │
-│  - Redis (job queue + cache + circuit breaker state)       │
+│  - Redis (job queue + cache + rate limits)                  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -38,9 +38,8 @@ Dedicated microservice for processing DeviantArt publishing jobs. This service i
 ### Resilient Publishing
 
 - **Adaptive Rate Limiting**: Smart delays based on DeviantArt Retry-After headers
-- **Circuit Breaker**: Automatic failure detection with Redis-backed state persistence
 - **Error Categorization**: 8 error categories with appropriate retry strategies
-- **Exponential Backoff**: Configurable retry delays with jitter
+- **Backoff**: Retry delays by error category, with jitter
 
 ### Observability
 
@@ -72,18 +71,13 @@ DEVIANTART_CLIENT_SECRET=your_client_secret
 
 # Worker Configuration
 PUBLISHER_CONCURRENCY=5               # Jobs processed concurrently
-PUBLISHER_MAX_ATTEMPTS=7              # Max retry attempts
+PUBLISHER_MAX_ATTEMPTS=7              # Max tries per post
 PUBLISHER_JOB_TIMEOUT_MS=600000       # Job timeout (10 min)
 
 # Rate Limiter
 RATE_LIMITER_ENABLED=true
 RATE_LIMITER_BASE_DELAY_MS=3000       # Base delay between requests
 RATE_LIMITER_MAX_DELAY_MS=300000      # Max delay (5 min)
-
-# Circuit Breaker
-CIRCUIT_BREAKER_ENABLED=true
-CIRCUIT_BREAKER_THRESHOLD=3           # 429 errors before opening
-CIRCUIT_BREAKER_OPEN_DURATION_MS=300000  # Stay open for 5 min
 
 # Health Check
 HEALTH_CHECK_PORT=5000
@@ -323,20 +317,20 @@ Structured JSON logs with correlation IDs:
 
 ### Error Categories
 
-1. **RATE_LIMIT (429)**: Adaptive backoff, circuit breaker
+1. **RATE_LIMIT (429)**: Delays only this post, uses no attempt
 2. **AUTH_ERROR (401)**: Token refresh, then retry
-3. **NETWORK_ERROR**: Exponential backoff
+3. **NETWORK_ERROR**: 6 tries over about 38 minutes
 4. **VALIDATION_ERROR (400)**: No retry, mark as failed
-5. **SERVER_ERROR (5xx)**: Retry with backoff
+5. **SERVER_ERROR (5xx)**: 6 tries over about 38 minutes
 6. **TOKEN_EXPIRED**: Auto-refresh token
-7. **QUOTA_EXCEEDED**: Long delay, circuit breaker
+7. **QUOTA_EXCEEDED**: Long delay
 8. **UNKNOWN**: Conservative retry strategy
 
 ### Retry Strategy
 
-- **Max Attempts**: 7 (configurable)
-- **Backoff**: Exponential with jitter
-- **Circuit Breaker**: Opens after 3 consecutive 429s
+- **Max Attempts**: 7 (configurable), or fewer by category. Values below 6 shorten the wait for an outage
+- **Counting**: On the post, before each try, so a worker that dies uses one up too
+- **Backoff**: By category, with jitter (`src/lib/publish-retry.ts`)
 - **Rate Limiter**: Respects Retry-After headers
 
 ## Architecture Decisions
@@ -381,14 +375,14 @@ Structured JSON logs with correlation IDs:
 
 1. Check metrics: `curl http://localhost:5000/metrics`
 2. Review error logs for patterns
-3. Check circuit breaker state (Redis keys: `circuit:*`)
+3. Check rate limits (Redis keys: `rate_limit:*`)
 4. Verify DeviantArt API credentials
 
 ### Slow Processing
 
 1. Increase concurrency: `PUBLISHER_CONCURRENCY=10`
 2. Scale horizontally: Add more publisher instances
-3. Check rate limiter delays (Redis keys: `rate-limit:*`)
+3. Check rate limiter delays (Redis keys: `rate_limit:*`)
 4. Review DeviantArt rate limits
 
 ## Related Services

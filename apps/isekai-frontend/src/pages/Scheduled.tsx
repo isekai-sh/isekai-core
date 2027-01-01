@@ -67,6 +67,9 @@ import type { Deviation } from '@isekai/shared';
 
 const PAGE_SIZE = 50;
 
+/** Also posts that are going out right now, so that none disappears in between. */
+const LISTED_STATUSES = 'scheduled,uploading,publishing';
+
 export function Scheduled() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -90,7 +93,7 @@ export function Scheduled() {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['deviations', 'scheduled'],
     queryFn: async ({ pageParam = 1 }) => {
-      return await deviations.list({ status: 'scheduled', page: pageParam, limit: PAGE_SIZE });
+      return await deviations.list({ status: LISTED_STATUSES, page: pageParam, limit: PAGE_SIZE });
     },
     getNextPageParam: (lastPage, allPages) => {
       const totalFetched = allPages.length * PAGE_SIZE;
@@ -135,6 +138,9 @@ export function Scheduled() {
           d.tags?.some((t) => t.toLowerCase().includes(searchQuery.toLowerCase()))
       )
     : allScheduled;
+
+  // The bulk actions are only for posts that are not being published yet
+  const selectableDeviations = scheduledDeviations.filter((d) => d.status === 'scheduled');
 
   // Mutations
   const batchRescheduleMutation = useMutation({
@@ -384,10 +390,10 @@ export function Scheduled() {
 
   // Handlers
   const toggleSelectAll = () => {
-    if (selectedIds.size === scheduledDeviations.length) {
+    if (selectedIds.size === selectableDeviations.length) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(scheduledDeviations.map((d) => d.id)));
+      setSelectedIds(new Set(selectableDeviations.map((d) => d.id)));
     }
   };
 
@@ -641,10 +647,11 @@ export function Scheduled() {
                     <TableHead className="w-12 pl-4 bg-card text-center">
                       <Checkbox
                         checked={
-                          selectedIds.size === scheduledDeviations.length &&
-                          scheduledDeviations.length > 0
+                          selectedIds.size === selectableDeviations.length &&
+                          selectableDeviations.length > 0
                         }
                         onCheckedChange={toggleSelectAll}
+                        disabled={selectableDeviations.length === 0}
                       />
                     </TableHead>
                     <TableHead className="w-16 bg-card">Preview</TableHead>
@@ -753,6 +760,7 @@ function ScheduledTableRow({
   onSelect: () => void;
 }) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const isPublishing = deviation.status !== 'scheduled';
 
   const scheduledDate = deviation.scheduledAt ? new Date(deviation.scheduledAt) : null;
   const timeUntil = scheduledDate ? getTimeUntil(scheduledDate) : null;
@@ -783,6 +791,7 @@ function ScheduledTableRow({
   }, [lightboxOpen]);
 
   const handleRowClick = (e: React.MouseEvent) => {
+    if (isPublishing) return;
     const target = e.target as HTMLElement;
     const interactiveElements = ['BUTTON', 'INPUT', 'TEXTAREA', 'A', 'LABEL'];
     const isInteractive =
@@ -804,10 +813,13 @@ function ScheduledTableRow({
   };
 
   return (
-    <TableRow className="h-[68px] cursor-pointer" onClick={handleRowClick}>
+    <TableRow
+      className={isPublishing ? 'h-[68px]' : 'h-[68px] cursor-pointer'}
+      onClick={handleRowClick}
+    >
       {/* Checkbox */}
       <TableCell className="py-1 pl-4 text-center">
-        <Checkbox checked={isSelected} onCheckedChange={onSelect} />
+        <Checkbox checked={isSelected} onCheckedChange={onSelect} disabled={isPublishing} />
       </TableCell>
 
       {/* Preview */}
@@ -885,7 +897,9 @@ function ScheduledTableRow({
 
       {/* Status */}
       <TableCell className="py-1 pr-4">
-        {isPastDue ? (
+        {isPublishing ? (
+          <Badge className="text-xs">Publishing</Badge>
+        ) : isPastDue ? (
           <Badge variant="destructive" className="text-xs">
             Past Due
           </Badge>

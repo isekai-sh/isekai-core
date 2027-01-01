@@ -33,6 +33,7 @@ import { Dashboard } from '@/pages/Dashboard';
 import { EditDeviation } from '@/pages/EditDeviation';
 import { Draft } from '@/pages/Draft';
 import { Scheduled } from '@/pages/Scheduled';
+import { Failed } from '@/pages/Failed';
 import { Published } from '@/pages/Published';
 import { Templates } from '@/pages/Templates';
 import { Settings } from '@/pages/Settings';
@@ -86,6 +87,7 @@ function App() {
           <Route path="/review" element={<Review />} />
           <Route path="/draft" element={<Draft />} />
           <Route path="/scheduled" element={<Scheduled />} />
+          <Route path="/failed" element={<Failed />} />
           <Route path="/published" element={<Published />} />
           <Route path="/exclusives-queue" element={<ExclusivesQueue />} />
         </Route>

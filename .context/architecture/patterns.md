@@ -109,96 +109,16 @@ Stale locks (>1 hour old) are cleaned every 30 minutes by `lock-cleanup` job.
 
 ---
 
-## 3. Circuit Breaker Pattern
+## 3. Retry Pattern
 
-**Problem:** Repeated API calls during rate limit periods worsen the situation and risk IP bans.
+**Problem:** A failed publish must be retried late enough to outlast an outage, but not forever.
 
-**Solution:** State machine that "opens" (blocks requests) after threshold failures, allowing service to recover.
+**Solution:** The error's category decides the delay and the number of tries (`apps/isekai-publisher/src/lib/error-categorizer.ts`).
 
-**States:**
-
-```
-CLOSED (normal) ─┬─ 3 failures ──→ OPEN (reject all)
-                 └─ success ─────→ CLOSED
-                                       ↓
-                               5 minutes pass
-                                       ↓
-                             HALF_OPEN (test with 1 request)
-                               ↙           ↘
-                          success       failure
-                             ↓              ↓
-                          CLOSED         OPEN
-```
-
-**Implementation (apps/isekai-publisher/src/lib/circuit-breaker.ts):**
-
-```typescript
-enum CircuitState {
-  CLOSED = 'CLOSED', // Normal operation
-  OPEN = 'OPEN', // Too many failures, reject requests
-  HALF_OPEN = 'HALF_OPEN', // Testing recovery
-}
-
-class CircuitBreaker {
-  private state: CircuitState = CircuitState.CLOSED;
-  private failures: number = 0;
-  private lastFailureTime: number = 0;
-
-  async shouldAllowRequest(key: string): Promise<boolean> {
-    switch (this.state) {
-      case CircuitState.CLOSED:
-        return true; // Allow all requests
-
-      case CircuitState.OPEN:
-        // Check if cooldown period (5 min) passed
-        if (Date.now() - this.lastFailureTime >= 300000) {
-          this.state = CircuitState.HALF_OPEN;
-          return true; // Test with one request
-        }
-        return false; // Still cooling down
-
-      case CircuitState.HALF_OPEN:
-        // Allow limited test requests
-        return this.halfOpenAttempts < 1;
-    }
-  }
-
-  recordFailure() {
-    this.failures++;
-    this.lastFailureTime = Date.now();
-
-    if (this.failures >= 3) {
-      this.state = CircuitState.OPEN;
-      console.log('[CircuitBreaker] OPEN - too many 429s');
-    }
-  }
-
-  recordSuccess() {
-    this.failures = 0;
-    if (this.state === CircuitState.HALF_OPEN) {
-      this.state = CircuitState.CLOSED;
-      console.log('[CircuitBreaker] CLOSED - service recovered');
-    }
-  }
-}
-```
-
-**Redis Persistence (v0.1.0+):**
-State persisted to Redis for survival across worker restarts:
-
-```typescript
-await redis.set(`circuit:${key}`, JSON.stringify(state), 'EX', 600);
-```
-
-**Configuration:**
-
-```bash
-CIRCUIT_BREAKER_THRESHOLD=3            # Failures before opening
-CIRCUIT_BREAKER_OPEN_DURATION_MS=300000  # 5 minutes
-CIRCUIT_BREAKER_PERSIST_TO_REDIS=true
-```
-
-**ADR:** `.context/decisions/003-circuit-breaker.md`
+- The worker's `settings.backoffStrategy` is `publishBackoff`; jobs carry `backoff: { type: 'custom' }`. Never put a function in the job options: BullMQ stores them as JSON and drops it without an error.
+- `retryCount` on the deviation counts a try before it starts, so a worker that dies also uses one up. Recovery keeps the count; scheduling the post again resets it.
+- After `PUBLISHER_MAX_ATTEMPTS` tries, or fewer for some categories, `stopPublishing` ends the post with its reason.
+- A rate limit is not a failed try. See `.context/decisions/003-rate-limits.md`.
 
 ---
 
@@ -215,19 +135,18 @@ class AdaptiveRateLimiter {
   private baseDelay = 3000; // Start at 3 seconds
   private maxDelay = 300000; // Cap at 5 minutes
 
-  async waitForSlot(userId: string) {
+  async shouldAllowRequest(userId: string) {
     const state = await this.getState(userId);
 
     // Check Retry-After header from DeviantArt
     if (state.retryAfter && state.retryAfter > Date.now()) {
       const waitMs = state.retryAfter - Date.now();
-      await sleep(waitMs);
-      return;
+      return { allowed: false, waitMs }; // The worker delays this job
     }
 
-    // Apply adaptive delay with jitter
-    const delay = this.addJitter(state.baseDelay);
-    await sleep(delay);
+    // Adaptive delay with jitter since the account's last request
+    const waitMs = state.lastRequestTime + this.addJitter(state.baseDelay) - Date.now();
+    return waitMs > 0 ? { allowed: false, waitMs } : { allowed: true };
   }
 
   recordSuccess(userId: string) {
@@ -247,8 +166,10 @@ class AdaptiveRateLimiter {
 
     // Parse Retry-After header
     if (retryAfterHeader) {
-      state.retryAfter = this.parseRetryAfter(retryAfterHeader);
+      state.retryAfter = Date.now() + this.parseRetryAfter(retryAfterHeader) * 1000;
     }
+
+    return retryAfterMs || this.addJitter(state.baseDelay); // How long to wait
   }
 
   addJitter(delay: number): number {
@@ -312,28 +233,12 @@ async function recoverStuckJobs() {
 }
 ```
 
-### B. Past-Due Recovery (every 1 minute)
+### B. Past-Due Recovery (every 10 minutes)
 
-```typescript
-async function recoverPastDue() {
-  const now = new Date();
+Finds posts still `scheduled` or `publishing` after their publish time and looks at their job:
 
-  // Find scheduled deviations past their publish time
-  const pastDue = await prisma.deviation.findMany({
-    where: {
-      status: 'scheduled',
-      actualPublishAt: { lte: now },
-      executionLockId: null, // Not currently being processed
-    },
-    take: 50, // Batch size
-  });
-
-  for (const deviation of pastDue) {
-    console.log(`[Recovery] Past due: ${deviation.id}`);
-    await deviationQueue.add('publish', { deviationId: deviation.id });
-  }
-}
-```
+- Waiting, delayed or active: leave it alone. It may be waiting out a retry delay or a long `Retry-After`.
+- Missing, completed or failed: queue the post again after the delay its count of tries calls for, or end it when the tries are used up. Never reset `retryCount`.
 
 ### C. Lock Cleanup (every 30 minutes)
 
@@ -615,5 +520,5 @@ healthcheck:
 - `.context/architecture/overview.md` - System architecture
 - `.context/architecture/dependencies.md` - Tech stack
 - `.context/decisions/` - ADRs explaining pattern choices
-- `.context/boundaries.md` - What not to modify (execution locks, circuit breaker, etc.)
+- `.context/boundaries.md` - What not to modify (execution locks, retry limits, etc.)
 - `.context/anti-patterns.md` - Common mistakes violating these patterns

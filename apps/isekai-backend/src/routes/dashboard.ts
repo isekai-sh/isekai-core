@@ -13,13 +13,15 @@
  */
 
 import { Router } from 'express';
-import type { DashboardOverviewResponse } from '@isekai/shared';
+import type { DashboardOverviewResponse, DeviationStatus } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { curationScopeFilter } from '../lib/curation-status.js';
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DASHBOARD_ACTIVE_RUN_LIMIT = 6;
+/** What the Scheduled page lists: also posts that are going out right now. */
+const SCHEDULED_PAGE_STATUSES = ['scheduled', 'uploading', 'publishing'] as const;
 const ACTIVE_RUN_STATUSES = ['queued', 'submitted'] as const;
 
 // GET /api/dashboard/overview - bounded operational summary for the authenticated user
@@ -33,7 +35,6 @@ router.get('/overview', async (req, res) => {
     deviationStatusCounts,
     uncurated,
     curatedDrafts,
-    failed24Hours,
     published24Hours,
     published7Days,
     saleStatusCounts,
@@ -45,7 +46,7 @@ router.get('/overview', async (req, res) => {
   ] = await Promise.all([
     prisma.deviation.groupBy({
       by: ['status'],
-      where: { userId, status: { in: ['review', 'scheduled'] } },
+      where: { userId, status: { in: ['review', ...SCHEDULED_PAGE_STATUSES, 'failed'] } },
       _count: { _all: true },
     }),
     prisma.deviation.count({
@@ -53,13 +54,6 @@ router.get('/overview', async (req, res) => {
     }),
     prisma.deviation.count({
       where: { userId, status: 'draft', ...curationScopeFilter('curated') },
-    }),
-    prisma.deviation.count({
-      where: {
-        userId,
-        status: 'failed',
-        updatedAt: { gte: last24Hours, lte: now },
-      },
     }),
     prisma.deviation.count({
       where: { userId, status: 'published', publishedAt: { gte: last24Hours, lte: now } },
@@ -153,8 +147,10 @@ router.get('/overview', async (req, res) => {
     }
   }
 
-  const countDeviationStatus = (status: 'review' | 'scheduled') =>
-    deviationStatusCounts.find((entry) => entry.status === status)?._count._all ?? 0;
+  const countDeviationStatus = (...statuses: DeviationStatus[]) =>
+    deviationStatusCounts
+      .filter((entry) => statuses.includes(entry.status))
+      .reduce((total, entry) => total + entry._count._all, 0);
   const countSaleStatus = (status: 'pending' | 'processing') =>
     saleStatusCounts.find((entry) => entry.status === status)?._count._all ?? 0;
   const countAutomationStatus = (enabled: boolean) =>
@@ -177,8 +173,8 @@ router.get('/overview', async (req, res) => {
       review: countDeviationStatus('review'),
       uncurated,
       curatedDrafts,
-      scheduled: countDeviationStatus('scheduled'),
-      failed: failed24Hours,
+      scheduled: countDeviationStatus(...SCHEDULED_PAGE_STATUSES),
+      failed: countDeviationStatus('failed'),
       published24Hours,
       published7Days,
       salePending: countSaleStatus('pending'),

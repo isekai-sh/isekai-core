@@ -152,9 +152,17 @@ export function Draft() {
 
   const batchDeleteMutation = useMutation({
     mutationFn: (deviationIds: string[]) => deviations.batchDelete(deviationIds),
-    onSuccess: () => {
+    onSuccess: ({ errors }) => {
       queryClient.invalidateQueries({ queryKey: ['deviations'] });
       setSelectedIds(new Set());
+      if (errors?.length) {
+        toast({
+          title: `${errors.length} not deleted`,
+          description: errors[0].error,
+          variant: 'destructive',
+        });
+        return;
+      }
       toast({
         title: 'Deleted',
         description: 'Selected drafts deleted successfully',

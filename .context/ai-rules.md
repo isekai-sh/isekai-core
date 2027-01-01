@@ -669,7 +669,7 @@ const storageKey = `${S3_PATH_PREFIX || ''}deviations/${deviationId}/${filename}
 
 1. **NEVER** modify execution lock logic without thorough review
 2. **NEVER** skip token refresh mechanism
-3. **NEVER** bypass circuit breaker protection
+3. **NEVER** bypass the rate limiter
 4. **NEVER** make HTTP calls from publisher to backend API
 5. **NEVER** commit `.env` files or secrets
 6. **NEVER** push directly to `main` branch

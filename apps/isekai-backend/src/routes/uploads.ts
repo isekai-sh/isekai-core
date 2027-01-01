@@ -18,6 +18,8 @@
 import { Router } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma } from '../db/index.js';
+import type { DeviationFile } from '../db/index.js';
+import { MAY_BE_LIVE_MESSAGE, mayBeLive } from '@isekai/shared';
 import { AppError } from '../middleware/error.js';
 import {
   validateFileType,
@@ -29,8 +31,14 @@ import {
 import { isThumbnailMimeType, THUMBNAIL_VERSION } from '@isekai/shared/storage';
 import { queueThumbnailGenerationNonFatal } from '../queues/thumbnails.js';
 import { deleteStoredDeviationFiles } from '../lib/deviation-files.js';
+import { syncStashItem } from '../lib/stash-copy.js';
 
 const router = Router();
+
+/** Without the file, its post would look safe to publish again. */
+function assertNotMaybeLive(files: Pick<DeviationFile, 'publishState'>[]) {
+  if (mayBeLive(files)) throw new AppError(409, MAY_BE_LIVE_MESSAGE);
+}
 
 // Get presigned URL for upload
 router.post('/presigned', async (req, res) => {
@@ -117,6 +125,7 @@ router.post('/complete', async (req, res) => {
   if (thumbnailable) {
     await queueThumbnailGenerationNonFatal(createdFile.id);
   }
+  await syncStashItem(deviationId);
 
   res.json({ success: true });
 });
@@ -138,9 +147,12 @@ router.delete('/:fileId', async (req, res) => {
     throw new AppError(404, 'File not found');
   }
 
+  assertNotMaybeLive([file]);
+
   await deleteStoredDeviationFiles([file]);
 
   await prisma.deviationFile.delete({ where: { id: fileId } });
+  await syncStashItem(file.deviationId, [file]);
 
   // Note: Storage tracking removed - add storageUsedBytes to schema in v0.2.0 if needed
   // await prisma.user.update({
@@ -174,12 +186,20 @@ router.post('/batch-delete', async (req, res) => {
     throw new AppError(403, 'Unauthorized');
   }
 
+  assertNotMaybeLive(files);
+
   await deleteStoredDeviationFiles(files);
 
   // Delete from DB
   await prisma.deviationFile.deleteMany({
     where: { id: { in: fileIds } },
   });
+  for (const deviationId of new Set(files.map((file) => file.deviationId))) {
+    await syncStashItem(
+      deviationId,
+      files.filter((file) => file.deviationId === deviationId)
+    );
+  }
 
   res.json({ success: true, deletedCount: files.length });
 });

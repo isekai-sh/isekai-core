@@ -180,6 +180,21 @@ describe('Draft', () => {
     await waitFor(() => expect(deviations.batchDelete).toHaveBeenCalledWith(['1']));
   });
 
+  it('says why a draft was not deleted', async () => {
+    const error = 'This post may already be live on DeviantArt';
+    vi.mocked(deviations.batchDelete).mockResolvedValue({ errors: [{ id: '1', error }] } as any);
+    const user = await renderWithSelection();
+
+    await user.click(screen.getByRole('button', { name: 'Delete Selected' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: '1 not deleted', description: error })
+      )
+    );
+  });
+
   it('should keep Schedule Selected disabled until a date is picked', async () => {
     await renderWithSelection();
 
