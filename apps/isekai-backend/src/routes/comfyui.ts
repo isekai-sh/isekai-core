@@ -183,7 +183,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   let tags: string[] = [];
   if (metadata.tags) {
     try {
-      tags = JSON.parse(metadata.tags);
+      tags = z.array(z.string()).parse(JSON.parse(metadata.tags));
     } catch {
       throw new AppError(400, 'Invalid tags format (must be JSON array)');
     }
