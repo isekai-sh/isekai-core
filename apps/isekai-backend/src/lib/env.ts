@@ -101,6 +101,22 @@ const envSchema = z.object({
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 
+  // More host names for the MCP endpoint, separated by commas
+  MCP_ALLOWED_HOSTS: z
+    .string()
+    .default('')
+    .transform((list) => list.split(',').flatMap((host) => host.trim().toLowerCase() || []))
+    .pipe(
+      z.array(
+        z
+          .string()
+          .regex(
+            /^([a-z\d._-]+|\[[a-f\d:.]+\])$/,
+            'MCP_ALLOWED_HOSTS takes host names without http:// and port, separated by commas'
+          )
+      )
+    ),
+
   // Optional Features
   DISABLE_RATE_LIMIT: booleanEnv('DISABLE_RATE_LIMIT'),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
