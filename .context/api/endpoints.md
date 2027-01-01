@@ -232,8 +232,8 @@
 
 **Description:** Update deviation metadata.
 
-**Body:** Partial deviation object. `scheduledAt` is refused with `400` unless the deviation is
-scheduled; send the date to `/schedule` instead.
+**Body:** Partial deviation object. `scheduledAt` is refused with `400`; send the date to
+`/schedule`, or to `/reschedule` if the deviation is already scheduled.
 
 **Response:** Updated deviation object.
 
@@ -268,7 +268,18 @@ scheduled; send the date to `/schedule` instead.
 
 **Response:** Updated deviation with `status: "scheduled"`.
 
-### POST /api/deviations/:id/publish
+### POST /api/deviations/:id/reschedule
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** Move a scheduled deviation to another date. Same body and validation as
+`/schedule`.
+
+**Response:** Updated deviation. `400` if it is not scheduled, `409` if it is being published.
+
+### POST /api/deviations/:id/publish-now
 
 **Auth:** Session
 
@@ -276,15 +287,41 @@ scheduled; send the date to `/schedule` instead.
 
 **Description:** Publish deviation immediately.
 
-**Response:** Deviation queued for immediate publishing.
+**Response:** Deviation with `status: "publishing"`, dated now.
 
-### POST /api/deviations/:id/unschedule
+### POST /api/deviations/:id/cancel
 
 **Auth:** Session
 
 **Description:** Cancel scheduled deviation.
 
-**Response:** Deviation moved back to `draft` status.
+**Response:** Deviation moved back to `draft` status. `409` if it is being published.
+
+### POST /api/deviations/batch-\*
+
+**Auth:** Session
+
+**Rate Limit:** Tier-based
+
+**Description:** `batch-schedule`, `batch-reschedule`, `batch-publish-now`, `batch-cancel` and
+`batch-delete` (drafts only). One refused deviation does not stop the others.
+
+**Body:** `deviationIds`, plus `scheduledAt` for `batch-schedule` and `batch-reschedule`.
+
+**Response:** `200`, even if every deviation was refused. Only an invalid body gets a `400`.
+
+```json
+{
+  "deviations": [
+    /* the updated deviations */
+  ],
+  "errors": [{ "id": "deviation-uuid", "error": "Deviation not found" }],
+  "summary": { "total": 2, "succeeded": 1, "failed": 1 }
+}
+```
+
+`errors` is left out when there are none. Repeated ids count once. `batch-delete` returns
+`success: true` and `deletedCount` instead of `deviations`.
 
 ---
 
