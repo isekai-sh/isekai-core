@@ -113,7 +113,7 @@ describe('Auth Routes', () => {
 
   describe('GET /deviantart', () => {
     it('should redirect to DeviantArt OAuth URL', async () => {
-      const req = { session: {} };
+      const req = { session: { save: vi.fn((cb: any) => cb(null)) } };
       const res = {
         redirect: vi.fn(),
       };
@@ -828,7 +828,7 @@ describe('Auth Routes', () => {
     it('should return OAuth URL for re-authentication', async () => {
       const req = {
         user: { id: 'user-123' },
-        session: {},
+        session: { save: vi.fn((cb: any) => cb(null)) },
       };
       const res = {
         json: vi.fn(),

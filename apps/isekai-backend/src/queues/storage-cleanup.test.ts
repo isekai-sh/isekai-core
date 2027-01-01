@@ -18,9 +18,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ add: vi.fn(), worker: vi.fn() }));
-vi.mock('ioredis', () => ({ Redis: class {} }));
+vi.mock('ioredis', () => ({
+  Redis: class {
+    on() {}
+    sendCommand() {}
+  },
+}));
 vi.mock('bullmq', () => ({
   Queue: class {
+    on() {}
     add = mocks.add;
   },
   Worker: mocks.worker,

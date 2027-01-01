@@ -15,20 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
 import type { UploadMode } from '@isekai/shared';
-
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://')
-    ? {
-        rejectUnauthorized: false, // Accept self-signed certificates for internal Redis
-      }
-    : undefined,
-});
+import { createProducerQueue } from './queue.js';
 
 export interface DeviationPublishJobData {
   deviationId: string;
@@ -37,9 +25,9 @@ export interface DeviationPublishJobData {
 }
 
 // Queue for scheduling deviations
-export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('deviation-publisher', {
-  connection,
-  defaultJobOptions: {
+export const deviationPublisherQueue = createProducerQueue<DeviationPublishJobData>(
+  'deviation-publisher',
+  {
     attempts: parseInt(process.env.PUBLISHER_MAX_ATTEMPTS || '7'),
     backoff: { type: 'custom' }, // The publisher's worker decides the delays
     removeOnComplete: {
@@ -50,8 +38,8 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
       age: 7 * 24 * 3600, // Keep failed jobs for 7 days
       count: 1000, // Prevent Redis memory exhaustion
     },
-  },
-});
+  }
+);
 
 /**
  * Remove the post's previous job. A job still waiting from an earlier schedule must
@@ -136,10 +124,3 @@ export async function cancelScheduledDeviation(deviationId: string) {
   console.log(`[Deviation Publisher] No scheduled job found for deviation ${deviationId}`);
   return false;
 }
-
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('[Deviation Publisher] Closing backend queue producer...');
-  await deviationPublisherQueue.close();
-  await connection.quit();
-});

@@ -65,10 +65,19 @@ function validOAuthState(expected: string | undefined, received: unknown): recei
   );
 }
 
+/** Without the saved state the login would fail only after the visit to DeviantArt. */
+async function saveSession(req: Request): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    req.session.save((error) => (error ? reject(error) : resolve()));
+  });
+}
+
 // Redirect to DeviantArt OAuth
-router.get('/deviantart', (req, res) => {
+router.get('/deviantart', async (req, res) => {
   delete req.session.oauthReauthUserId;
-  res.redirect(buildAuthorizationUrl(req));
+  const url = buildAuthorizationUrl(req);
+  await saveSession(req);
+  res.redirect(url);
 });
 
 // OAuth callback
@@ -393,11 +402,11 @@ router.get('/token-status', authMiddleware, (req, res) => {
 });
 
 // Trigger manual re-authentication
-router.post('/reauth', authMiddleware, (req, res) => {
+router.post('/reauth', authMiddleware, async (req, res) => {
   req.session.oauthReauthUserId = req.user!.id;
-  res.json({
-    authUrl: buildAuthorizationUrl(req),
-  });
+  const authUrl = buildAuthorizationUrl(req);
+  await saveSession(req);
+  res.json({ authUrl });
 });
 
 // Logout

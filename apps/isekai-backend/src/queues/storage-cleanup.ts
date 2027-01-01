@@ -15,19 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
-
-const redisUrl = process.env.REDIS_URL!;
-
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://')
-    ? {
-        rejectUnauthorized: false, // Accept self-signed certificates for internal Redis
-      }
-    : undefined,
-});
+import { createProducerQueue } from './queue.js';
 
 export interface StorageCleanupJobData {
   deviationId: string;
@@ -37,22 +25,19 @@ export interface StorageCleanupJobData {
 /**
  * Queue for cleaning up storage files after successful publish. The publisher runs the jobs.
  */
-export const storageCleanupQueue = new Queue<StorageCleanupJobData>('storage-cleanup', {
-  connection,
-  defaultJobOptions: {
-    attempts: 5,
-    backoff: {
-      type: 'exponential',
-      delay: 5000, // Start with 5 seconds
-    },
-    removeOnComplete: {
-      age: 24 * 3600, // Keep completed jobs for 24 hours
-      count: 1000,
-    },
-    removeOnFail: {
-      age: 7 * 24 * 3600, // Keep failed jobs for 7 days for debugging
-      count: 1000, // Prevent Redis memory exhaustion
-    },
+export const storageCleanupQueue = createProducerQueue<StorageCleanupJobData>('storage-cleanup', {
+  attempts: 5,
+  backoff: {
+    type: 'exponential',
+    delay: 5000, // Start with 5 seconds
+  },
+  removeOnComplete: {
+    age: 24 * 3600, // Keep completed jobs for 24 hours
+    count: 1000,
+  },
+  removeOnFail: {
+    age: 7 * 24 * 3600, // Keep failed jobs for 7 days for debugging
+    count: 1000, // Prevent Redis memory exhaustion
   },
 });
 

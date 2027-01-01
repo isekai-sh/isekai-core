@@ -20,11 +20,11 @@ import type { Request, Response, NextFunction } from 'express';
 
 // Mock Redis client
 const mockRedisCall = vi.fn();
-const mockGetClient = vi.fn();
+const mockGetConnection = vi.fn();
 
 vi.mock('../lib/redis-client.js', () => ({
   RedisClientManager: {
-    getClient: mockGetClient,
+    getConnection: mockGetConnection,
   },
 }));
 
@@ -79,7 +79,7 @@ describe('rate-limit middleware', () => {
     process.env = { ...originalEnv };
     delete process.env.DISABLE_RATE_LIMIT;
 
-    mockGetClient.mockResolvedValue({
+    mockGetConnection.mockReturnValue({
       call: mockRedisCall,
     });
     mockRedisCall.mockResolvedValue('OK');
@@ -160,7 +160,7 @@ describe('rate-limit middleware', () => {
 
       await scheduleRateLimit(mockReq as Request, mockRes as Response, mockNext);
 
-      expect(mockGetClient).toHaveBeenCalled();
+      expect(mockGetConnection).toHaveBeenCalled();
       expect(mockRedisCall).toHaveBeenCalledWith('GET', 'test-key');
     });
 
@@ -237,7 +237,7 @@ describe('rate-limit middleware', () => {
 
       await batchRateLimit(mockReq as Request, mockRes as Response, mockNext);
 
-      expect(mockGetClient).toHaveBeenCalled();
+      expect(mockGetConnection).toHaveBeenCalled();
       expect(mockRedisCall).toHaveBeenCalledWith('GET', 'test-key');
     });
 

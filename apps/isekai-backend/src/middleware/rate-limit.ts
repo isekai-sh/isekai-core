@@ -20,6 +20,21 @@ import rateLimit from 'express-rate-limit';
 import RedisStore from 'rate-limit-redis';
 import { RedisClientManager } from '../lib/redis-client.js';
 
+/** Counts in Redis. Without it these requests get a 503, like the queue they add jobs to. */
+function createRedisStore(prefix: string): RedisStore {
+  const store = new RedisStore({
+    sendCommand: (...args: [string, ...(string | Buffer | number)[]]) =>
+      RedisClientManager.getConnection().call(...args) as any,
+    prefix,
+  });
+  // The store loads its scripts right away. If Redis is not there yet, it loads them again with
+  // the first request, but the failed first try would end the process.
+  for (const script of [store.incrementScriptSha, store.getScriptSha]) {
+    Promise.resolve(script).catch(() => {});
+  }
+  return store;
+}
+
 const UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 
 // ComfyUI uploads per API key. One ComfyUI server can serve many artists from one address, so
@@ -69,13 +84,7 @@ export const scheduleRateLimit = rateLimit({
     // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
     return req.user?.id;
   },
-  store: new RedisStore({
-    sendCommand: async (...args: [string, ...(string | Buffer | number)[]]) => {
-      const redis = await RedisClientManager.getClient();
-      return redis.call(...args) as any;
-    },
-    prefix: 'rl:schedule:',
-  }),
+  store: createRedisStore('rl:schedule:'),
   message: 'Too many scheduling requests. Please try again later.',
   skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
@@ -90,13 +99,7 @@ export const batchRateLimit = rateLimit({
     // Use user ID if authenticated, otherwise don't set a custom key (will use default IP handling)
     return req.user?.id;
   },
-  store: new RedisStore({
-    sendCommand: async (...args: [string, ...(string | Buffer | number)[]]) => {
-      const redis = await RedisClientManager.getClient();
-      return redis.call(...args) as any;
-    },
-    prefix: 'rl:batch:',
-  }),
+  store: createRedisStore('rl:batch:'),
   message: 'Too many batch requests. Please try again in a few minutes.',
   skip: () => envFlag('DISABLE_RATE_LIMIT', false),
 });
