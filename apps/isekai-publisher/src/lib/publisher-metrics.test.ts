@@ -415,17 +415,9 @@ describe('PublisherMetricsCollector', () => {
   });
 
   describe('Time Window', () => {
-    it('should accept custom time window parameter', () => {
-      collector.recordJobStart('job-1', 'dev-1');
-      collector.recordJobSuccess('job-1', 100);
-
-      const metrics = collector.getMetrics('10min');
-      expect(metrics.timeWindow).toBe('10min');
-    });
-
-    it('should use default time window when not specified', () => {
+    it('says that the counts start with the process', () => {
       const metrics = collector.getMetrics();
-      expect(metrics.timeWindow).toBe('5min');
+      expect(metrics.timeWindow).toBe('since start');
     });
 
     it('should include collectedAt timestamp', () => {

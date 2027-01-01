@@ -1,8 +1,8 @@
-import cron from 'node-cron';
 import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
 import { prisma, Deviation, DeviationFile, User } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
+import { runAfterStart, runOnCron } from './background.js';
 
 /**
  * Stuck Job Recovery System
@@ -182,21 +182,10 @@ async function giveUp(deviation: DeviationWithUser): Promise<void> {
  */
 export function startStuckJobRecovery(): void {
   // Run every 15 minutes
-  cron.schedule('*/15 * * * *', async () => {
-    try {
-      await recoverStuckJobs();
-    } catch (error) {
-      console.error('[Stuck Job Recovery] Cron job failed:', error);
-    }
-  });
+  runOnCron('Stuck Job Recovery', '*/15 * * * *', recoverStuckJobs);
 
   console.log('[Stuck Job Recovery] Cron job started (runs every 15 minutes)');
 
   // Run once immediately on startup (helpful for catching issues after server restart)
-  setTimeout(() => {
-    console.log('[Stuck Job Recovery] Running initial recovery check...');
-    recoverStuckJobs().catch((error) => {
-      console.error('[Stuck Job Recovery] Initial recovery check failed:', error);
-    });
-  }, 5000); // 5 second delay to allow server to fully start
+  runAfterStart('Stuck Job Recovery', 5_000, 'initial recovery check', recoverStuckJobs);
 }

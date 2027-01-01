@@ -14,7 +14,9 @@ const databaseUrl = vi.hoisted(() => {
 
 const processors = vi.hoisted(() => ({}) as Record<string, (job: any) => Promise<any>>);
 vi.mock('bullmq', () => ({
-  Queue: class {},
+  Queue: class {
+    on() {}
+  },
   Worker: class {
     constructor(name: string, processor: (job: any) => Promise<any>) {
       processors[name] = processor;
@@ -22,7 +24,11 @@ vi.mock('bullmq', () => ({
     on() {}
   },
 }));
-vi.mock('ioredis', () => ({ Redis: class {} }));
+vi.mock('ioredis', () => ({
+  Redis: class {
+    on() {}
+  },
+}));
 
 const MINUTE = 60_000;
 const KEY = 'deviations/artist/pic.png';

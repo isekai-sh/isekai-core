@@ -1,35 +1,61 @@
 import 'dotenv/config';
 import express from 'express';
 import { envFlag } from '@isekai/shared/env';
-import { prisma } from '@isekai/shared/db';
+import { closeDatabase, prisma } from '@isekai/shared/db';
+import { closeRedis, pingRedis } from '@isekai/shared/redis';
+import {
+  handleShutdown,
+  healthHandler,
+  readyHandler,
+  shutdownLimitMs,
+} from '@isekai/shared/service';
 import { thumbnailWorker } from './queues/thumbnails.js';
-import { thumbnailQueue, thumbnailRedis } from './lib/thumbnail-queue.js';
+import { thumbnailQueue } from './lib/thumbnail-queue.js';
+import { queueRedis } from './lib/queue-redis.js';
+import { waitForWork } from './lib/running-jobs.js';
 import { startThumbnailReconciler, stopThumbnailReconciler } from './jobs/thumbnail-reconciler.js';
 
 // Fail at startup, not on the first job, if an on/off setting cannot be read.
 envFlag('S3_FORCE_PATH_STYLE', false);
 
+const SERVICE = 'isekai-media-worker';
 const port = parseInt(process.env.MEDIA_HEALTH_PORT || '8001', 10);
 const app = express();
 
-app.get('/health', (_req, res) => {
-  res.json({ status: 'healthy', service: 'isekai-media-worker', uptime: process.uptime() });
+const shutdown = handleShutdown({
+  name: 'Media worker',
+  limitMs: shutdownLimitMs(60),
+  // A thumbnail that is cut off is made again once its lease has run out
+  drain: async () => {
+    const isDone = await waitForWork(
+      Promise.all([stopThumbnailReconciler(), thumbnailWorker.close()])
+    );
+    if (isDone) {
+      await thumbnailQueue.close();
+      await closeRedis(queueRedis);
+    }
+    await closeDatabase();
+    server.close();
+  },
 });
 
-app.get('/ready', async (_req, res) => {
-  try {
-    await thumbnailRedis.ping();
-    if (!thumbnailWorker.isRunning()) throw new Error('Thumbnail worker is not running');
-    res.json({ status: 'ready', service: 'isekai-media-worker' });
-  } catch (error) {
-    res.status(503).json({
-      status: 'not_ready',
-      error: error instanceof Error ? error.message : 'unknown error',
-    });
-  }
-});
+app.get('/health', healthHandler(SERVICE));
+
+app.get(
+  '/ready',
+  readyHandler(SERVICE, {
+    database: () => prisma.$queryRaw`SELECT 1`,
+    redis: () => pingRedis(queueRedis),
+    workers: () => !shutdown.isStopping() && thumbnailWorker.isRunning(),
+  })
+);
 
 app.get('/metrics', async (_req, res) => {
+  // The queue would wait for Redis
+  if (queueRedis.status !== 'ready') {
+    res.status(503).type('text/plain').send('Redis is not connected');
+    return;
+  }
   const counts = await thumbnailQueue.getJobCounts(
     'active',
     'waiting',
@@ -48,20 +74,3 @@ const server = app.listen(port, () => {
   console.log(`[Media worker] Health server listening on ${port}`);
 });
 startThumbnailReconciler();
-
-let shuttingDown = false;
-async function shutdown(signal: string) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  console.log(`[Media worker] ${signal}; shutting down`);
-  stopThumbnailReconciler();
-  await thumbnailWorker.pause();
-  await thumbnailWorker.close();
-  await thumbnailQueue.close();
-  await thumbnailRedis.quit();
-  await prisma.$disconnect();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-process.once('SIGTERM', () => void shutdown('SIGTERM'));
-process.once('SIGINT', () => void shutdown('SIGINT'));

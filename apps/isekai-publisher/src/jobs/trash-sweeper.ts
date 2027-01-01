@@ -12,9 +12,9 @@
  * GNU Affero General Public License for more details.
  */
 
-import cron from 'node-cron';
 import { prisma } from '../db/index.js';
 import { queueTrashPurge } from '../queues/trash-purge.js';
+import { runOnCron } from './background.js';
 
 const DEFAULT_BATCH_SIZE = 1000;
 let running = false;
@@ -60,10 +60,6 @@ export async function sweepExpiredTrash(now = new Date()): Promise<number> {
 }
 
 export function startTrashSweeper(): void {
-  cron.schedule('17 3 * * *', () => {
-    void sweepExpiredTrash().catch((error) =>
-      console.error('[Trash Sweeper] Daily sweep failed', error)
-    );
-  });
+  runOnCron('Trash Sweeper', '17 3 * * *', () => sweepExpiredTrash());
   console.log('[Trash Sweeper] Cron job started (runs daily at 03:17)');
 }

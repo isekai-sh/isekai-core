@@ -31,6 +31,7 @@ vi.hoisted(() => {
 
 vi.mock('bullmq', () => ({
   Queue: class {
+    on = vi.fn();
     add = mocks.queueAdd;
     getJob = mocks.queueGetJob;
   },

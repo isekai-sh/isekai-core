@@ -14,9 +14,11 @@
 
 import { createHash } from 'node:crypto';
 import { DelayedError, Job, Queue, Worker } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import { readComfyHistoryOutcome } from '../lib/comfy-history.js';
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 export const GENERATION_QUEUE_NAME = 'generation-dispatch';
 
@@ -57,14 +59,8 @@ export function isComfyQueueBusy(value: unknown): boolean {
   return running + pending > 0;
 }
 
-const redisUrl = process.env.REDIS_URL!;
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
-
 export const generationQueue = new Queue<GenerationJobData>(GENERATION_QUEUE_NAME, {
-  connection,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: 1,
     removeOnComplete: { age: 48 * 3600, count: 5000 },
@@ -287,11 +283,15 @@ export async function dispatchRun(job: Job<GenerationJobData>) {
   }
 }
 
-export const generationWorker = new Worker<GenerationJobData>(GENERATION_QUEUE_NAME, dispatchRun, {
-  connection,
-  concurrency: 2,
-  lockDuration: 45_000,
-});
+export const generationWorker = new Worker<GenerationJobData>(
+  GENERATION_QUEUE_NAME,
+  counted(dispatchRun),
+  {
+    connection: queueRedis,
+    concurrency: 2,
+    lockDuration: 45_000,
+  }
+);
 
 export async function queueGenerationRun(runId: string): Promise<void> {
   const jobId = `generation-${runId}`;
@@ -304,6 +304,8 @@ export async function queueGenerationRun(runId: string): Promise<void> {
   await generationQueue.add('dispatch', { runId }, { jobId });
 }
 
+generationQueue.on('error', logQueueError('Generation'));
+generationWorker.on('error', logQueueError('Generation'));
 generationWorker.on('completed', (job) => {
   console.log(`[Generation] Dispatched run ${job.data.runId}`);
 });

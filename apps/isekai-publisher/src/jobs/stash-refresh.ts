@@ -1,7 +1,7 @@
-import cron from 'node-cron';
 import { NO_FILE_WAS_PUBLISHED } from '@isekai/shared';
 import { prisma } from '../db/index.js';
 import { scheduleDeviation } from '../queues/deviation-publisher.js';
+import { runOnCron } from './background.js';
 
 /**
  * Sta.sh Refresh
@@ -58,12 +58,6 @@ export async function refreshOutdatedStashItems(): Promise<void> {
 
 /** Runs every 2 minutes. */
 export function startStashRefresh(): void {
-  cron.schedule('*/2 * * * *', async () => {
-    try {
-      await refreshOutdatedStashItems();
-    } catch (error) {
-      console.error('[Sta.sh Refresh] Cron job failed:', error);
-    }
-  });
+  runOnCron('Sta.sh Refresh', '*/2 * * * *', refreshOutdatedStashItems);
   console.log('[Sta.sh Refresh] Cron job started (runs every 2 minutes)');
 }

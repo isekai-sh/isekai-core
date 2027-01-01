@@ -13,16 +13,12 @@
  */
 
 import { Job, Queue, Worker } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import { deletePosts } from '@isekai/shared/storage';
 import { StructuredLogger } from '../lib/structured-logger.js';
-
-const redisUrl = process.env.REDIS_URL!;
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 export interface TrashPurgeJobData {
   deviationId: string;
@@ -31,7 +27,7 @@ export interface TrashPurgeJobData {
 }
 
 export const trashPurgeQueue = new Queue<TrashPurgeJobData>('trash-purge', {
-  connection,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: 7,
     backoff: { type: 'exponential', delay: 5000 },
@@ -42,7 +38,7 @@ export const trashPurgeQueue = new Queue<TrashPurgeJobData>('trash-purge', {
 
 export const trashPurgeWorker = new Worker<TrashPurgeJobData>(
   'trash-purge',
-  async (job: Job<TrashPurgeJobData>) => {
+  counted(async (job: Job<TrashPurgeJobData>) => {
     const { deviationId, userId, discardedAt } = job.data;
     const discardToken = new Date(discardedAt);
     const now = new Date();
@@ -71,8 +67,8 @@ export const trashPurgeWorker = new Worker<TrashPurgeJobData>(
 
     logger.info('Trash purge completed', { deviationId, filesDeleted: files });
     return { skipped: false, filesDeleted: files, deviationDeleted: true };
-  },
-  { connection, concurrency: 2 }
+  }),
+  { connection: queueRedis, concurrency: 2 }
 );
 
 export async function queueTrashPurge(data: TrashPurgeJobData): Promise<void> {
@@ -89,6 +85,8 @@ export async function queueTrashPurge(data: TrashPurgeJobData): Promise<void> {
   await trashPurgeQueue.add('purge', data, { jobId });
 }
 
+trashPurgeQueue.on('error', logQueueError('Trash Purge'));
+trashPurgeWorker.on('error', logQueueError('Trash Purge'));
 trashPurgeWorker.on('failed', (job, error) => {
   if (job) StructuredLogger.createJobLogger(job).error('Trash purge job failed', error, job.data);
 });

@@ -9,12 +9,15 @@ const { add, getJob, remove, getState } = vi.hoisted(() => ({
 
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
+    on() {}
     add = add;
     getJob = getJob;
   },
 }));
 vi.mock('ioredis', () => ({
-  Redis: class MockRedis {},
+  Redis: class {
+    on() {}
+  },
 }));
 
 import { enqueueThumbnail } from './thumbnail-queue.js';

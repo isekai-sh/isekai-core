@@ -1,5 +1,5 @@
-import { Queue, Worker, Job, QueueEvents } from 'bullmq';
-import { Redis } from 'ioredis';
+import { Queue, Worker, Job } from 'bullmq';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import { publishToDeviantArt } from '../lib/file-publisher.js';
 import { reconcileFiles } from '../lib/reconcile.js';
@@ -10,17 +10,8 @@ import { StructuredLogger } from '../lib/structured-logger.js';
 import { AdaptiveRateLimiter } from '../lib/rate-limiter.js';
 import { PublisherMetricsCollector } from '../lib/publisher-metrics.js';
 import { deferJob, MAX_PUBLISH_ATTEMPTS, publishBackoff } from '../lib/publish-retry.js';
-
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://')
-    ? {
-        rejectUnauthorized: false, // Accept self-signed certificates for internal Redis
-      }
-    : undefined,
-});
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 export interface DeviationPublishJobData {
   deviationId: string;
@@ -30,12 +21,12 @@ export interface DeviationPublishJobData {
 
 // Initialize managers
 const errorCategorizer = new ErrorCategorizer();
-const rateLimiter = new AdaptiveRateLimiter(connection);
-const metricsCollector = new PublisherMetricsCollector(connection);
+const rateLimiter = new AdaptiveRateLimiter(queueRedis);
+const metricsCollector = new PublisherMetricsCollector(queueRedis);
 
 // Queue for scheduling deviations
 export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('deviation-publisher', {
-  connection,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: MAX_PUBLISH_ATTEMPTS,
     backoff: { type: 'custom' }, // publishBackoff, set on the worker below
@@ -54,7 +45,7 @@ export const deviationPublisherQueue = new Queue<DeviationPublishJobData>('devia
 export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
   new Worker<DeviationPublishJobData>(
     'deviation-publisher',
-    async (job: Job<DeviationPublishJobData>, token?: string) => {
+    counted(async (job: Job<DeviationPublishJobData>, token?: string) => {
       // Jobs queued by an older version have no backoff and would retry at once
       job.opts.backoff = { type: 'custom' };
 
@@ -93,9 +84,9 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
         // Re-throw to let shared publisher handle the error
         throw error;
       }
-    },
+    }),
     {
-      connection,
+      connection: queueRedis,
       // Lower concurrency to prevent multiple API calls at once
       // DeviantArt rate limits are per OAuth token (per user)
       concurrency: parseInt(process.env.PUBLISHER_CONCURRENCY || '2'),
@@ -115,6 +106,8 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
   );
 
 // Event handlers
+deviationPublisherQueue.on('error', logQueueError('Publisher'));
+deviationPublisherWorker.on('error', logQueueError('Publisher'));
 deviationPublisherWorker.on('completed', (job, result) => {
   const logger = StructuredLogger.createJobLogger(job);
   logger.info('Job completed successfully', { result });
@@ -131,18 +124,21 @@ deviationPublisherWorker.on('stalled', (jobId) => {
   metricsCollector.recordStalledJob(jobId);
 });
 
-deviationPublisherWorker.on('error', (err) => {
-  console.error('[Publisher] Worker error:', err);
-});
-
-// Periodic metrics logging (every 5 minutes)
-setInterval(
+// Every 5 minutes
+const metricsTimer = setInterval(
   () => {
-    const metrics = metricsCollector.getMetrics('5min');
+    const metrics = metricsCollector.getMetrics();
     console.log('[Publisher] Metrics:', JSON.stringify(metrics, null, 2));
   },
   5 * 60 * 1000
 );
+
+/** Save the last metrics, unless Redis is down. That would wait for it. */
+export async function stopPublisherMetrics(): Promise<void> {
+  clearInterval(metricsTimer);
+  metricsCollector.stopPeriodicFlush();
+  if (queueRedis.status === 'ready') await metricsCollector.shutdown();
+}
 
 /**
  * Remove the post's previous job. A job still waiting from an earlier schedule must
@@ -235,36 +231,3 @@ export async function cancelScheduledDeviation(deviationId: string) {
   console.log(`[Deviation Publisher] No scheduled job found for deviation ${deviationId}`);
   return false;
 }
-
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('[Publisher] Shutting down worker gracefully...');
-
-  // Stop accepting new jobs
-  await deviationPublisherWorker.pause();
-
-  // Wait for active jobs to complete (max 30s)
-  const activeJobs = await deviationPublisherQueue.getJobs(['active']);
-  if (activeJobs.length > 0) {
-    console.log(`[Publisher] Waiting for ${activeJobs.length} active jobs to complete...`);
-    await Promise.race([
-      Promise.all(
-        activeJobs.map((job) =>
-          job.waitUntilFinished(new QueueEvents(deviationPublisherQueue.name, { connection }))
-        )
-      ),
-      new Promise((resolve) => setTimeout(resolve, 30000)),
-    ]);
-  }
-
-  // Shutdown metrics collector
-  await metricsCollector.shutdown();
-
-  // Close worker and connections
-  await deviationPublisherWorker.close();
-  await deviationPublisherQueue.close();
-  await connection.quit();
-
-  console.log('[Publisher] Shutdown complete');
-  process.exit(0);
-});

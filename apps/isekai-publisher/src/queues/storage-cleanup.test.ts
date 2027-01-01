@@ -31,6 +31,7 @@ let workerProcessor: (job: unknown) => Promise<unknown>;
 
 vi.mock('bullmq', () => ({
   Queue: class MockQueue {
+    on = vi.fn();
     add = mockQueueAdd;
   },
   Worker: class MockWorker {

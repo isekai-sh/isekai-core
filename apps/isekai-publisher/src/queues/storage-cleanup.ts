@@ -1,19 +1,10 @@
 import { Queue, Worker, Job } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import { prisma } from '../db/index.js';
 import { deleteFiles, lockPosts } from '@isekai/shared/storage';
 import { StructuredLogger } from '../lib/structured-logger.js';
-
-const redisUrl = process.env.REDIS_URL!;
-
-const connection = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://')
-    ? {
-        rejectUnauthorized: false, // Accept self-signed certificates for internal Redis
-      }
-    : undefined,
-});
+import { queueRedis } from '../lib/queue-redis.js';
+import { counted } from '../lib/running-jobs.js';
 
 export interface StorageCleanupJobData {
   deviationId: string;
@@ -25,7 +16,7 @@ export interface StorageCleanupJobData {
  * Separate from main publisher queue to allow independent retries
  */
 export const storageCleanupQueue = new Queue<StorageCleanupJobData>('storage-cleanup', {
-  connection,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: 5,
     backoff: {
@@ -49,7 +40,7 @@ export const storageCleanupQueue = new Queue<StorageCleanupJobData>('storage-cle
  */
 export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
   'storage-cleanup',
-  async (job: Job<StorageCleanupJobData>) => {
+  counted(async (job: Job<StorageCleanupJobData>) => {
     const { deviationId, userId } = job.data;
     const attemptNumber = job.attemptsMade + 1;
     const logger = StructuredLogger.createJobLogger(job);
@@ -87,9 +78,9 @@ export const storageCleanupWorker = new Worker<StorageCleanupJobData>(
     });
 
     return { filesDeleted: files.length, bytesFreed };
-  },
+  }),
   {
-    connection,
+    connection: queueRedis,
     concurrency: 3, // Process 3 cleanup jobs concurrently
   }
 );
@@ -109,6 +100,8 @@ export async function queueStorageCleanup(deviationId: string, userId: string): 
 }
 
 // Event handlers for monitoring
+storageCleanupQueue.on('error', logQueueError('Storage Cleanup'));
+storageCleanupWorker.on('error', logQueueError('Storage Cleanup'));
 storageCleanupWorker.on('completed', (job) => {
   const logger = StructuredLogger.createJobLogger(job);
   logger.info('Storage cleanup job completed', {

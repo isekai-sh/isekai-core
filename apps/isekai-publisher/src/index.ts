@@ -12,17 +12,38 @@
  * - Connects to shared PostgreSQL (deviation state)
  * - No direct HTTP communication with API
  * - Health check endpoint for monitoring
+ *
+ * It starts and keeps running without Redis or Postgres: work waits until they are back.
  */
 
 import '@isekai/shared'; // Load config from root .env (single source of truth)
 import './lib/env.js'; // Validate environment variables before anything else
+import type { Server } from 'node:http';
 import express from 'express';
-import { deviationPublisherWorker } from './queues/deviation-publisher.js';
-import { tokenMaintenanceWorker, scheduleTokenMaintenance } from './queues/token-maintenance.js';
-import { storageCleanupWorker } from './queues/storage-cleanup.js';
-import { trashPurgeWorker } from './queues/trash-purge.js';
-import { generationWorker } from './queues/generation.js';
-import { RedisClientManager } from './lib/redis-client.js';
+import { releaseHeldPosts } from '@isekai/shared';
+import { closeDatabase, prisma } from '@isekai/shared/db';
+import { closeRedis, pingRedis } from '@isekai/shared/redis';
+import {
+  handleShutdown,
+  healthHandler,
+  readyHandler,
+  shutdownLimitMs,
+} from '@isekai/shared/service';
+import {
+  deviationPublisherQueue,
+  deviationPublisherWorker,
+  stopPublisherMetrics,
+} from './queues/deviation-publisher.js';
+import {
+  scheduleTokenMaintenance,
+  tokenMaintenanceQueue,
+  tokenMaintenanceWorker,
+} from './queues/token-maintenance.js';
+import { storageCleanupQueue, storageCleanupWorker } from './queues/storage-cleanup.js';
+import { trashPurgeQueue, trashPurgeWorker } from './queues/trash-purge.js';
+import { generationQueue, generationWorker } from './queues/generation.js';
+import { queueRedis } from './lib/queue-redis.js';
+import { stopBackgroundJobs } from './jobs/background.js';
 import { startStuckJobRecovery } from './jobs/stuck-job-recovery.js';
 import { startPastDueRecovery } from './jobs/past-due-recovery.js';
 import { startLockCleanup } from './jobs/lock-cleanup.js';
@@ -36,92 +57,83 @@ import {
   stopStorageDeletions,
 } from './jobs/storage-deletions.js';
 import { env } from './lib/env.js';
+import { countActiveJobs } from './lib/active-jobs.js';
+import { waitForWork } from './lib/running-jobs.js';
 
-const HEALTH_CHECK_PORT = env.HEALTH_CHECK_PORT;
-const HEALTH_CHECK_ENABLED = env.HEALTH_CHECK_ENABLED;
+const SERVICE = 'isekai-publisher';
 
-/**
- * Health Check Server
- * Provides liveness and readiness probes for orchestration platforms (K8s, Docker, etc.)
- */
-let healthCheckServer: any;
+/** A post with several large files takes minutes. At the limit it is given up safely. */
+const SHUTDOWN_LIMIT_MS = shutdownLimitMs(120);
 
-async function startHealthCheckServer() {
-  if (!HEALTH_CHECK_ENABLED) {
-    return;
-  }
+const workers = [
+  deviationPublisherWorker,
+  tokenMaintenanceWorker,
+  storageCleanupWorker,
+  trashPurgeWorker,
+  generationWorker,
+];
+const queues = [
+  deviationPublisherQueue,
+  tokenMaintenanceQueue,
+  storageCleanupQueue,
+  trashPurgeQueue,
+  generationQueue,
+];
+
+let healthCheckServer: Server | undefined;
+
+const shutdown = handleShutdown({
+  name: 'Publisher',
+  limitMs: SHUTDOWN_LIMIT_MS,
+  drain: async () => {
+    // A worker that closes takes no new job and waits for the ones it runs
+    const isDone = await waitForWork(
+      Promise.all([
+        stopBackgroundJobs(),
+        stopStorageDeletions(),
+        ...workers.map((worker) => worker.close()),
+      ])
+    );
+    if (isDone) {
+      await stopPublisherMetrics();
+      await Promise.all(queues.map((queue) => queue.close()));
+      await closeRedis(queueRedis);
+    }
+    await closeDatabase();
+    healthCheckServer?.close();
+  },
+  release: () => releaseHeldPosts(prisma),
+});
+
+function startHealthCheckServer() {
+  if (!env.HEALTH_CHECK_ENABLED) return;
 
   const app = express();
 
-  // Liveness probe - is the process running?
-  app.get('/health', (req, res) => {
-    res.status(200).json({
-      status: 'healthy',
-      service: 'isekai-publisher',
-      uptime: process.uptime(),
-      timestamp: new Date().toISOString(),
-    });
-  });
+  app.get('/health', healthHandler(SERVICE));
 
-  // Readiness probe - can the worker process jobs?
-  app.get('/ready', async (req, res) => {
-    try {
-      // Check Redis connection
-      const redis = await RedisClientManager.getClient();
-      if (!redis) {
-        throw new Error('Redis not connected');
-      }
+  app.get(
+    '/ready',
+    readyHandler(SERVICE, {
+      database: () => prisma.$queryRaw`SELECT 1`,
+      redis: () => pingRedis(queueRedis),
+      workers: () => !shutdown.isStopping() && workers.every((worker) => worker.isRunning()),
+    })
+  );
 
-      // Check if worker is running
-      const isRunning = deviationPublisherWorker.isRunning();
-      const cleanupRunning = storageCleanupWorker.isRunning();
-      const trashPurgeRunning = trashPurgeWorker.isRunning();
-      const generationRunning = generationWorker.isRunning();
-      if (!isRunning || !cleanupRunning || !trashPurgeRunning || !generationRunning) {
-        throw new Error('Worker not running');
-      }
+  // Metrics endpoint (Prometheus-compatible). A number that cannot be read is NaN.
+  app.get('/metrics', async (_req, res) => {
+    const [activeJobs, deletions] = await Promise.all([
+      countActiveJobs(queueRedis, queues).catch(() => NaN),
+      countStorageDeletions().catch(() => ({ pending: NaN, failing: NaN })),
+    ]);
 
-      // Active jobs count not available via Worker API
-      const activeJobsCount = 0;
-
-      res.status(200).json({
-        status: 'ready',
-        service: 'isekai-publisher',
-        worker: {
-          running: isRunning,
-          cleanupRunning,
-          trashPurgeRunning,
-          generationRunning,
-          activeJobs: activeJobsCount,
-        },
-        redis: {
-          connected: true,
-        },
-        timestamp: new Date().toISOString(),
-      });
-    } catch (error: any) {
-      res.status(503).json({
-        status: 'not_ready',
-        service: 'isekai-publisher',
-        error: error.message,
-        timestamp: new Date().toISOString(),
-      });
-    }
-  });
-
-  // Metrics endpoint (Prometheus-compatible)
-  app.get('/metrics', async (req, res) => {
-    try {
-      // Active jobs count not available via Worker API
-      const activeJobsCount = 0;
-      const deletions = await countStorageDeletions().catch(() => ({ pending: NaN, failing: NaN }));
-
-      res.set('Content-Type', 'text/plain');
-      res.send(
-        `
+    res.set('Content-Type', 'text/plain');
+    res.send(
+      `
 # HELP publisher_active_jobs Number of jobs currently being processed
 # TYPE publisher_active_jobs gauge
-publisher_active_jobs ${activeJobsCount}
+publisher_active_jobs ${activeJobs}
 
 # HELP publisher_uptime_seconds Uptime of the publisher service in seconds
 # TYPE publisher_uptime_seconds counter
@@ -135,113 +147,38 @@ publisher_storage_deletions_pending ${deletions.pending}
 # TYPE publisher_storage_deletions_failing gauge
 publisher_storage_deletions_failing ${deletions.failing}
 `.trim()
-      );
-    } catch (error: any) {
-      res.status(500).send('Error collecting metrics');
-    }
+    );
   });
 
-  healthCheckServer = app.listen(HEALTH_CHECK_PORT);
+  healthCheckServer = app.listen(env.HEALTH_CHECK_PORT);
 }
 
-/**
- * Graceful Shutdown Handler
- * Ensures all active jobs complete before shutting down
- */
-async function gracefulShutdown(signal: string) {
-  console.log(`[Publisher] Received ${signal}, starting graceful shutdown...`);
-
-  try {
-    // Pause workers to stop accepting new jobs
-    console.log('[Publisher] Pausing workers...');
-    await deviationPublisherWorker.pause();
-    await tokenMaintenanceWorker.pause();
-    await storageCleanupWorker.pause();
-    await trashPurgeWorker.pause();
-    await generationWorker.pause();
-    await stopStorageDeletions();
-
-    // Wait for active jobs to complete (with timeout)
-    console.log('[Publisher] Waiting for active jobs to complete (max 30s)...');
-    await new Promise((resolve) => setTimeout(resolve, 30000));
-
-    // Close workers
-    console.log('[Publisher] Closing workers...');
-    await deviationPublisherWorker.close();
-    await tokenMaintenanceWorker.close();
-    await storageCleanupWorker.close();
-    await trashPurgeWorker.close();
-    await generationWorker.close();
-
-    // Close Redis connection
-    console.log('[Publisher] Closing Redis connection...');
-    await RedisClientManager.close();
-
-    // Close health check server
-    if (healthCheckServer) {
-      console.log('[Publisher] Closing health check server...');
-      await new Promise<void>((resolve) => {
-        healthCheckServer.close(() => resolve());
-      });
-    }
-
-    console.log('[Publisher] Graceful shutdown complete');
-    process.exit(0);
-  } catch (error) {
-    console.error('[Publisher] Shutdown error:', error);
-    process.exit(1);
-  }
-}
-
-/**
- * Error Handlers
- * Catch unhandled errors to prevent silent failures
- */
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error);
-  setTimeout(() => process.exit(1), 5000);
+  shutdown.fail('uncaught exception');
 });
 
-process.on('unhandledRejection', (reason, promise) => {
+process.on('unhandledRejection', (reason) => {
   console.error('Unhandled rejection:', reason);
 });
 
-/**
- * Shutdown Signal Handlers
- */
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-
-/**
- * Main Startup Function
- */
 async function startPublisher() {
-  try {
-    const redis = await RedisClientManager.getClient();
-    if (!redis) {
-      throw new Error('Failed to connect to Redis');
-    }
+  startHealthCheckServer();
+  startStuckJobRecovery();
+  startPastDueRecovery();
+  startLockCleanup();
+  startStashRefresh();
+  startAutoScheduler();
+  startTrashSweeper();
+  startGenerationScheduler();
+  startStorageDeletions();
+  await scheduleTokenMaintenance(); // Waits for Redis
 
-    await startHealthCheckServer();
-    await scheduleTokenMaintenance();
-    startStuckJobRecovery();
-    startPastDueRecovery();
-    startLockCleanup();
-    startStashRefresh();
-    startAutoScheduler();
-    startTrashSweeper();
-    startGenerationScheduler();
-    startStorageDeletions();
-
-    console.log(`Publisher ready (${env.NODE_ENV})`);
-  } catch (error) {
-    console.error('Publisher startup failed:', error);
-    process.exit(1);
-  }
+  console.log(`Publisher ready (${env.NODE_ENV})`);
 }
 
-// Start the publisher
 startPublisher().catch((error) => {
-  console.error('Fatal error:', error);
+  if (shutdown.isStopping()) return;
+  console.error('Publisher startup failed:', error);
   process.exit(1);
 });

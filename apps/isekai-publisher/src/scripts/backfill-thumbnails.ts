@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { prisma } from '@isekai/shared/db';
+import { closeRedis } from '@isekai/shared/redis';
 import { THUMBNAIL_VERSION } from '@isekai/shared/storage';
 
 type ThumbnailQueueModule = typeof import('../lib/thumbnail-queue.js');
@@ -191,7 +192,7 @@ runBackfill()
   .finally(async () => {
     if (thumbnailQueueModule) {
       await thumbnailQueueModule.thumbnailQueue.close();
-      await thumbnailQueueModule.thumbnailRedis.quit();
+      await closeRedis((await import('../lib/queue-redis.js')).queueRedis);
     }
     await prisma.$disconnect();
   });

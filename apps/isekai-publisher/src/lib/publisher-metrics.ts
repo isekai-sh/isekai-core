@@ -167,7 +167,7 @@ export class PublisherMetricsCollector {
   /**
    * Get current metrics
    */
-  getMetrics(timeWindow: string = '5min'): PublisherMetrics {
+  getMetrics(): PublisherMetrics {
     const totalJobs = this.successCount + this.failureCount;
     const successRate = totalJobs > 0 ? this.successCount / totalJobs : 0;
 
@@ -183,7 +183,7 @@ export class PublisherMetricsCollector {
       errorsByCategory: this.getErrorDistribution(),
       rateLimitHits: this.rateLimitHitCount,
 
-      timeWindow,
+      timeWindow: 'since start',
       collectedAt: new Date().toISOString(),
     };
   }
@@ -293,7 +293,7 @@ export class PublisherMetricsCollector {
     if (!this.redis) return;
 
     try {
-      const metrics = this.getMetrics('1min');
+      const metrics = this.getMetrics();
       const timestamp = Date.now();
       const key = `metrics:publisher:1min:${timestamp}`;
 

@@ -1,19 +1,14 @@
 import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
+import { logQueueError } from '@isekai/shared/redis';
 import {
   THUMBNAIL_QUEUE_NAME,
   THUMBNAIL_VERSION,
   type ThumbnailJobData,
 } from '@isekai/shared/storage';
-
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-export const thumbnailRedis = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
-});
+import { queueRedis } from './queue-redis.js';
 
 export const thumbnailQueue = new Queue<ThumbnailJobData>(THUMBNAIL_QUEUE_NAME, {
-  connection: thumbnailRedis,
+  connection: queueRedis,
   defaultJobOptions: {
     attempts: 5,
     backoff: { type: 'exponential', delay: 5000 },
@@ -21,6 +16,8 @@ export const thumbnailQueue = new Queue<ThumbnailJobData>(THUMBNAIL_QUEUE_NAME, 
     removeOnFail: { age: 7 * 24 * 3600, count: 5000 },
   },
 });
+
+thumbnailQueue.on('error', logQueueError('Thumbnails'));
 
 export function thumbnailJobId(deviationFileId: string, version = THUMBNAIL_VERSION): string {
   return `thumbnail-${deviationFileId}-v${version}`;
