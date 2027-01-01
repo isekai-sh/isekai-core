@@ -48,7 +48,10 @@ const RELATIONS: Record<
     key: { table: 'agentKey', one: 'keyId' },
     decidedBy: { table: 'user', one: 'decidedById' },
   },
-  automation: { scheduleRules: { table: 'automationScheduleRule', many: 'automationId' } },
+  automation: {
+    scheduleRules: { table: 'automationScheduleRule', many: 'automationId' },
+    defaultValues: { table: 'automationDefaultValue', many: 'automationId' },
+  },
 };
 
 const DEFAULTS: Record<string, () => Row> = {

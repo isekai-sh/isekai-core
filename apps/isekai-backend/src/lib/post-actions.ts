@@ -22,7 +22,7 @@
  * Changes inside the database lock their posts, look at them again and save everything at once.
  * Changes that also move a job of the publisher run one post after the other.
  */
-import { mayBeLive, NO_FILE_MAY_BE_LIVE, returnToDraft } from '@isekai/shared';
+import { mayBeLive, NO_FILE_MAY_BE_LIVE, RESET_JOB, returnToDraft } from '@isekai/shared';
 import type {
   BatchResult,
   EditedBefore,
@@ -72,6 +72,7 @@ import {
   postState,
 } from './post-row.js';
 import { assertNotInBrowser } from './stash-copy.js';
+import { SEND_WHEN_CHECKED } from './subscriber-jobs.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -517,17 +518,6 @@ export async function removePosts(
 // Subscribers
 // ---------------------------------------------------------------------------
 
-const AGAIN = {
-  status: 'pending',
-  attempts: 0,
-  processingBy: null,
-  lockedAt: null,
-  completedAt: null,
-  errorMessage: null,
-  errorDetails: Prisma.DbNull,
-  screenshotKey: null,
-} as const satisfies Prisma.SubscriptionQueueUncheckedUpdateManyInput;
-
 /**
  * Try a post for subscribers again. Its job waits for the browser helper, and without a private
  * copy on DeviantArt it is uploaded first.
@@ -549,7 +539,8 @@ export async function retryForSubscribers(userId: string, id: string): Promise<P
       throw new AppError(409, 'This post has not failed for subscribers.');
     }
     const job = jobs.sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt))[0];
-    const needsUpload = !post.stashItemId;
+    // One that failed on its way has no copy, or one from before its last edit
+    const needsUpload = post.status === 'failed' || !post.stashItemId;
     await tx.subscriptionQueue.updateMany({
       where: {
         deviationId: id,
@@ -558,7 +549,11 @@ export async function retryForSubscribers(userId: string, id: string): Promise<P
         // A check looked at the copy that is gone now
         OR: [FAILED_JOB, ...(needsUpload ? [{ dryRun: true, status: 'completed' as const }] : [])],
       },
-      data: { ...AGAIN, ...(needsUpload ? { result: Prisma.DbNull } : {}) },
+      data: {
+        ...RESET_JOB,
+        ...(needsUpload ? {} : { result: undefined }),
+        errorDetails: { [SEND_WHEN_CHECKED]: true },
+      },
     });
 
     const now = new Date();

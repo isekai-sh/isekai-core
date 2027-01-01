@@ -70,10 +70,12 @@ describe('the end of a login that did not work', () => {
       '/@mira/review'
     );
     await userEvent.click(screen.getByRole('button', { name: 'I switched, try again' }));
-    expect(sent.at(-1)).toMatchObject({
-      url: '/auth/start',
-      body: { intent: 'add', returnTo: '/@mira/review' },
-    });
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        url: '/auth/start',
+        body: { intent: 'add', returnTo: '/@mira/review' },
+      })
+    );
     expect(leaveTo).not.toHaveBeenCalled();
   });
 

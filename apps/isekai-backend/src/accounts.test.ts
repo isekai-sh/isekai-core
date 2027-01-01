@@ -652,7 +652,10 @@ describe('a session of the earlier version', () => {
       browser.get('/api/posts', 'id-kenji'),
       browser.get('/api/posts'),
     ]);
-    expect(answers.map(({ status }) => status)).toEqual([200, 403, 501, 400]);
+    const [session, admin, posts, nobody] = answers.map(({ status }) => status);
+    expect([session, admin, nobody]).toEqual([200, 403, 400]);
+    // Signed in and past the account check. This test has no posts to give.
+    expect([400, 401, 403]).not.toContain(posts);
     const { old } = await stored();
     expect(old).toEqual({
       cookie: expect.anything(),

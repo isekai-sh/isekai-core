@@ -169,6 +169,10 @@ function assertNotWithHelper(deviation: DeviationWithFiles) {
 }
 const NOT_WITH_HELPER = { NOT: WAITING_FOR_HELPER } satisfies Prisma.DeviationWhereInput;
 
+/** Jobs for subscribers that still have to be done, or that failed. */
+const unfinishedJobs = ({ subscriptionQueues = [] }: DeviationWithFiles) =>
+  subscriptionQueues.filter(({ status }) => !['completed', 'skipped'].includes(status));
+
 /**
  * End the jobs for subscribers, in the transaction that sends the post another way. Otherwise a
  * retry would bring them back. Refused while the browser helper works on one.
@@ -179,9 +183,7 @@ export async function closeHelperJobs(
   db: Prisma.TransactionClient,
   deviation: DeviationWithFiles
 ): Promise<() => Promise<void>> {
-  const jobs = (deviation.subscriptionQueues ?? []).filter(
-    ({ status }) => !['completed', 'skipped'].includes(status)
-  );
+  const jobs = unfinishedJobs(deviation);
   if (jobs.length > 0) {
     const closed = await db.subscriptionQueue.updateMany({
       where: {
@@ -207,6 +209,14 @@ export async function closeHelperJobs(
       await prisma.subscriptionQueue.updateMany({ where: { id }, data: { status: before } });
     }
   };
+}
+
+/**
+ * A post that failed on its way to subscribers was only to get a private copy. Whoever publishes
+ * it now wants it for everyone. One that is private without subscribers stays private.
+ */
+function forEveryone(deviation: DeviationWithFiles) {
+  return unfinishedJobs(deviation).length > 0 ? { stashOnly: false } : {};
 }
 
 function assertHasFiles(deviation: DeviationWithFiles) {
@@ -258,7 +268,7 @@ export async function schedulePost(
   const [updated, reopenJobs] = await prisma.$transaction(async (tx) => [
     await updateUnlessChanged(
       deviation,
-      { status: 'scheduled', ...fields },
+      { status: 'scheduled', ...forEveryone(deviation), ...fields },
       { ...NO_FILE_MAY_BE_LIVE, ...NOT_WITH_HELPER },
       tx
     ),
@@ -422,6 +432,7 @@ export async function claimForPublishing(
     deviation,
     {
       status: 'publishing',
+      ...forEveryone(deviation),
       scheduledAt: now,
       actualPublishAt: now,
       jitterSeconds: 0,

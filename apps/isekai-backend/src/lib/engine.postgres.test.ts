@@ -46,7 +46,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
   let routers: Record<string, any>;
   let forecast: typeof import('./forecast.js');
   let pause: typeof import('./pause.js');
-  let subscribers: typeof import('./subscriber-jobs.js');
+  let retry: typeof import('./post-actions.js').retryForSubscribers;
 
   /** Runs all handlers of the router for this address, as Express does. */
   async function call(router: string, method: string, path: string, request: object = {}) {
@@ -136,7 +136,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
     ({ prisma } = await import('../db/index.js'));
     forecast = await import('./forecast.js');
     pause = await import('./pause.js');
-    subscribers = await import('./subscriber-jobs.js');
+    ({ retryForSubscribers: retry } = await import('./post-actions.js'));
     routers = {
       comingUp: (await import('../routes/coming-up.js')).comingUpRouter,
       pause: (await import('../routes/pause.js')).pauseRouter,
@@ -535,7 +535,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
     it('sends an image again that failed, also without an automation', async () => {
       await addImage('image', staged, file);
       await addJob('image', { status: 'needs_attention', errorMessage: 'No button', attempts: 3 });
-      await subscribers.retrySubscriberPost('artist', 'image');
+      await retry('artist', 'image');
       expect(queue.publishDeviationNow).not.toHaveBeenCalled();
       await finish((await next()).id);
       expect(await next()).toMatchObject({ dryRun: false });
@@ -544,10 +544,10 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
     it('uploads it again only privately when the private upload failed', async () => {
       await addImage('image', { status: 'failed', stashOnly: true });
       await addJob('image', { status: 'failed' });
-      await subscribers.retrySubscriberPost('artist', 'image');
+      await retry('artist', 'image');
       expect(await getPost('image')).toMatchObject({ status: 'scheduled', stashOnly: true });
       expect(queue.publishDeviationNow).toHaveBeenCalledWith('image', 'artist', 'single');
-      await expect(subscribers.retrySubscriberPost('artist', 'image')).rejects.toMatchObject({
+      await expect(retry('artist', 'image')).rejects.toMatchObject({
         statusCode: 409,
       });
     });
@@ -555,13 +555,12 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
     it('sends nothing again that may be live, is not there, or is paused', async () => {
       await addImage('live', staged, { publishState: 'unknown' });
       await addJob('live', { status: 'failed' });
-      const retry = (id: string) => subscribers.retrySubscriberPost('artist', id);
-      await expect(retry('live')).rejects.toMatchObject({ statusCode: 409 });
-      await expect(retry('unknown')).rejects.toMatchObject({ statusCode: 404 });
+      await expect(retry('artist', 'live')).rejects.toMatchObject({ statusCode: 409 });
+      await expect(retry('artist', 'unknown')).rejects.toMatchObject({ statusCode: 404 });
       await addImage('image', staged, file);
       await addJob('image', { status: 'failed' });
       await pause.pausePosting('artist', null);
-      await expect(retry('image')).rejects.toMatchObject({ statusCode: 409 });
+      await expect(retry('artist', 'image')).rejects.toMatchObject({ statusCode: 409 });
       expect(await jobs('image')).toMatchObject([{ status: 'failed' }]);
     });
   });

@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
       generationRecipe: table(),
       agentActivity: { create: vi.fn(async () => ({ id: 'a1' })), update: vi.fn(async () => ({})) },
     },
+    statuses: new Map<string, object>(),
     storage: { head: vi.fn(), download: vi.fn() },
     token: vi.fn(async () => 'token'),
     needsYou: vi.fn(),
@@ -56,6 +57,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../db/index.js', () => ({ prisma: mocks.prisma }));
 vi.mock('../lib/env.js', () => ({ env: { DRAFT_TRASH_RETENTION_DAYS: 7 } }));
 vi.mock('../queues/deviation-publisher.js', () => ({}));
+vi.mock('../lib/forecast.js', async (original) => ({
+  ...(await original<typeof import('../lib/forecast.js')>()),
+  automationStatuses: async () => mocks.statuses,
+}));
 vi.mock('../queues/thumbnails.js', () => ({}));
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }));
 vi.mock('../lib/deviantart.js', () => ({ refreshTokenIfNeeded: mocks.token }));
@@ -433,24 +438,56 @@ describe('MCP endpoint', () => {
     deviantArt.mockResolvedValue(new Response('', { status: 429 }));
     expect((await call('list_folders')).refused).toContain('limiting');
 
+    const automation = {
+      userId: 'u1',
+      user,
+      enabled: true,
+      draftSelectionMethod: 'fifo',
+      jitterMaxSeconds: 0,
+      scheduleRules: [],
+      defaultValues: [],
+      executionLogs: [],
+    };
+    const rule = { id: 'r1', type: 'fixed_time', timeOfDay: '11:00', enabled: true, createdAt: at };
     mocks.prisma.automation.findMany.mockResolvedValue([
       {
+        ...automation,
         id: 'a1',
-        user,
         name: 'Weekly',
-        enabled: false,
         kind: 'subscription',
         subscriptionTargetTierNames: ['Gold'],
-        draftSelectionMethod: 'fifo',
-        scheduleRules: [{ id: 'r1', type: 'daily_quota', dailyQuota: 2, daysOfWeek: null }],
-        executionLogs: [{ executedAt: at, scheduledCount: 1 }],
+        scheduleRules: [{ ...rule, priority: 0, daysOfWeek: ['friday'], deviationsPerInterval: 2 }],
+        executionLogs: [
+          {
+            plannedFor: at,
+            requestedCount: 2,
+            scheduledCount: 1,
+            outcome: 'partly',
+            reasonCode: 'no_images',
+          },
+        ],
       },
+      { ...automation, id: 'a2', name: 'Paused' },
+      { ...automation, id: 'a3', name: 'Off', enabled: false },
     ]);
-    expect((await call('list_automations')).automations[0]).toMatchObject({
-      does: 'submit to a subscription tier',
-      rules: [{ posts_per_day: 2, days: 'every day' }],
-      last_run: { posts: 1 },
+    const silent = { reason: 'helper_silent', text: 'Helper not seen', fix: 'helper' };
+    mocks.statuses.set('a1', { nextAt: at.toISOString(), block: silent, warning: null });
+    mocks.statuses.set('a2', {
+      nextAt: null,
+      block: { ...silent, reason: 'paused' },
+      warning: null,
     });
+    const { automations } = await call('list_automations');
+    expect(automations[0]).toMatchObject({
+      does: '2 posts for subscribers of Gold every Friday at 11:00. Oldest first.',
+      for: { subscribers_of: ['Gold'] },
+      schedule: [{ posts: 2, times: ['11:00'], days: ['friday'] }],
+      status: 'cannot_post',
+      reason: 'Helper not seen',
+      next_run: '2027-01-01T18:00:00+07:00',
+      last_run: { posts: 1, wanted: 2, problem: 'Only 1 of 2 images were left.' },
+    });
+    expect(automations.map((row: any) => row.status)).toEqual(['cannot_post', 'paused', 'off']);
 
     const item = {
       id: 'q1',

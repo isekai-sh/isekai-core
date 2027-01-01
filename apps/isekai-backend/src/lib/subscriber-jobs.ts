@@ -43,7 +43,7 @@ const LONG_WAIT_MS = 30 * 60_000;
  * Saved on a check that a person asked for again. Passing it sends the image also if its
  * automation is off by then.
  */
-const SEND_WHEN_CHECKED = 'sendWhenChecked';
+export const SEND_WHEN_CHECKED = 'sendWhenChecked';
 
 export function isSentWhenChecked(job: { errorDetails: Prisma.JsonValue }): boolean {
   const { errorDetails: details } = job;
@@ -120,69 +120,4 @@ export async function waitProblems(
       return [[job.deviationId, { text, fix: 'wait' as const, group: 'helper', at }]];
     })
   );
-}
-
-/**
- * Send an image for subscribers again that failed. Without a private copy it is uploaded first.
- * It is never shown to everyone.
- */
-export async function retrySubscriberPost(userId: string, postId: string): Promise<void> {
-  const post = await prisma.deviation.findFirst({
-    where: { id: postId, userId },
-    include: { files: true, subscriptionQueues: { where: STOPPED_JOB } },
-  });
-  if (!post) throw new AppError(404, 'Post not found');
-  if (post.subscriptionQueues.length === 0 || !['draft', 'failed'].includes(post.status)) {
-    throw new AppError(409, 'This post has no failed submission to subscribers.', {
-      code: 'changed',
-    });
-  }
-  if (mayBeLive(post.files)) {
-    throw new AppError(409, MAY_BE_LIVE_MESSAGE, { code: 'may_be_live' });
-  }
-  await assertNotPaused(userId);
-
-  const now = new Date();
-  const needsUpload = post.status === 'failed' || !post.stashItemId;
-  await prisma.$transaction(async (tx) => {
-    const claimed = await tx.deviation.updateMany({
-      where: {
-        id: post.id,
-        status: post.status,
-        executionLockId: null,
-        executionVersion: post.executionVersion,
-        user: NOT_PAUSED,
-        ...NO_FILE_WAS_PUBLISHED,
-      },
-      data: {
-        executionVersion: { increment: 1 },
-        errorMessage: null,
-        ...(needsUpload
-          ? {
-              status: 'scheduled',
-              stashOnly: true,
-              scheduledAt: now,
-              actualPublishAt: now,
-              jitterSeconds: 0,
-              retryCount: 0,
-            }
-          : {}),
-      },
-    });
-    const jobs = await tx.subscriptionQueue.updateMany({
-      where: { deviationId: post.id, ...STOPPED_JOB },
-      data: { ...RESET_JOB, errorDetails: { [SEND_WHEN_CHECKED]: true } },
-    });
-    if (claimed.count === 0 || jobs.count === 0) {
-      throw new AppError(409, 'This post changed just now. Refresh and try again.', {
-        code: 'changed',
-      });
-    }
-  });
-  if (needsUpload) {
-    // If this fails, past-due recovery queues it
-    await afterCommit('queue a private upload', () =>
-      publishDeviationNow(post.id, userId, post.uploadMode)
-    );
-  }
 }

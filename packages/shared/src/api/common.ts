@@ -30,8 +30,7 @@ export type ApiErrorCode =
   | 'posting_paused' // 409
   | 'automation_busy' // 409
   | 'limit' // 429, with Retry-After
-  | 'unavailable' // 503, with Retry-After
-  | 'not_built'; // 501, only while this release is being built
+  | 'unavailable'; // 503, with Retry-After
 
 /** The body of every answer that is not 2xx. `message` can be shown as it is. */
 export interface ApiErrorBody {

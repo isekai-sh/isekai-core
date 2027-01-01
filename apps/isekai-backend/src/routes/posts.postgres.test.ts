@@ -796,6 +796,21 @@ describe.skipIf(!isConfigured)('posts', () => {
     expect(queue.publishDeviationNow).toHaveBeenCalledWith(id, 'artist', 'single');
   });
 
+  it('publishes for everyone what failed for subscribers, and keeps other private posts private', async () => {
+    const forTall = await addPost({
+      status: 'failed',
+      stashOnly: true,
+      jobs: [{ status: 'failed' }],
+    });
+    const onlyPrivate = await addPost({ status: 'failed', stashOnly: true });
+
+    await api('POST', '/publish', { ids: [forTall, onlyPrivate] });
+
+    expect(await stored(forTall)).toMatchObject({ status: 'publishing', stashOnly: false });
+    expect((await stored(forTall)).subscriptionQueues).toMatchObject([{ status: 'skipped' }]);
+    expect(await stored(onlyPrivate)).toMatchObject({ status: 'publishing', stashOnly: true });
+  });
+
   it('does not retry for subscribers what may be live or did not fail for them', async () => {
     const unsure = await addPost(
       { stashItemId: '9', jobs: [{ status: 'failed', dryRun: false }] },

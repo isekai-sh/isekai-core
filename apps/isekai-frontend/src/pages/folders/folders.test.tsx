@@ -44,7 +44,7 @@ const open = () => {
   return userEvent.setup();
 };
 const names = () =>
-  screen.getAllByRole('link').map((link) => link.querySelector('.font-medium')!.textContent);
+  screen.getAllByRole('link').map((link) => link.querySelector('.truncate')!.textContent);
 
 beforeEach(() => {
   fake = signInToFakeApi();
