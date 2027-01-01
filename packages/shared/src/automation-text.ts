@@ -220,7 +220,11 @@ export function automationProblems(
     } else if (tiers.some((tier) => tier.trim().length > 100 || /\p{Cc}/u.test(tier))) {
       problems['audience.tiers'] = 'A tier name has at most 100 letters';
     }
-    if (savedPriceId) problems.savedPriceId = 'Only posts for everyone can be put up for sale';
+    if (savedPriceId !== null)
+      problems.savedPriceId = 'Only posts for everyone can be put up for sale';
+  } else if (savedPriceId === '') {
+    // Chosen in the form, but not which one
+    problems.savedPriceId = 'Choose a saved price';
   } else if (savedPriceId && privateOnly && !(saved?.savedPriceId && saved.privateOnly)) {
     problems.privateOnly = 'What stays private cannot be put up for sale';
   }

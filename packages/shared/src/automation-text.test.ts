@@ -151,6 +151,7 @@ describe('automationProblems', () => {
     ['audience.tiers', 'Name a tier', subscribers()],
     ['audience.tiers', 'twice', subscribers('Tall', 'tall ')],
     ['savedPriceId', 'for everyone', { ...subscribers('Tall'), savedPriceId: 'p' }],
+    ['savedPriceId', 'Choose a saved', { savedPriceId: '' }],
     ['privateOnly', 'private', { privateOnly: true, savedPriceId: 'p' }],
     ['fillIn.description', 'Write a', { fillIn: { description: { value: ' ', replace: false } } }],
     ['fillIn.tags', 'Add a tag', { fillIn: { tags: { value: [], replace: false } } }],
