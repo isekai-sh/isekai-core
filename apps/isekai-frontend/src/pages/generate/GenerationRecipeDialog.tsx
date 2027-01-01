@@ -329,7 +329,7 @@ export function GenerationRecipeDialog({
             <Switch id="generator-enabled" checked={enabled} onCheckedChange={setEnabled} />
           </div>
 
-          {formError && <p className="text-sm text-destructive">{formError}</p>}
+          {formError && <p className="text-sm text-danger">{formError}</p>}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

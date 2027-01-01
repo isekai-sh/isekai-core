@@ -138,6 +138,17 @@ describe('Generate', () => {
     expect(screen.getByRole('list', { name: 'Problems' })).toHaveTextContent('Connection refused');
   });
 
+  it('reports no problem of a generator that is off, nor of its server', async () => {
+    show(
+      { enabled: false, pausedAt: date, pauseReason: 'The last 3 runs failed' },
+      { unreachableSince: date, lastError: 'Connection refused (ECONNREFUSED)' }
+    );
+
+    expect(await screen.findByText('Draft refill')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Problems' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Paused/)).not.toBeInTheDocument();
+  });
+
   it('opens the editor with the saved workflow, which the list leaves out', async () => {
     api.getRecipe.mockResolvedValue({
       recipe: { ...recipe, workflow: { upload: { class_type: 'IsekaiUpload', inputs: {} } } },

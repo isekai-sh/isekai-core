@@ -79,8 +79,8 @@ export function ComfyServerLog({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-white/80">
           <span className="relative flex h-2 w-2 shrink-0">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
           </span>
           <span className="truncate">{connectionName} live log</span>
         </div>
@@ -108,7 +108,7 @@ export function ComfyServerLog({
         <pre
           ref={terminalRef}
           className={cn(
-            'overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-5 text-emerald-100/80',
+            'overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-5 text-foreground',
             heightClassName
           )}
         >
