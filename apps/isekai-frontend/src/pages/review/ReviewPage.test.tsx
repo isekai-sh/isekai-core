@@ -190,6 +190,9 @@ describe('Review, grid', () => {
       'true'
     );
     expect(screen.getByText('Nothing was changed')).toBeInTheDocument();
+    // One reason, and not on each of the 24 tiles
+    expect(screen.getAllByText(/^24 images were not changed: /)).toHaveLength(1);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
   it('shows what the check of a generator found, and the size of a post', async () => {
@@ -267,8 +270,8 @@ describe('keys (C3)', () => {
     expect(writes()).toEqual([]);
   });
 
-  it('do nothing while a request runs', async () => {
-    const { writes } = await openReview(30, '/review?view=one');
+  it('are not lost while a request runs: decisions wait for their turn', async () => {
+    const { writes, states } = await openReview(30, '/review?view=one');
     const fetchNow = globalThis.fetch;
     let go = () => {};
     const held = new Promise<void>((resolve) => {
@@ -283,11 +286,41 @@ describe('keys (C3)', () => {
     // The next one is there already
     expect(screen.getByLabelText('Title')).toHaveValue('Image 2');
     press('k');
+    await aMoment();
     press('x');
     await aMoment();
+    expect(screen.getByLabelText('Title')).toHaveValue('Image 4');
+    expect(writes()).toHaveLength(0);
+    // Takes back the last one, whose request has not even left
+    press('z');
     go();
     await aMoment();
-    expect(writes()).toHaveLength(1);
+    expect(states('ready')).toEqual(['r1', 'r2']);
+    expect(states('trash')).toEqual([]);
+    expect(screen.getByLabelText('Title')).toHaveValue('Image 3');
+  });
+
+  it('mark images of the next set while the last one is still being saved', async () => {
+    const { states } = await openReview(60);
+    const fetchNow = globalThis.fetch;
+    let go = () => {};
+    const held = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (init?.method === 'POST') await held;
+      return fetchNow(url, init);
+    });
+    press('Enter');
+    await aMoment();
+    press('x');
+    press('ArrowRight');
+    press('x');
+    go();
+    await aMoment();
+    press('Enter');
+    await aMoment();
+    expect(states('trash')).toEqual(['r25', 'r26']);
   });
 
   it('arrows move and decide nothing', async () => {

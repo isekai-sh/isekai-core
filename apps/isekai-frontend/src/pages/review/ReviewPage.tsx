@@ -79,6 +79,8 @@ export default function ReviewPage() {
   return <ReviewOf key={kind} kind={kind} />;
 }
 
+const NO_REASONS: ReadonlyMap<string, string> = new Map();
+
 const isPhone = () => window.matchMedia('(max-width: 767px)').matches;
 
 function ReviewOf({ kind }: { kind: QueueKind }) {
@@ -164,7 +166,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
     if (!action) return;
     event.preventDefault();
     byKey.current = true;
-    if (!review.isBusy) action();
+    action();
   };
   const latestKey = useRef(onKey);
   latestKey.current = onKey;
@@ -234,6 +236,9 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
     () => new Map(review.refused.map(({ id, reason }) => [id, reason])),
     [review.refused]
   );
+  // An outage has one reason for all of them, which is said once and not on every tile
+  const [commonReason] =
+    reasons.size > 1 && new Set(reasons.values()).size === 1 ? reasons.values() : [];
   const mark = useCallback(
     (id: string, isRange: boolean) => {
       byKey.current = false;
@@ -326,6 +331,11 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
           New images could not be checked. This is tried again by itself.
         </p>
       )}
+      {commonReason && view === 'grid' && !isEmpty && (
+        <p role="alert" className="mb-3 text-sm text-danger">
+          {reasons.size} images were not changed: {commonReason}
+        </p>
+      )}
       {isEmpty ? (
         <>
           <Nothing kind={kind} review={review} />
@@ -342,7 +352,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
           shown={shown}
           marked={set.marked}
           focusedId={set.focus}
-          reasons={reasons}
+          reasons={commonReason ? NO_REASONS : reasons}
           onMark={mark}
           onLook={look}
         />
@@ -477,6 +487,7 @@ function ActionBar({ children }: { children: React.ReactNode }) {
     <div
       role="toolbar"
       aria-label="Decide"
+      data-bottom-bar="page"
       className="fixed inset-x-0 bottom-[calc(4rem+var(--upload-bar,0px))] z-30 flex items-center gap-2 border-t bg-popover p-3 lg:sticky lg:bottom-[calc(1rem+var(--upload-bar,0px))] lg:mt-3 lg:rounded-lg lg:border"
     >
       {children}
