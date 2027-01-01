@@ -34,12 +34,6 @@ vi.mock('../queues/deviation-publisher.js', () => ({
   scheduleDeviation: (...args: any[]) => mockScheduleDeviation(...args),
 }));
 
-// Mock storage-cleanup
-const mockQueueStorageCleanup = vi.fn();
-vi.mock('../queues/storage-cleanup.js', () => ({
-  queueStorageCleanup: (...args: any[]) => mockQueueStorageCleanup(...args),
-}));
-
 // Mock prisma
 vi.mock('../db/index.js', async () => {
   const actual = await vi.importActual('../db/index.js');
@@ -52,13 +46,9 @@ vi.mock('../db/index.js', async () => {
         updateMany: vi.fn(),
         delete: vi.fn(),
       },
-      deviationFile: {
-        count: vi.fn(),
-      },
       user: {
         findUnique: vi.fn(),
       },
-      $transaction: vi.fn(),
     },
   };
 });
@@ -98,60 +88,27 @@ describe('stuck-job-recovery', () => {
       expect(console.log).toHaveBeenCalledWith('[Stuck Job Recovery] No stuck jobs found');
     });
 
-    it('should complete ghost publish (Case 1: has deviationId)', async () => {
-      const mockDeviation = {
-        id: 'dev-1',
-        userId: 'user-1',
-        uploadMode: 'single',
-        deviationId: 'da-123',
-        deviationUrl: 'https://deviantart.com/deviation/123',
-        executionLockId: 'lock-1',
-        executionLockedAt: new Date(),
-        user: { id: 'user-1' },
-      };
-
-      prisma.deviation.findMany.mockResolvedValueOnce([mockDeviation]);
-
-      // Mock transaction
-      const mockTx = {
-        deviation: {
-          update: vi.fn().mockResolvedValue({}),
-          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    it.each([
+      ['may be live', 'started'],
+      ['may be live', 'unknown'],
+      ['is live', 'published'],
+    ])('queues a post whose file %s (%s), even without tries left', async (_name, publishState) => {
+      prisma.deviation.findMany.mockResolvedValueOnce([
+        {
+          id: 'dev-1',
+          userId: 'user-1',
+          status: 'publishing',
+          uploadMode: 'single',
+          retryCount: 7,
+          files: [{ id: 'file-1', sortOrder: 0, createdAt: new Date(), publishState }],
         },
-        deviationFile: {
-          count: vi.fn().mockResolvedValue(1),
-        },
-      };
-      prisma.$transaction.mockImplementation(async (cb: any) => cb(mockTx));
-
-      prisma.deviation.update.mockResolvedValue({}); // For releasing lock
-      mockQueueStorageCleanup.mockResolvedValue({});
+      ]);
 
       startStuckJobRecovery();
-      await vi.advanceTimersByTimeAsync(5000); // Trigger initial recovery
+      await vi.advanceTimersByTimeAsync(5000);
 
-      // Should release lock first
-      expect(prisma.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
-        data: {
-          executionLockId: null,
-          executionLockedAt: null,
-          updatedAt: expect.any(Date),
-        },
-      });
-
-      // Should complete ghost publish
-      expect(mockTx.deviation.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
-        data: {
-          status: 'published',
-          publishedAt: expect.any(Date),
-          errorMessage: null,
-          updatedAt: expect.any(Date),
-        },
-      });
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Completing ghost publish'));
+      // The job settles the file before it sends anything
+      expect(mockScheduleDeviation).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -398,8 +355,7 @@ describe('stuck-job-recovery', () => {
           id: 'dev-1',
           userId: 'user-1',
           uploadMode: 'single',
-          deviationId: 'da-1',
-          deviationUrl: 'url-1',
+          retryCount: 0,
           executionLockId: null,
           user: { id: 'user-1' },
         },
@@ -421,20 +377,7 @@ describe('stuck-job-recovery', () => {
         .mockResolvedValueOnce({ id: 'user-1' })
         .mockResolvedValueOnce({ id: 'user-2' });
 
-      // Mock transaction for ghost publish
-      const mockTx = {
-        deviation: {
-          update: vi.fn().mockResolvedValue({}),
-          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-        },
-        deviationFile: {
-          count: vi.fn().mockResolvedValue(1),
-        },
-      };
-      prisma.$transaction.mockImplementation(async (cb: any) => cb(mockTx));
-
       prisma.deviation.update.mockResolvedValue({});
-      mockQueueStorageCleanup.mockResolvedValue({});
       mockScheduleDeviation.mockResolvedValue({});
 
       startStuckJobRecovery();

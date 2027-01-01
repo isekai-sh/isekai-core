@@ -1,6 +1,6 @@
 import cron from 'node-cron';
-import { interruptedMessage, stopPublishing } from '@isekai/shared';
-import { prisma, Deviation, User } from '../db/index.js';
+import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { prisma, Deviation, DeviationFile, User } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
 
@@ -12,9 +12,9 @@ import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-
  *
  * Recovery scenarios:
  * 1. A job still waiting or running → Leave it alone, it will finish the post itself
- * 2. Ghost publish: Has deviationId but status is 'publishing' → Complete the publish
- * 3. Interrupted: No deviationId → Reset and retry. Without a Sta.sh item nothing
- *    has reached DeviantArt yet, so retrying that one is the safest case.
+ * 2. A file that is or may be live → Queue it, however often it was tried. The job settles
+ *    what may be live before it sends anything, and only saves a post that is fully live.
+ * 3. Interrupted before that → Reset and retry
  * 4. Retried too many times → Reset to draft
  */
 
@@ -33,6 +33,7 @@ async function hasPendingJob(deviationId: string): Promise<boolean> {
 
 interface DeviationWithUser extends Deviation {
   user: User;
+  files: DeviationFile[];
 }
 
 /**
@@ -77,7 +78,7 @@ async function recoverStuckJobs(): Promise<void> {
           { status: 'publishing', updatedAt: { lt: cutoffTime } },
         ],
       },
-      include: { user: true },
+      include: { user: true, files: true },
       take: BATCH_SIZE,
       orderBy: [
         { executionLockedAt: 'asc' }, // Oldest locks first
@@ -126,19 +127,15 @@ async function recoverStuckJobs(): Promise<void> {
         // Always release stale lock before recovery
         await releaseStaleLocksForRecovery(deviation);
 
-        // Case 1: Ghost publish - has deviationId but stuck in 'publishing'
-        if (deviation.deviationId) {
-          await completeGhostPublish(deviation);
-          console.log(`[Stuck Job Recovery] Completed ghost publish: ${deviation.id}`);
-          recovered++;
-        }
-        // Case 2: Interrupted before DeviantArt confirmed it
-        else if (deviation.retryCount < MAX_PUBLISH_ATTEMPTS) {
+        // Cases 2 and 3
+        const isSent =
+          mayBeLive(deviation.files) || isFullyLive(deviation.files, deviation.uploadMode);
+        if (isSent || deviation.retryCount < MAX_PUBLISH_ATTEMPTS) {
           await resetAndRetry(deviation);
           console.log(`[Stuck Job Recovery] Reset and queued retry: ${deviation.id}`);
           recovered++;
         }
-        // Case 3: Retried too many times
+        // Case 4: Retried too many times
         else {
           await resetToDraft(deviation);
           console.log(`[Stuck Job Recovery] Reset to draft: ${deviation.id}`);
@@ -164,57 +161,7 @@ async function recoverStuckJobs(): Promise<void> {
 }
 
 /**
- * Case 1: Complete a ghost publish
- * The deviation was published to DeviantArt but DB wasn't updated due to crash
- */
-async function completeGhostPublish(deviation: DeviationWithUser): Promise<void> {
-  console.log(`[Stuck Job Recovery] Completing ghost publish for ${deviation.id}`);
-
-  await prisma.$transaction(async (tx) => {
-    // Mark as published
-    await tx.deviation.update({
-      where: { id: deviation.id },
-      data: {
-        status: 'published',
-        publishedAt: new Date(),
-        errorMessage: null,
-        updatedAt: new Date(),
-      },
-    });
-
-    // Increment counter ONLY if not already done (idempotent with post count guard)
-    // Count actual files to determine increment
-    const fileCount = await tx.deviationFile.count({
-      where: { deviationId: deviation.id },
-    });
-
-    const postsIncrement = deviation.uploadMode === 'multiple' ? fileCount : 1;
-
-    // Use updateMany with condition to ensure idempotency
-    const incrementResult = await tx.deviation.updateMany({
-      where: {
-        id: deviation.id,
-        postCountIncremented: false, // Guard: only update if flag is false
-      },
-      data: {
-        postCountIncremented: true,
-      },
-    });
-
-    // Post count tracking removed (open-source version)
-  });
-
-  // Queue storage cleanup
-  const { queueStorageCleanup } = await import('../queues/storage-cleanup.js');
-  await queueStorageCleanup(deviation.id, deviation.userId);
-
-  console.log(
-    `[Stuck Job Recovery] Ghost publish completed: ${deviation.id} (${deviation.deviationUrl})`
-  );
-}
-
-/**
- * Case 2: Reset and retry an interrupted publish
+ * Cases 2 and 3: Reset and retry an interrupted publish
  * The worker stopped before DeviantArt confirmed the post
  */
 async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
@@ -242,7 +189,7 @@ async function resetAndRetry(deviation: DeviationWithUser): Promise<void> {
 }
 
 /**
- * Case 3: Reset to draft
+ * Case 4: Reset to draft
  * Retrying did not help
  */
 async function resetToDraft(deviation: DeviationWithUser): Promise<void> {

@@ -1,7 +1,8 @@
 import { Queue, Worker, Job, QueueEvents } from 'bullmq';
 import { Redis } from 'ioredis';
 import { prisma } from '../db/index.js';
-import { publishToDeviantArt } from '../lib/deviantart.js';
+import { publishToDeviantArt } from '../lib/file-publisher.js';
+import { reconcileFiles } from '../lib/reconcile.js';
 import type { UploadMode } from '@isekai/shared';
 import { publishDeviationJob, PublishDeferredError } from '@isekai/shared';
 import { ErrorCategorizer } from '../lib/error-categorizer.js';
@@ -66,6 +67,7 @@ export const deviationPublisherWorker: Worker<DeviationPublishJobData> =
           rateLimiter,
           metricsCollector,
           publishToDeviantArt,
+          reconcile: reconcileFiles,
           queueStorageCleanup: async (deviationId: string, userId: string) => {
             const { queueStorageCleanup } = await import('./storage-cleanup.js');
             await queueStorageCleanup(deviationId, userId);

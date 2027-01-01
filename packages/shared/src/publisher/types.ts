@@ -36,12 +36,27 @@ export interface PublisherDependencies {
   /** Metrics collector instance */
   metricsCollector: any; // Will use PublisherMetricsCollector type
 
-  /** Function to publish to DeviantArt */
+  /**
+   * Publish the files that are not live yet and return the results of all of them. Saves
+   * each file's state as it goes, and sends a file only while `lockId` holds the post.
+   * Throws MayBeLiveError if a file may or may not have gone live.
+   */
   publishToDeviantArt: (
     deviation: Deviation & { files: DeviationFile[]; user: User },
     user: User,
-    uploadMode: UploadMode
+    uploadMode: UploadMode,
+    lockId: string
   ) => Promise<PublishResult | PublishResult[]>;
+
+  /**
+   * Find out whether the files that may be live are, without sending anything:
+   * `resolved` if all were found and saved, `wait` to look again later, `ask` if only the
+   * artist can tell.
+   */
+  reconcile: (
+    deviation: Deviation & { files: DeviationFile[]; user: User },
+    user: User
+  ) => Promise<'resolved' | 'wait' | 'ask'>;
 
   /** Function to queue storage cleanup */
   queueStorageCleanup: (deviationId: string, userId: string) => Promise<void>;
@@ -63,7 +78,8 @@ export interface DeviationPublishJobData {
  * Result from a single deviation publish
  */
 export interface PublishResult {
-  deviationId: string;
+  /** Null when only the link is known, because the artist gave it */
+  deviationId: string | null;
   url: string;
 }
 

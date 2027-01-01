@@ -428,7 +428,6 @@ describe('publishDeviationJob', () => {
     it('should publish deviation in Sta.sh-only mode', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -477,7 +476,6 @@ describe('publishDeviationJob', () => {
     it('should create sale queue entry with automation', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -544,7 +542,6 @@ describe('publishDeviationJob', () => {
     it('should create sale queue entry with random price', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -615,7 +612,6 @@ describe('publishDeviationJob', () => {
     it('should skip sale queue for Sta.sh-only mode', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -667,7 +663,6 @@ describe('publishDeviationJob', () => {
     it('should handle duplicate sale queue entry', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -729,7 +724,6 @@ describe('publishDeviationJob', () => {
     it('should handle sale queue creation errors', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -788,7 +782,6 @@ describe('publishDeviationJob', () => {
     it('should handle multiple results in multiple mode', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -827,7 +820,6 @@ describe('publishDeviationJob', () => {
     it('should handle R2 cleanup failure gracefully', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -870,6 +862,7 @@ describe('publishDeviationJob', () => {
     it('should handle publish errors and reset to draft on final attempt', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 }) // Lock still held
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });
@@ -1017,7 +1010,6 @@ describe('publishDeviationJob', () => {
     it('should record job success with latency', async () => {
       mockPrisma.deviation.updateMany
         .mockResolvedValueOnce({ count: 1 })
-        .mockResolvedValueOnce({ count: 0 })
         .mockResolvedValueOnce({ count: 1 });
 
       mockDeps.rateLimiter.shouldAllowRequest.mockResolvedValueOnce({ allowed: true });

@@ -16,6 +16,7 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import { MAY_BE_LIVE_MESSAGE } from './file-state.js';
 
 /**
  * The one way a post leaves the schedule without being published.
@@ -75,6 +76,33 @@ export async function stopPublishing(
     });
   }
   return true;
+}
+
+/**
+ * End a post with a file that may already be live. It waits as failed until the artist
+ * answers, and its `unknown` file keeps every publishing path away from it.
+ */
+export async function stopAsMayBeLive(prisma: PrismaClient, post: { id: string }): Promise<void> {
+  await prisma.$transaction([
+    prisma.deviationFile.updateMany({
+      where: { deviationId: post.id, publishState: 'started' },
+      data: { publishState: 'unknown' },
+    }),
+    prisma.deviation.updateMany({
+      where: { id: post.id, status: { in: ['scheduled', 'uploading', 'publishing'] } },
+      data: {
+        ...markFailed(MAY_BE_LIVE_MESSAGE),
+        stashOnly: false,
+        executionLockId: null,
+        executionLockedAt: null,
+        updatedAt: new Date(),
+      },
+    }),
+    prisma.subscriptionQueue.updateMany({
+      where: { deviationId: post.id, status: 'pending' },
+      data: { status: 'failed', errorMessage: MAY_BE_LIVE_MESSAGE, completedAt: new Date() },
+    }),
+  ]);
 }
 
 /** Reason shown when every try ended without a result, as when the worker dies. */

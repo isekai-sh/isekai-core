@@ -1,6 +1,6 @@
 import cron from 'node-cron';
-import { interruptedMessage, stopPublishing } from '@isekai/shared';
-import { prisma, type Deviation } from '../db/index.js';
+import { interruptedMessage, isFullyLive, mayBeLive, stopPublishing } from '@isekai/shared';
+import { prisma, type Deviation, type DeviationFile } from '../db/index.js';
 import { MAX_PUBLISH_ATTEMPTS, recoveryDelayMs } from '../lib/publish-retry.js';
 import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-publisher.js';
 
@@ -19,6 +19,9 @@ import { deviationPublisherQueue, scheduleDeviation } from '../queues/deviation-
  * A job that will still run is left alone: it may be waiting out a retry delay or a long
  * Retry-After. A recovered post keeps its count of tries and ends once they are used up,
  * so a post that kills the worker every time does not loop.
+ *
+ * Recovery never publishes. The job it queues first settles files that may already be live,
+ * so those posts are queued even without tries left.
  */
 
 const PAST_DUE_GRACE_PERIOD_MS = 2 * 60 * 1000; // 2 minutes grace period
@@ -51,6 +54,7 @@ async function recoverPastDueDeviations(): Promise<void> {
         uploadMode: true,
         stashOnly: true,
         retryCount: true,
+        files: { select: { id: true, sortOrder: true, createdAt: true, publishState: true } },
       },
       orderBy: { actualPublishAt: 'asc' }, // Oldest first
     });
@@ -145,13 +149,14 @@ async function recoverPastDueDeviations(): Promise<void> {
 type PastDueDeviation = Pick<
   Deviation,
   'id' | 'userId' | 'uploadMode' | 'stashOnly' | 'retryCount'
->;
+> & { files: Pick<DeviationFile, 'id' | 'sortOrder' | 'createdAt' | 'publishState'>[] };
 
 /**
  * Queue a deviation again, or end it if it has used up its tries
  */
 async function reQueueDeviation(deviation: PastDueDeviation): Promise<void> {
-  if (deviation.retryCount >= MAX_PUBLISH_ATTEMPTS) {
+  const isSent = mayBeLive(deviation.files) || isFullyLive(deviation.files, deviation.uploadMode);
+  if (deviation.retryCount >= MAX_PUBLISH_ATTEMPTS && !isSent) {
     await stopPublishing(prisma, deviation, interruptedMessage(deviation.retryCount));
     return;
   }

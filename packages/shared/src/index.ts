@@ -139,6 +139,11 @@ export interface Deviation {
   retryCount: number;
   lastRetryAt: string | null;
   files: DeviationFile[];
+  /**
+   * The post may already be live on DeviantArt without Core knowing. Nothing publishes it
+   * until the artist answers through `confirm-live` or `publish-again`.
+   */
+  mayBeLive?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -158,6 +163,10 @@ export interface DeviationFile {
   createdAt: string;
   thumbnailStatus?: 'not_requested' | 'pending' | 'processing' | 'ready' | 'failed' | 'skipped';
   thumbnailVersion?: number;
+  /** `started` and `unknown` mean that this file may be live */
+  publishState?: 'pending' | 'started' | 'published' | 'unknown' | 'failed';
+  publishStartedAt?: string | null;
+  daUrl?: string | null;
   variants?: DeviationFileVariant[];
 }
 
