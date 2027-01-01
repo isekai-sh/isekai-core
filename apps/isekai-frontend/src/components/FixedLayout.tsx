@@ -48,6 +48,7 @@ import { useReviewCount } from '@/hooks/useReviewCount';
 import { useFailedCount } from '@/hooks/useFailedCount';
 import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { AuthHealthBanner } from '@/components/AuthHealthBanner';
+import { PageErrorBoundary } from '@/components/ErrorBoundary';
 
 interface NavItem {
   path: string;
@@ -189,7 +190,9 @@ export function FixedLayout() {
       {/* Main content - FIXED HEIGHT with internal scrolling */}
       <main className="flex-1 min-h-0 pb-16 md:pb-0">
         <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 h-full">
-          <Outlet />
+          <PageErrorBoundary>
+            <Outlet />
+          </PageErrorBoundary>
         </div>
       </main>
 
