@@ -27,7 +27,11 @@ export const uploadRoutes: Routes = {
   'POST /uploads/complete': ({ data, body }) => {
     const post = data.posts.find(({ id }) => id === body.deviationId);
     if (!post) throw notFound();
-    post.fileList[0] = { ...post.fileList[0], id: body.fileId, name: body.originalFilename };
+    const file = { ...post.fileList[0], id: body.fileId, name: body.originalFilename };
+    // A new post comes with one made-up file, which the first real one replaces
+    const files = post.fileList.filter(({ id }) => id.startsWith('file-') && id !== file.id);
+    post.fileList = [...files, file];
+    post.files = post.fileList.length;
     return {};
   },
   'DELETE /uploads/:id': () => undefined,
