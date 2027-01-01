@@ -132,6 +132,25 @@ describe('the frame', () => {
     expect(screen.queryByText(/^Posting is paused/)).not.toBeInTheDocument();
   });
 
+  it('says on every page that the server does not answer, until it does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open();
+    expect(await within(menu()).findByText('180')).toBeInTheDocument();
+    const answer = fetch;
+    vi.stubGlobal(
+      'fetch',
+      async () => new Response('', { status: 502, headers: { 'Retry-After': '10' } })
+    );
+    // With the other tries of the query
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByText('Isekai is not answering.')).toBeInTheDocument();
+
+    vi.stubGlobal('fetch', answer);
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
+    expect(screen.queryByText('Isekai is not answering.')).not.toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
   it('starts a page at the top, and Back where it was left', async () => {
     const { user } = open();
     scrollTo(900);
