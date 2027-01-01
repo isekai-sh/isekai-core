@@ -51,6 +51,7 @@ import { startStashRefresh } from './jobs/stash-refresh.js';
 import { startAutoScheduler } from './jobs/auto-scheduler.js';
 import { startTrashSweeper } from './jobs/trash-sweeper.js';
 import { startGenerationScheduler } from './jobs/generation-scheduler.js';
+import { startGenerationHistory } from './jobs/generation-history.js';
 import {
   countStorageDeletions,
   startStorageDeletions,
@@ -171,6 +172,7 @@ async function startPublisher() {
   startAutoScheduler();
   startTrashSweeper();
   startGenerationScheduler();
+  startGenerationHistory();
   startStorageDeletions();
   await scheduleTokenMaintenance(); // Waits for Redis
 
