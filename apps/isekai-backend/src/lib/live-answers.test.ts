@@ -25,6 +25,7 @@ const db = vi.hoisted(() => ({
     updateMany: vi.fn(),
   },
   deviationFile: { updateMany: vi.fn() },
+  user: { findUnique: async () => ({ postingPausedAt: null }) },
   $transaction: vi.fn(),
 }));
 const queue = vi.hoisted(() => ({ publishDeviationNow: vi.fn(), cleanup: vi.fn() }));

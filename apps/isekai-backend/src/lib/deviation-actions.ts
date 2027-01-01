@@ -35,6 +35,7 @@ import {
 } from '../queues/deviation-publisher.js';
 import { afterCommit } from './after-commit.js';
 import { serializeDeviationFiles } from './deviation-files.js';
+import { assertNotPaused } from './pause.js';
 
 /**
  * Scheduling actions on one post, shared by the single and batch routes.
@@ -329,6 +330,7 @@ export async function claimForPublishing(
   { agentKeyId = null }: ActedBy = {}
 ): Promise<void> {
   assertPublishable(deviation);
+  await assertNotPaused(deviation.userId, db);
   const now = new Date();
   await updateUnlessChanged(
     deviation,

@@ -33,6 +33,7 @@ vi.mock('../db/index.js', () => ({
   Prisma: { DbNull: 'DbNull' },
   prisma: {
     $transaction: vi.fn(),
+    user: { findUnique: async () => ({ postingPausedAt: null }) },
     subscriptionQueue: { count: vi.fn().mockResolvedValue(0), updateMany: vi.fn() },
     deviation: {
       findMany: vi.fn(),
