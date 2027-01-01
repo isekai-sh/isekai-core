@@ -129,7 +129,7 @@ export function HelperSection({ connections }: { connections: Connections }) {
       <p className="flex items-center gap-2 text-sm font-medium">
         <span
           aria-hidden="true"
-          className={`h-2.5 w-2.5 shrink-0 rounded-full ${isConnected ? 'bg-primary' : 'bg-amber-400'}`}
+          className={`h-2.5 w-2.5 shrink-0 rounded-full ${isConnected ? 'bg-primary' : 'bg-warning'}`}
         />
         <span>{helperText(helper)}</span>
       </p>
