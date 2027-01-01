@@ -472,5 +472,11 @@ export const settingsRoutes: Routes = {
       })),
     };
   },
+  'PATCH /admin/team/:id': (context) => {
+    onlyAdmins(context);
+    const { account } = context.world.accounts.find((one) => one.account.id === context.params.id)!;
+    account.isAdmin = context.body.role === 'admin';
+    return { id: account.id, role: context.body.role };
+  },
   'DELETE /admin/team/:id': () => ({ success: true, message: '', cleanup: null }),
 };

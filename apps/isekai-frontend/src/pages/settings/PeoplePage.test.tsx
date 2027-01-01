@@ -20,6 +20,7 @@ import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@/test-helpers/test-utils';
 import { signInToFakeApi } from '@/test-helpers/fake-api';
 import { admin } from '@/lib/api/server';
+import { useSessionStore } from '@/stores/session';
 import PeoplePage from './PeoplePage';
 
 const member = {
@@ -36,6 +37,43 @@ const member = {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('tells a member who may open it', async () => {
+  const { data } = signInToFakeApi();
+  useSessionStore.setState({ account: { ...data.account, isAdmin: false } });
+  render(<PeoplePage />);
+  expect(await screen.findByText(/^Only an admin/)).toBeInTheDocument();
+});
+
+describe('roles', () => {
+  const mira = { ...member, id: 'mira', daUsername: 'mira', role: 'admin' as const };
+
+  it('makes somebody an admin, with a way back', async () => {
+    signInToFakeApi();
+    vi.spyOn(admin, 'getTeam').mockResolvedValue({ users: [mira, member] });
+    const setRole = vi
+      .spyOn(admin, 'setRole')
+      .mockImplementation(async (id, role) => ({ id, role }));
+    render(<PeoplePage />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Make admin: artist' }));
+    await waitFor(() => expect(setRole).toHaveBeenCalledWith('member-1', 'admin'));
+    // The only admin cannot give it up
+    expect(screen.queryByRole('button', { name: 'Make member: mira' })).not.toBeInTheDocument();
+  });
+
+  it('asks before somebody gives up their own role', async () => {
+    signInToFakeApi();
+    vi.spyOn(admin, 'getTeam').mockResolvedValue({ users: [mira, { ...member, role: 'admin' }] });
+    const setRole = vi.spyOn(admin, 'setRole').mockResolvedValue({ id: 'mira', role: 'member' });
+    render(<PeoplePage />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Make member: mira' }));
+    expect(setRole).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Become a member' }));
+    await waitFor(() => expect(setRole).toHaveBeenCalledWith('mira', 'member'));
+  });
 });
 
 describe('removing a person', () => {

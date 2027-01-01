@@ -25,9 +25,10 @@ import { Switch } from '@/components/ui/switch';
 import { admin, type InstanceUser } from '@/lib/api/server';
 import { errorText } from '@/lib/request';
 import { formatServerDate } from '@/lib/timezone';
-import { useAccount } from '@/stores/session';
-import NotFoundPage from '../NotFoundPage';
+import { useAccount, useSessionStore } from '@/stores/session';
+import { AdminsOnly } from './AdminsOnly';
 import { ConfirmDanger } from './ConfirmDanger';
+import { CopyField } from './CopyField';
 import { Section } from './Section';
 
 const TEAM = ['admin', 'team'] as const;
@@ -49,17 +50,31 @@ function Invites() {
       text="With invites on, anyone with a DeviantArt account who can open this server can sign in and join."
     >
       {data ? (
-        <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm">
-          <span className="font-medium">
-            Let new people join: {data.teamInvitesEnabled ? 'on' : 'off'}
-          </span>
-          <Switch
-            aria-label="Let new people join"
-            checked={data.teamInvitesEnabled}
-            disabled={change.isPending}
-            onCheckedChange={(on) => change.mutate(on)}
-          />
-        </label>
+        <>
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm">
+            <span className="font-medium">
+              Let new people join: {data.teamInvitesEnabled ? 'on' : 'off'}
+            </span>
+            <Switch
+              aria-label="Let new people join"
+              checked={data.teamInvitesEnabled}
+              disabled={change.isPending}
+              onCheckedChange={(on) => change.mutate(on)}
+            />
+          </label>
+          {data.teamInvitesEnabled && (
+            <>
+              <CopyField
+                label="Send them this address"
+                value={`${window.location.origin}/login`}
+                copyLabel="Copy address"
+              />
+              <p className="text-sm text-muted-foreground">
+                Everyone joins as a member. Switch this off again when they are in.
+              </p>
+            </>
+          )}
+        </>
       ) : error ? (
         <ErrorState
           compact
@@ -78,6 +93,33 @@ function People() {
   const client = useQueryClient();
   const { data, error, refetch } = useQuery({ queryKey: TEAM, queryFn: admin.getTeam });
   const [removing, setRemoving] = useState<InstanceUser | null>(null);
+  const [leaving, setLeaving] = useState<InstanceUser | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const { username } = useAccount();
+  const loadSession = useSessionStore((state) => state.load);
+
+  const setRole = async (person: InstanceUser, role: InstanceUser['role']) => {
+    try {
+      await admin.setRole(person.id, role);
+      // The menu of this browser shows what each of its accounts may do
+      await loadSession();
+    } finally {
+      await client.invalidateQueries({ queryKey: TEAM });
+    }
+  };
+  const changeRole = async (person: InstanceUser) => {
+    const role = person.role === 'admin' ? 'member' : 'admin';
+    setBusyId(person.id);
+    try {
+      await setRole(person, role);
+      notify(`${person.daUsername} is now ${role === 'admin' ? 'an admin' : 'a member'}`, {
+        undo: () => setRole(person, person.role),
+      });
+    } catch (reason) {
+      notify(errorText(reason), { tone: 'error' });
+    }
+    setBusyId(null);
+  };
 
   const remove = async (person: InstanceUser) => {
     try {
@@ -90,11 +132,12 @@ function People() {
     }
   };
   const asked = data?.users.find(({ id }) => id === removing?.id) ?? removing;
+  const admins = data?.users.filter(({ role }) => role === 'admin').length ?? 0;
 
   return (
     <Section
       title="People"
-      text="Everyone who can sign in to this server. Each sees only their own account."
+      text="Everyone who can sign in to this server. Each sees only their own posts. Admins also manage people, this server and the keys of all agents."
     >
       {!data ? (
         error ? (
@@ -129,19 +172,48 @@ function People() {
                   {person.lastLoginAt && ` · last sign-in ${formatServerDate(person.lastLoginAt)}`}
                 </p>
               </div>
-              {person.role !== 'admin' && (
-                <Button
-                  variant="ghost"
-                  className="min-h-11 lg:min-h-9"
-                  aria-label={`Remove ${person.daUsername}`}
-                  onClick={() => setRemoving(person)}
-                >
-                  Remove
-                </Button>
-              )}
+              <div className="flex flex-wrap gap-2">
+                {/* The only admin stays one */}
+                {(person.role === 'member' || admins > 1) && (
+                  <Button
+                    variant="outline"
+                    className="min-h-11 lg:min-h-9"
+                    aria-label={`Make ${person.role === 'admin' ? 'member' : 'admin'}: ${person.daUsername}`}
+                    disabled={busyId === person.id}
+                    onClick={() =>
+                      person.role === 'admin' && person.daUsername === username
+                        ? setLeaving(person)
+                        : void changeRole(person)
+                    }
+                  >
+                    Make {person.role === 'admin' ? 'member' : 'admin'}
+                  </Button>
+                )}
+                {person.role === 'member' && (
+                  <Button
+                    variant="ghost"
+                    className="min-h-11 lg:min-h-9"
+                    aria-label={`Remove ${person.daUsername}`}
+                    onClick={() => setRemoving(person)}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
             </li>
           ))}
         </ul>
+      )}
+      {leaving && (
+        <ConfirmDanger
+          title="Give up the admin role?"
+          confirmLabel="Become a member"
+          onConfirm={() => setRole(leaving, 'member')}
+          onClose={() => setLeaving(null)}
+        >
+          {leaving.daUsername} can then no longer open this page. Only another admin can give the
+          role back.
+        </ConfirmDanger>
       )}
       {asked && removing && (
         <ConfirmDanger
@@ -155,7 +227,7 @@ function People() {
             theirs goes out any more. This cannot be undone.
           </p>
           {asked.mayBeLiveCount > 0 && (
-            <p role="alert" className="text-destructive">
+            <p role="alert" className="text-danger">
               {asked.mayBeLiveCount === 1
                 ? '1 of their posts may already be live on DeviantArt. Check it first: if it is not live, this deletes the only original image.'
                 : `${asked.mayBeLiveCount} of their posts may already be live on DeviantArt. Check them first: if one is not live, this deletes its only original image.`}
@@ -175,6 +247,6 @@ export default function PeoplePage() {
       <Invites />
     </>
   ) : (
-    <NotFoundPage />
+    <AdminsOnly />
   );
 }
