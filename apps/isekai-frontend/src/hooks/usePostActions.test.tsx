@@ -115,6 +115,48 @@ describe('usePostActions', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('names refused posts also when the server did not answer', async () => {
+    const { result, api } = setUp();
+    await waitFor(() => expect(result.current.list.posts.length).toBeGreaterThan(0));
+    const [first] = result.current.list.posts;
+    api.world.scenario = 'failing';
+    await act(() => result.current.do.reject([first.id]));
+    expect(result.current.do.refused[0].title).toBe(first.title);
+  });
+
+  it('waits for the limit per minute and goes on with a large selection', async () => {
+    const { result, ids, writes, post } = setUp('review');
+    const chosen = ids('review', 150);
+    const answer = globalThis.fetch;
+    let limited = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const isSecond = init?.method === 'POST' && JSON.parse(String(init.body)).ids?.length === 50;
+      if (!isSecond || limited > 0) return answer(url, init);
+      limited++;
+      return new Response('{"code":"limit","message":"Too many requests"}', {
+        status: 429,
+        headers: { 'Retry-After': '1' },
+      });
+    });
+
+    const done = await act(() => result.current.do.keep(chosen));
+
+    expect(limited).toBe(1);
+    expect(done.refused).toEqual([]);
+    expect(writes()).toHaveLength(2);
+    expect(post(chosen[149]).state).toBe('ready');
+  });
+
+  it('sets folders, and Undo puts back the old ones', async () => {
+    const { result, post, ids } = setUp();
+    const [id] = ids('ready', 1);
+    const before = [...post(id).folderIds];
+    await act(() => result.current.do.edit([id], { folderIds: ['f1'] }));
+    expect(post(id).folderIds).toEqual(['f1']);
+    await act(() => lastUndo()());
+    expect(post(id).folderIds).toEqual(before);
+  });
+
   describe('Undo', () => {
     it('puts back old times, and posts without one into Ready', async () => {
       const { result, post, ids } = setUp('coming');

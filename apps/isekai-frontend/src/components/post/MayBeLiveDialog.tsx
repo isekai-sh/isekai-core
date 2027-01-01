@@ -32,18 +32,15 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useCounts } from '@/hooks/useCounts';
 import { posts } from '@/lib/api/posts';
-import { postKeys, refreshPosts } from '@/lib/query-keys';
+import { refreshAround, showChanged } from '@/lib/post-lists';
+import { postKeys } from '@/lib/query-keys';
 import { ApiError, errorText } from '@/lib/request';
+import { watchSent } from '@/lib/sent-posts';
 import { useAccount } from '@/stores/session';
 
 const isUncertain = ({ state }: PostFile) => state === 'started' || state === 'unknown';
@@ -51,9 +48,12 @@ const isUncertain = ({ state }: PostFile) => state === 'started' || state === 'u
 /**
  * The questions about a post that may already be on DeviantArt. Only the artist can
  * answer them: publishing it again without looking could post it twice.
+ *
+ * @param onAnswered after the last answer
  */
-export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: () => void }) {
+export function MayBeLive({ post, onAnswered }: { post: PostDetail; onAnswered?: () => void }) {
   const { username } = useAccount();
+  const { data: counts } = useCounts();
   const queryClient = useQueryClient();
   const files = post.fileList.filter(isUncertain);
   const [again, setAgain] = useState<PostFile | null>(null);
@@ -62,7 +62,8 @@ export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: 
   const refresh = async (): Promise<PostDetail> => {
     const current = await posts.get(post.id);
     queryClient.setQueryData(postKeys.detail(post.id), current);
-    void refreshPosts(queryClient);
+    showChanged(queryClient, [current]);
+    void refreshAround(queryClient);
     return current;
   };
 
@@ -79,8 +80,11 @@ export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: 
       }
       if (current.state === 'published') notify('Saved with its link on DeviantArt');
       else if (current.state === 'failed') notify(`Answer saved. ${current.problem?.text ?? ''}`);
-      else notify('It goes out again now');
-      onClose();
+      else {
+        watchSent(queryClient, [current], [post]);
+        notify('It goes out again now');
+      }
+      onAnswered?.();
     },
     onError: async (error) => {
       // 400 is about the link and is shown next to it. Otherwise the post may have changed, for
@@ -94,48 +98,40 @@ export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: 
     answer.error instanceof ApiError && answer.error.status === 400 ? answer.variables : undefined;
 
   return (
-    <>
-      <Dialog open onOpenChange={(open) => !open && onClose()}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="pr-6 [overflow-wrap:anywhere]">
-              Is "{post.title}" live?
-            </DialogTitle>
-            <DialogDescription>
-              Isekai sent it to DeviantArt but never got an answer, and could not find it. It may
-              already be in your gallery, so it is not sent again until you have looked.
-            </DialogDescription>
-          </DialogHeader>
-          <Button variant="outline" asChild>
-            <a
-              href={`https://www.deviantart.com/${username}/gallery/all`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <ExternalLink className="h-4 w-4" />
-              Open the gallery of {username}
-            </a>
-          </Button>
-          {files.length > 1 && (
-            <p className="text-sm text-muted-foreground">
-              {files.length} images have no answer. Each one is a post of its own on DeviantArt, so
-              look for each of them.
-            </p>
-          )}
-          <div className="divide-y divide-border">
-            {files.map((file) => (
-              <UncertainFile
-                key={file.id}
-                file={file}
-                isBusy={answer.isPending}
-                error={rejectedLink?.fileId === file.id ? errorText(answer.error) : undefined}
-                onLive={(url) => answer.mutate({ fileId: file.id, url })}
-                onPublishAgain={() => setAgain(file)}
-              />
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+    <div className="space-y-4">
+      <p className="text-sm">
+        Isekai sent it to DeviantArt but never got an answer, and could not find it. It may already
+        be in your gallery, so it is not sent again until you have looked.
+      </p>
+      <Button variant="outline" asChild>
+        <a
+          href={`https://www.deviantart.com/${username}/gallery/all`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <ExternalLink className="h-4 w-4" />
+          Open the gallery of {username}
+        </a>
+      </Button>
+      {files.length > 1 && (
+        <p className="text-sm text-muted-foreground">
+          {files.length} images have no answer. Each one is a post of its own on DeviantArt, so look
+          for each of them.
+        </p>
+      )}
+      <div className="divide-y divide-border">
+        {files.map((file) => (
+          <UncertainFile
+            key={file.id}
+            file={file}
+            isBusy={answer.isPending}
+            isPaused={Boolean(counts?.paused)}
+            error={rejectedLink?.fileId === file.id ? errorText(answer.error) : undefined}
+            onLive={(url) => answer.mutate({ fileId: file.id, url })}
+            onPublishAgain={() => setAgain(file)}
+          />
+        ))}
+      </div>
 
       <AlertDialog open={again !== null} onOpenChange={(open) => !open && setAgain(null)}>
         <AlertDialogContent>
@@ -154,19 +150,37 @@ export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: 
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </div>
+  );
+}
+
+/** The same questions over any page. */
+export function MayBeLiveDialog({ post, onClose }: { post: PostDetail; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="pr-6 [overflow-wrap:anywhere]">
+            Is "{post.title}" live?
+          </DialogTitle>
+        </DialogHeader>
+        <MayBeLive post={post} onAnswered={onClose} />
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function UncertainFile({
   file,
   isBusy,
+  isPaused,
   error,
   onLive,
   onPublishAgain,
 }: {
   file: PostFile;
   isBusy: boolean;
+  isPaused: boolean;
   error: string | undefined;
   onLive: (url: string) => void;
   onPublishAgain: () => void;
@@ -202,24 +216,24 @@ function UncertainFile({
           aria-describedby={error ? `${inputId}-error` : undefined}
         />
         {error && (
-          <p id={`${inputId}-error`} role="alert" className="text-sm text-destructive">
+          <p id={`${inputId}-error`} role="alert" className="text-sm text-danger">
             {error}
           </p>
         )}
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" disabled={isBusy || !url.trim()}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={isBusy || !url.trim()}>
           It is live
         </Button>
         <Button
           type="button"
-          size="sm"
           variant="outline"
-          disabled={isBusy}
+          disabled={isBusy || isPaused}
           onClick={onPublishAgain}
         >
           Publish again
         </Button>
+        {isPaused && <span className="text-sm text-muted-foreground">Posting is paused</span>}
       </div>
     </form>
   );
