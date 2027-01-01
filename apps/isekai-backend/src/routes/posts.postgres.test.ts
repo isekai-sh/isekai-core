@@ -354,7 +354,11 @@ describe.skipIf(!isConfigured)('posts', () => {
     await addPost({ title: 'Garden of another artist', userId: 'other' });
 
     expect(await titles('q=garden')).toEqual(['Moonlit Garden']);
-    expect(await titles('q=FOREST')).toEqual(['Moonlit Garden']);
+    expect(await titles('q=FOREST')).toEqual(['100% cotton_dress', 'Moonlit Garden']);
+    // A word of a tag with several, and words from the title and the tags together
+    expect(await titles('q=deep')).toEqual(['100% cotton_dress']);
+    expect(await titles('q=garden%20forest')).toEqual(['Moonlit Garden']);
+    expect(await titles('q=garden%20deep')).toEqual([]);
     expect(await titles('q=100%25')).toEqual(['100% cotton_dress']);
     expect(await titles('q=n_d')).toEqual(['100% cotton_dress']);
     expect(await titles('q=t_g')).toEqual([]);

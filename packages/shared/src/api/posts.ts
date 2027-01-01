@@ -159,7 +159,7 @@ export type PostChanges = Partial<PostText> & { version: string };
 export interface PostFilter {
   /** Left out: all states */
   tab?: Tab;
-  /** The title contains it, or a tag equals it, both without case */
+  /** Words. The title or a tag contains each of them, without case. */
   q?: string;
   /** Not looked at yet */
   unchecked?: boolean;

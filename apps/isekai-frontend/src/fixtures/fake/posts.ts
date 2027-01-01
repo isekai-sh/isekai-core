@@ -65,14 +65,14 @@ const dateOf = (post: PostRow, tab: Tab | undefined): string =>
 function matching({ data, query, now }: Context): PostDetail[] {
   settle(data, now);
   const tab = (query.get('tab') ?? undefined) as Tab | undefined;
-  const search = query.get('q')?.trim().toLowerCase();
+  const words = (query.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   const automation = query.get('automation');
   const posts = data.posts.filter(
     (post) =>
       (!tab || TAB_OF_STATE[post.state] === tab) &&
-      (!search ||
-        post.title.toLowerCase().includes(search) ||
-        post.tags.some((tag) => tag.toLowerCase() === search)) &&
+      words.every((word) =>
+        [post.title, ...post.tags].some((text) => text.toLowerCase().includes(word))
+      ) &&
       (!query.get('unchecked') || !post.lookedAt) &&
       (!query.get('private') || post.privateCopy) &&
       (!query.get('upload') || data.uploads.get(post.id) === query.get('upload')) &&
@@ -313,7 +313,7 @@ export const postRoutes: Routes = {
     const { data, body } = context;
     const result = batch(context, (post) => {
       if (isUncertain(post) && !body.mayBeLive) return 'It may already be live. Answer that first.';
-      if (post.state === 'sending') return 'It is going out now';
+      if (post.state === 'sending') return 'It cannot be changed while it is being sent.';
     });
     const gone = new Set(result.posts.map(({ id }) => id));
     data.posts = data.posts.filter(({ id }) => !gone.has(id));

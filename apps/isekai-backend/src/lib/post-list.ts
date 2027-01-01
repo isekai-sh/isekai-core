@@ -152,10 +152,11 @@ function partsOf({ tab, unchecked }: PostFilter): Part[] {
   }
 }
 
+const MAX_SEARCH_WORDS = 10;
 const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 
 function conditionsOf(userId: string, filter: PostFilter): Sql {
-  const q = filter.q?.trim();
+  const words = (filter.q ?? '').split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_WORDS);
   return join(
     [
       sql`d."user_id" = ${userId}`,
@@ -163,9 +164,12 @@ function conditionsOf(userId: string, filter: PostFilter): Sql {
       filter.private && sql`d."stash_item_id" IS NOT NULL AND d."status" <> 'published'`,
       filter.upload && sql`d."upload_batch_id" = ${filter.upload}`,
       filter.automation && sql`d."automation_id" = ${filter.automation}`,
-      q &&
-        sql`(d."title" ILIKE ${`%${escapeLike(q)}%`}
-          OR EXISTS (SELECT 1 FROM unnest(d."tags") AS tag WHERE lower(tag) = lower(${q})))`,
+      // Each word can be in another place: one in the title, one in a tag
+      ...words.map((word) => {
+        const like = `%${escapeLike(word)}%`;
+        return sql`(d."title" ILIKE ${like}
+          OR EXISTS (SELECT 1 FROM unnest(d."tags") AS tag WHERE tag ILIKE ${like}))`;
+      }),
     ].filter((condition): condition is Sql => Boolean(condition)),
     ' AND '
   );

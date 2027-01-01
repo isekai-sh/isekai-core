@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useContext, useEffect, useRef, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Search } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
@@ -122,8 +122,34 @@ export function PageHeader({ title, count, tabs, search, action, more }: PageHea
   );
 }
 
+const SEARCH_DELAY_MS = 200;
+
+/**
+ * Keeps what is typed itself. Pages have the search in their address, which comes back later than
+ * the next key, so letters would get lost on the way.
+ */
 function SearchField({ value, onChange, placeholder }: NonNullable<PageHeaderProps['search']>) {
   const field = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState(value);
+  const told = useRef(value);
+  useEffect(() => {
+    // Changed by something else, such as Back
+    if (value === told.current) return;
+    told.current = value;
+    setText(value);
+  }, [value]);
+  const tell = useRef(onChange);
+  tell.current = onChange;
+  const search = (typed: string) => {
+    if (typed === told.current) return;
+    told.current = typed;
+    tell.current(typed);
+  };
+  useEffect(() => {
+    if (text === told.current) return;
+    const timer = setTimeout(() => search(text), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [text]);
   useEffect(() => {
     const focus = (event: KeyboardEvent) => {
       if (!isPlainKey(event, '/') || document.querySelector('[role="dialog"]')) return;
@@ -146,8 +172,13 @@ function SearchField({ value, onChange, placeholder }: NonNullable<PageHeaderPro
         aria-label={placeholder}
         aria-keyshortcuts="/"
         placeholder={placeholder}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value);
+          // The page is back at once
+          if (!event.target.value) search('');
+        }}
+        onKeyDown={(event) => event.key === 'Enter' && search(text)}
         className="pl-9"
       />
     </div>

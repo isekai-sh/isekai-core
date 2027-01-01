@@ -16,7 +16,6 @@
  */
 
 import { Outlet, useLocation, useSearchParams } from 'react-router-dom';
-import { useDebounce } from 'use-debounce';
 import type { Tab } from '@isekai/shared/api';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { Label } from '@/components/ui/label';
@@ -40,9 +39,7 @@ export default function PostsLayout() {
   const where = NAMES[tab] ?? 'Ready';
   const search = params.get('q') ?? '';
   const isOnly = params.get('only') !== null;
-  const [settled] = useDebounce(search.trim(), 250);
-  // Empty at once, so that the tab is back without a wait
-  const wanted = search.trim() && settled;
+  const wanted = search.trim();
 
   const set = (name: string, value: string) =>
     setParams(
@@ -78,7 +75,7 @@ export default function PostsLayout() {
         }}
         more={[{ label: 'Trash', to: '/posts/trash' }]}
       />
-      {search.trim() && (
+      {wanted && (
         <div className="mb-4 flex min-h-9 items-center gap-3">
           <Switch
             id="only-in-tab"
@@ -91,12 +88,10 @@ export default function PostsLayout() {
         </div>
       )}
       {/* These pages search by themselves, with everything that can be done there */}
-      {!search.trim() || (isOnly && tab !== 'coming') ? (
+      {!wanted || (isOnly && tab !== 'coming') ? (
         <Outlet />
       ) : (
-        wanted && (
-          <SearchResults search={wanted} tab={isOnly ? (tab as Tab) : undefined} where={where} />
-        )
+        <SearchResults search={wanted} tab={isOnly ? (tab as Tab) : undefined} where={where} />
       )}
     </>
   );
