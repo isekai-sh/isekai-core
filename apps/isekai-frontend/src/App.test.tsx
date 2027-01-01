@@ -301,7 +301,7 @@ describe('the session (H10)', () => {
 });
 
 describe('the DeviantArt connection (M21)', () => {
-  const banner = 'Nothing is posted for mira until you reconnect it';
+  const banner = 'DeviantArt needs to be reconnected';
   const lose = () => {
     fake.world.accounts[0].account.needsReconnect = true;
   };

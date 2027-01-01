@@ -34,12 +34,10 @@ export function AuthHealthBanner() {
     >
       <AlertTriangle aria-hidden="true" className="h-5 w-5 shrink-0 text-red-400" />
       <div className="min-w-0 flex-1 basis-60 text-sm">
-        <p className="font-medium [overflow-wrap:anywhere]">
-          Nothing is posted for {account.username} until you reconnect it
-        </p>
-        <p className="text-muted-foreground">
-          DeviantArt ended the connection. Your posts are safe, and the waiting ones go out one
-          after the other once it is back.
+        <p className="font-medium">DeviantArt needs to be reconnected</p>
+        <p className="text-muted-foreground [overflow-wrap:anywhere]">
+          Nothing is posted for {account.username} until then. Your posts are safe, and the waiting
+          ones go out one after the other afterwards.
         </p>
       </div>
       <Button
