@@ -94,7 +94,7 @@ type Post = Prisma.DeviationGetPayload<{ include: typeof withEverything }>;
 // ---------------------------------------------------------------------------
 
 const WHERE_IT_IS: Record<PostState, string> = {
-  review: 'It is still in Review. Keep it first',
+  review: 'It is still in Review. Approve it first',
   ready: 'It is in Ready',
   scheduled: 'It has a time. Unschedule it first',
   sending: 'It is going out now',

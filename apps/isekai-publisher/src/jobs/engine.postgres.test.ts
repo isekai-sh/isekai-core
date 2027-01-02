@@ -103,7 +103,7 @@ describe.skipIf(!databaseUrl)('the engine', { timeout: 60_000 }, () => {
 
   beforeEach(async () => {
     process.env.TZ = WIB;
-    setClock('2027-01-01T00:00:00Z'); // Friday, 07:00 WIB
+    setClock('2027-01-01T00:00:00Z'); // Friday, 07:00 GMT+7
     queued.clear();
     await clearDatabase(prisma);
     await addArtist(prisma);
@@ -271,7 +271,7 @@ describe.skipIf(!databaseUrl)('the engine', { timeout: 60_000 }, () => {
       await scan();
     }
 
-    /** From 09:05 WIB. 10:00 is taken by the automation and 12:00 by the post that stays. */
+    /** From 09:05 GMT\+7. 10:00 is taken by the automation and 12:00 by the post that stays. */
     const AFTER_A_WEEK = [
       ['first', '01-08T02:05'],
       ['close', '01-08T03:30'],
@@ -440,7 +440,7 @@ describe.skipIf(!databaseUrl)('the engine', { timeout: 60_000 }, () => {
         'some wait and the helper is silent',
         { job: 'processing', seen: '2026-12-25T04:00:00Z' },
         'helper_silent',
-        'No Ready images were left. 1 image from earlier runs still waits for your browser helper, which was last seen Fri 25 Dec 2026, 11:00 WIB.',
+        'No Ready images were left. 1 image from earlier runs still waits for your browser helper, which was last seen Fri 25 Dec 2026, 11:00 GMT+7.',
       ],
       [
         'some failed',

@@ -34,6 +34,14 @@ export interface PageTab {
   tone?: 'danger';
 }
 
+/** The name in the browser's tab */
+export function useWindowTitle(title: string): void {
+  const { username } = useAccount();
+  useEffect(() => {
+    document.title = `${title} · ${username} · Isekai`;
+  }, [title, username]);
+}
+
 interface PageHeaderProps {
   title: string;
   count?: number;
@@ -50,12 +58,9 @@ interface PageHeaderProps {
  * "Posts · mira · Isekai".
  */
 export function PageHeader({ title, count, tabs, search, action, more }: PageHeaderProps) {
-  const { username } = useAccount();
   const slot = useContext(HeaderSlot);
   const isWide = useIsWide();
-  useEffect(() => {
-    document.title = `${title} · ${username} · Isekai`;
-  }, [title, username]);
+  useWindowTitle(title);
 
   const tools = (
     <>

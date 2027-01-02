@@ -22,6 +22,7 @@ import { aPostDetail, inMinutes } from '@/fixtures/rows';
 import type { AccountData } from '@/fixtures/world';
 import { signInToFakeApi } from '@/test-helpers/fake-api';
 import { expectReasonAndRetry, renderAt, startOutage } from '@/test-helpers/outage';
+import { useFrame } from '@/stores/frame';
 import ReviewPage from './ReviewPage';
 
 const TILE = /^Reject (?!all)/;
@@ -66,7 +67,7 @@ const arrive = (data: AccountData, id: string) =>
     })
   );
 
-async function openReview(count: number, address = '/review') {
+async function openReview(count: number, address = '/review?view=grid') {
   const fake = signInToFakeApi();
   addImages(fake.data, count);
   const view = renderAt(address, '/review', <ReviewPage />);
@@ -113,12 +114,12 @@ describe('Review, grid', () => {
 
   it('says what the button will do, and one Undo brings the whole set back with its marks', async () => {
     const { states } = await openReview(60);
-    expect(screen.getByRole('button', { name: /^Keep all 24/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Approve all 24/ })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Reject Image 2' }));
-    await user.click(screen.getByRole('button', { name: /^Keep 23, reject 1/ }));
+    await user.click(screen.getByRole('button', { name: /^Approve 23, reject 1/ }));
     await aMoment();
     expect(states('trash')).toEqual(['r2']);
-    expect(screen.getByText('23 kept, 1 rejected')).toBeInTheDocument();
+    expect(screen.getByText('23 approved, 1 rejected')).toBeInTheDocument();
     expect(titles()[0]).toBe('r25');
 
     press('z');
@@ -131,31 +132,19 @@ describe('Review, grid', () => {
     );
   });
 
-  it('a second press right away does not keep images that nobody has seen', async () => {
+  it('a second press right away does not approve images that nobody has seen', async () => {
     const { states } = await openReview(60);
-    const button = screen.getByRole('button', { name: /^Keep all/ });
+    const button = screen.getByRole('button', { name: /^Approve all/ });
     fireEvent.click(button);
     await wait(100);
-    fireEvent.click(screen.getByRole('button', { name: /^Keep all/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve all/ }));
     await wait(100);
     expect(states('ready')).toHaveLength(24);
     // But whoever marks something has seen them
     fireEvent.click(tiles()[0]);
-    fireEvent.click(screen.getByRole('button', { name: /^Keep 23/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve 23/ }));
     await wait(100);
     expect(states('ready')).toHaveLength(47);
-  });
-
-  it('skips a set and offers it again at the end', async () => {
-    const { writes } = await openReview(30);
-    await user.click(screen.getByRole('button', { name: 'Skip these' }));
-    await aMoment();
-    expect(titles()).toEqual(['r25', 'r26', 'r27', 'r28', 'r29', 'r30']);
-    await user.click(screen.getByRole('button', { name: 'Skip these' }));
-    expect(screen.getByText('You skipped 30.')).toBeInTheDocument();
-    expect(writes()).toEqual([]);
-    await user.click(screen.getByRole('button', { name: 'Look again' }));
-    expect(titles()).toHaveLength(24);
   });
 
   it('leaves refused images on the screen with the reason', async () => {
@@ -198,7 +187,7 @@ describe('Review, grid', () => {
   it('shows what the check of a generator found, and the size of a post', async () => {
     const fake = signInToFakeApi();
     addImages(fake.data, 1, { files: 3, check: { passed: false, reasons: ['Six fingers'] } });
-    renderAt('/review', '/review', <ReviewPage />);
+    renderAt('/review?view=grid', '/review', <ReviewPage />);
     expect(await screen.findByText('Six fingers')).toBeInTheDocument();
     expect(screen.getByText('3 files')).toBeInTheDocument();
   });
@@ -226,7 +215,7 @@ describe('the place on the page', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: -900 } as any);
     fireEvent.click(tiles()[3]);
     expect(scroll).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /^Keep 23/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve 23/ }));
     expect(scroll).toHaveBeenCalledTimes(1);
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
   });
@@ -238,11 +227,11 @@ describe('keys (C3)', () => {
     ['Backspace', {}],
     ['a', { ctrlKey: true }],
     ['x', { ctrlKey: true }],
-    ['k', { metaKey: true }],
+    ['a', { metaKey: true }],
     ['Enter', { altKey: true }],
     ['x', { shiftKey: true }],
     ['Enter', { repeat: true }],
-    ['k', { repeat: true }],
+    ['a', { repeat: true }],
     ['x', { repeat: true }],
   ])('%s with %o decides and marks nothing', async (key, options) => {
     const { writes } = await openReview(30);
@@ -254,8 +243,8 @@ describe('keys (C3)', () => {
 
   it('do nothing while typing, and Enter on a button only presses that button', async () => {
     const { writes } = await openReview(30);
-    press('k', {}, screen.getByRole('textbox', { name: 'Add a tag' }));
-    press('Enter', {}, screen.getByRole('button', { name: 'Skip these' }));
+    press('a', {}, screen.getByRole('textbox', { name: 'Add a tag' }));
+    press('Enter', {}, screen.getByRole('button', { name: 'One by one' }));
     await aMoment();
     expect(writes()).toEqual([]);
   });
@@ -265,7 +254,7 @@ describe('keys (C3)', () => {
     press('?', { shiftKey: true });
     await screen.findByRole('dialog', { name: 'Keys in Review' });
     press('Enter');
-    press('k');
+    press('a');
     await aMoment();
     expect(writes()).toEqual([]);
   });
@@ -281,15 +270,15 @@ describe('keys (C3)', () => {
       if (init?.method === 'POST') await held;
       return fetchNow(url, init);
     });
-    press('k');
+    press('ArrowRight');
     await aMoment();
     // The next one is there already
-    expect(screen.getByLabelText('Title')).toHaveValue('Image 2');
-    press('k');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Image 2');
+    press('ArrowRight');
     await aMoment();
-    press('x');
+    press('ArrowLeft');
     await aMoment();
-    expect(screen.getByLabelText('Title')).toHaveValue('Image 4');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Image 4');
     expect(writes()).toHaveLength(0);
     // Takes back the last one, whose request has not even left
     press('z');
@@ -297,7 +286,7 @@ describe('keys (C3)', () => {
     await aMoment();
     expect(states('ready')).toEqual(['r1', 'r2']);
     expect(states('trash')).toEqual([]);
-    expect(screen.getByLabelText('Title')).toHaveValue('Image 3');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Image 3');
   });
 
   it('mark images of the next set while the last one is still being saved', async () => {
@@ -342,7 +331,7 @@ describe('new images (O1)', () => {
   it('fill an empty page by themselves within 10 seconds', async () => {
     const fake = signInToFakeApi();
     fake.data.posts = [];
-    renderAt('/review', '/review', <ReviewPage />);
+    renderAt('/review?view=grid', '/review', <ReviewPage />);
     await screen.findByText('Nothing to review.');
     arrive(fake.data, 'fresh');
     await wait(10_500);
@@ -382,12 +371,12 @@ describe('new images (O1)', () => {
     expect(titles()).toHaveLength(24);
   });
 
-  it('are noticed when another image is kept at the same moment', async () => {
+  it('are noticed when another image is approved at the same moment', async () => {
     const { data } = await openReview(60, '/review?view=one');
     arrive(data, 'fresh');
-    press('k');
+    press('a');
     await wait(10_500);
-    expect(screen.getByLabelText('Title')).toHaveValue('Image 2');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Image 2');
     expect(screen.getByRole('button', { name: '1 new, show it' })).toBeInTheDocument();
   });
 
@@ -395,7 +384,7 @@ describe('new images (O1)', () => {
     const { data, unmount } = await openReview(30);
     unmount();
     arrive(data, 'fresh');
-    renderAt('/review', '/review', <ReviewPage />);
+    renderAt('/review?view=grid', '/review', <ReviewPage />);
     await screen.findByRole('toolbar', { name: 'Decide' });
     expect(titles()[0]).toBe('fresh');
   });
@@ -403,7 +392,7 @@ describe('new images (O1)', () => {
   it('only one page is read again, however many are loaded', async () => {
     const { data, sent } = await openReview(300);
     for (let index = 0; index < 5; index++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Skip these' }));
+      press('Enter');
       await aMoment();
     }
     const before = sent.length;
@@ -414,15 +403,15 @@ describe('new images (O1)', () => {
   });
 });
 
-describe('Tag what I keep (M1, M2)', () => {
-  it('goes with Keep in one request, without spaces or doubles, and stays', async () => {
+describe('Tag what I approve (M1, M2)', () => {
+  it('goes with Approve in one request, without spaces or doubles, and stays', async () => {
     const { writes, data } = await openReview(40);
     await user.type(
       screen.getByRole('textbox', { name: 'Add a tag' }),
       ' forest , Forest, fog{Enter}'
     );
     fireEvent.click(screen.getByRole('button', { name: 'Reject Image 1' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Keep 23/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve 23/ }));
     await aMoment();
     const keep = writes().filter(({ url }) => url === '/posts/keep');
     expect(keep).toHaveLength(1);
@@ -438,50 +427,93 @@ describe('Tag what I keep (M1, M2)', () => {
     localStorage.setItem('isekai:account-mira:tag-what-i-keep', '["old"]');
     const { writes } = await openReview(30);
     await user.click(screen.getByRole('button', { name: 'Remove old' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Keep all/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve all/ }));
     await aMoment();
     expect(writes()[0].body).not.toHaveProperty('addTags');
   });
 });
 
-describe('Review, one by one', () => {
+describe('Review, one image', () => {
+  const shown = () => screen.getByRole('heading', { level: 2 }).textContent;
   const title = () => screen.getByLabelText('Title');
+  let original: typeof window.matchMedia;
+  const setWidth = (isWide: boolean) => {
+    window.matchMedia = (query) => ({ ...original(query), matches: isWide });
+  };
+  beforeEach(() => {
+    original = window.matchMedia;
+    setWidth(true);
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
 
-  it('keeps, rejects and undoes, always with the next image', async () => {
-    const { states } = await openReview(30, '/review?view=one');
+  it('is what opens, with the title, two answers and nothing to fill in', async () => {
+    await openReview(30, '/review');
+    expect(shown()).toBe('Image 1');
+    const answers = within(screen.getByRole('toolbar', { name: 'Decide' }));
+    expect(answers.getAllByRole('button').map(({ textContent }) => textContent)).toEqual([
+      'Reject ←',
+      'Approve →',
+    ]);
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(useFrame.getState().isFull).toBe(true);
+  });
+
+  it('gives the room back to the grid, and remembers the choice', async () => {
+    const { unmount } = await openReview(30, '/review');
+    press('g');
+    expect(tiles()).toHaveLength(24);
+    expect(useFrame.getState().isFull).toBe(false);
+    unmount();
+    renderAt('/review', '/review', <ReviewPage />);
+    await screen.findByRole('group', { name: 'Images to judge' });
+  });
+
+  it('approves, rejects and undoes, always with the next image', async () => {
+    const { states } = await openReview(30, '/review');
     press('ArrowRight');
     await aMoment();
-    press('k');
+    expect(shown()).toBe('Image 2');
+    press('ArrowLeft');
     await aMoment();
-    expect(title()).toHaveValue('Image 3');
-    press('x');
-    await aMoment();
-    expect(title()).toHaveValue('Image 4');
-    expect(states('ready')).toEqual(['r2']);
-    expect(states('trash')).toEqual(['r3']);
+    expect(shown()).toBe('Image 3');
+    expect(states('ready')).toEqual(['r1']);
+    expect(states('trash')).toEqual(['r2']);
     press('z');
     await aMoment();
-    expect(title()).toHaveValue('Image 3');
-    press('z');
+    expect(shown()).toBe('Image 2');
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
     await aMoment();
-    expect(title()).toHaveValue('Image 2');
+    expect(shown()).toBe('Image 1');
     expect(states('review')).toHaveLength(30);
   });
 
-  it('brings an image back when Keep was refused', async () => {
-    const { api } = await openReview(30, '/review?view=one');
+  it('brings an image back when Approve was refused', async () => {
+    const { api } = await openReview(30, '/review');
     api.world.scenario = 'failing';
-    press('k');
+    press('a');
     await aMoment();
-    expect(title()).toHaveValue('Image 1');
+    expect(shown()).toBe('Image 1');
     expect(screen.getByText(/^Not changed: Something went wrong/)).toBeInTheDocument();
   });
 
-  it('saves text before Keep and never blocks it (M23)', async () => {
-    const { data, writes } = await openReview(30, '/review?view=one');
+  it('says what the check found and which tags Approve adds', async () => {
+    localStorage.setItem('isekai:account-mira:tag-what-i-keep', '["forest"]');
+    const { data, writes } = await openReview(2, '/review');
+    expect(screen.getByText('Approve adds forest')).toBeInTheDocument();
+    press('a');
+    await aMoment();
+    expect(writes()[0].body.addTags).toEqual(['forest']);
+    expect(data.posts[0].tags).toContain('forest');
+  });
+
+  it('saves text before Approve and never blocks it (M23)', async () => {
+    const { data, writes } = await openReview(30, '/review');
+    press('e');
     await user.clear(title());
     await user.type(title(), 'Better name');
-    await user.click(screen.getByRole('button', { name: /^Keep/ }));
+    await user.click(screen.getByRole('button', { name: /^Approve/ }));
     await aMoment();
     expect(writes().map(({ method, url }) => `${method} ${url}`)).toEqual([
       'PATCH /posts/r1',
@@ -494,27 +526,29 @@ describe('Review, one by one', () => {
   });
 
   it('keeps the image and the text when the text cannot be saved', async () => {
-    const { api, states } = await openReview(30, '/review?view=one');
+    const { api, states } = await openReview(30, '/review');
     const handle = api.handle;
     api.handle = (request) =>
       request.method === 'PATCH'
         ? { status: 500, body: { message: 'The disk is full' }, delayMs: 0 }
         : handle(request);
+    press('e');
     await user.type(title(), '!');
-    await user.click(screen.getByRole('button', { name: /^Keep/ }));
+    await user.click(screen.getByRole('button', { name: /^Approve/ }));
     await aMoment();
     expect(title()).toHaveValue('Image 1!');
     expect(screen.getByText(/The disk is full/)).toBeInTheDocument();
     expect(states('ready')).toEqual([]);
 
     api.handle = handle;
-    press('k');
+    press('a');
     await aMoment();
     expect(states('ready')).toEqual(['r1']);
   });
 
   it('a text that was changed elsewhere meanwhile is kept, apart from the changed field', async () => {
-    const { data } = await openReview(30, '/review?view=one');
+    const { data } = await openReview(30, '/review');
+    press('e');
     await screen.findByRole('textbox', { name: 'Description' });
     Object.assign(data.posts[0], { description: 'By an agent', version: '9' });
     await user.type(title(), '!');
@@ -524,28 +558,80 @@ describe('Review, one by one', () => {
   });
 
   it('goes on past 24 images, and loads more', async () => {
-    await openReview(100, '/review?view=one');
+    const { states } = await openReview(100, '/review');
     for (let index = 0; index < 60; index++) {
       press('ArrowRight');
-      await wait(20);
+      await wait(300);
     }
-    expect(title()).toHaveValue('Image 61');
+    expect(shown()).toBe('Image 61');
+    expect(states('ready')).toHaveLength(60);
   });
 
-  it('shows the large picture, then the original if there is none, then the small one', async () => {
+  it('shows the large picture over the small one', async () => {
     const fake = signInToFakeApi();
     addImages(fake.data, 1);
-    renderAt('/review?view=one', '/review', <ReviewPage />);
-    await screen.findByText('Original file');
-    const sources = () => [...document.querySelectorAll('img')].map(({ src }) => src);
-    const { picture, largePicture, fileList } = fake.data.posts[0];
-    expect(sources()).toEqual([picture, largePicture]);
-    expect(screen.getByRole('link', { name: 'Original file' })).toHaveAttribute(
-      'href',
-      fileList[0].original
+    renderAt('/review', '/review', <ReviewPage />);
+    await screen.findByRole('heading', { level: 2, name: 'Image 1' });
+    const sources = [...document.querySelectorAll('[data-testid="swipe-card"] img')].map((image) =>
+      image.getAttribute('src')
     );
+    const { picture, largePicture } = fake.data.posts[0];
+    expect(sources).toEqual([picture, largePicture]);
+  });
+
+  describe('on a phone', () => {
+    beforeEach(() => setWidth(false));
+
+    /** A finger from the middle, so many pixels to the right */
+    async function swipe(x: number, { y = 0, from = 200, pointerType = 'touch' } = {}) {
+      const card = screen.getByTestId('swipe-card');
+      const at = (clientX: number, clientY: number) => ({
+        pointerId: 1,
+        isPrimary: true,
+        pointerType,
+        clientX,
+        clientY,
+      });
+      firePointer(card, 'pointerdown', at(from, 300));
+      firePointer(card, 'pointermove', at(from + x / 2, 300 + y / 2));
+      firePointer(card, 'pointermove', at(from + x, 300 + y));
+      await wait(500);
+      firePointer(card, 'pointerup', at(from + x, 300 + y));
+      await aMoment();
+    }
+
+    it('approves with a swipe to the right and rejects with one to the left', async () => {
+      const { states } = await openReview(30, '/review');
+      await swipe(600);
+      expect(shown()).toBe('Image 2');
+      await swipe(-600, { from: 700 });
+      expect(shown()).toBe('Image 3');
+      expect(states('ready')).toEqual(['r1']);
+      expect(states('trash')).toEqual(['r2']);
+    });
+
+    it.each([
+      ['a short one', 30, {}],
+      ['one up or down', 60, { y: 400 }],
+      ['one from the edge, which goes back', 600, { from: 5 }],
+      ['a mouse', 600, { pointerType: 'mouse' }],
+    ])('%s decides nothing', async (_, x, options) => {
+      const { writes } = await openReview(30, '/review');
+      await swipe(x, options);
+      expect(shown()).toBe('Image 1');
+      expect(writes()).toEqual([]);
+    });
   });
 });
+
+/** jsdom has no PointerEvent, and the one of Testing Library loses the position. */
+function firePointer(target: Element, type: string, values: object) {
+  const event = new MouseEvent(type, { bubbles: true, ...values });
+  for (const [name, value] of Object.entries(values)) {
+    if (!(name in event)) Object.defineProperty(event, name, { value });
+  }
+  fireEvent(target, event);
+}
 
 describe('Not looked at yet', () => {
   it('shows only such Ready images and marks them as looked at', async () => {
@@ -553,7 +639,7 @@ describe('Not looked at yet', () => {
     addImages(fake.data, 3);
     Object.assign(fake.data.posts[0], { state: 'ready', lookedAt: false });
     Object.assign(fake.data.posts[1], { state: 'ready', lookedAt: true });
-    renderAt('/review?set=unchecked', '/review', <ReviewPage />);
+    renderAt('/review?view=grid&set=unchecked', '/review', <ReviewPage />);
     await screen.findByRole('toolbar', { name: 'Decide' });
     await aMoment();
     expect(titles()).toEqual(['r1']);

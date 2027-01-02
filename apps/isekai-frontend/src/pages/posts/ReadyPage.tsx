@@ -143,7 +143,7 @@ export default function ReadyPage() {
           ) : (
             <EmptyState
               title="No Ready images."
-              text="Keep some in Review or add them."
+              text="Approve some in Review or add them."
               action={
                 <span className="flex flex-wrap justify-center gap-2">
                   <Button onClick={() => addImages()}>Add images</Button>

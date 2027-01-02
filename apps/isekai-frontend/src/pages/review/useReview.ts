@@ -24,15 +24,12 @@ import { errorText } from '@/lib/request';
 import { belongs, type QueueKind } from './waiting-images';
 import {
   arrived,
-  asGrid,
   bringBack,
   EMPTY_SET,
   fill,
-  lookAgain,
   restoreSet,
   SET_SIZE,
   showArrived,
-  skip,
   waiting,
   type ReviewSet,
 } from './review-set';
@@ -72,14 +69,12 @@ async function attempt<R extends BatchResult>(
   }
 }
 
-const images = (count: number) => (count === 1 ? '1 image' : `${count} images`);
-
 /**
  * Judging images: which ones are on the screen, and the decisions. Not with usePostActions,
  * because a whole set is kept and rejected as one decision with one Undo, and because the next
  * images are shown before the server has answered.
  */
-export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one') {
+export function useReview(kind: QueueKind, tags: string[]) {
   const client = useQueryClient();
   const [set, setSet] = useState<ReviewSet>(EMPTY_SET);
   const current = useRef(set);
@@ -115,9 +110,6 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
 
   // Before anything is painted
   useLayoutEffect(() => change((before) => before), [change, loaded]);
-  useLayoutEffect(() => {
-    if (view === 'grid') change(asGrid);
-  }, [change, view]);
 
   const rows = loaded?.rows ?? [];
   const ahead = waiting(set, rows);
@@ -188,7 +180,7 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
 
       const text = [
         kept.posts.length > 0 &&
-          `${kept.posts.length} kept${tags.length > 0 ? ` with ${tags.join(', ')}` : ''}`,
+          `${kept.posts.length} approved${tags.length > 0 ? ` with ${tags.join(', ')}` : ''}`,
         rejected.posts.length > 0 && `${rejected.posts.length} rejected`,
       ]
         .filter(Boolean)
@@ -219,9 +211,8 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
       ]);
       const back = [...kept.posts, ...rejected.posts];
       const stayed = [...kept.refused, ...rejected.refused];
-      const isSkip = last.kept.length + last.rejected.length === 0;
       setRefused(stayed);
-      if (back.length === 0 && !isSkip) {
+      if (back.length === 0) {
         setMessage('Undo did not work');
         remember(last);
         return;
@@ -269,17 +260,6 @@ export function useReview(kind: QueueKind, tags: string[], view: 'grid' | 'one')
       isJudging(id) && !isTooSoon('focus') ? decide([id], []) : Promise.resolve(),
     reject: (id: string) =>
       isJudging(id) && !isTooSoon('focus') ? decide([], [id]) : Promise.resolve(),
-    /** Leaves them in the queue, for after this pass. */
-    skip: (ids: string[]) => {
-      if (ids.length === 0) return;
-      if (isTooSoon(ids.length > 1 ? 'set' : 'focus')) return;
-      const text = `${images(ids.length)} skipped`;
-      remember({ text, kept: [], rejected: [], before: current.current });
-      setRefused([]);
-      setMessage(text);
-      change((before) => skip(before, ids));
-    },
-    lookAgain: () => change(lookAgain),
     showNew: (isPinned: boolean) =>
       change((before, all) => showArrived(kind, before, all, isPinned)),
     undo,

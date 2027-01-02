@@ -66,7 +66,7 @@ describe('AutomationPage', () => {
 
     expect(await screen.findByText('The list')).toBeVisible();
     expect(vi.mocked(notify).mock.lastCall![0]).toMatch(
-      /^Fridays is saved and on\. Next: .*19:30 WIB$/
+      /^Fridays is saved and on\. Next: .*19:30 GMT\+7$/
     );
     expect(saved()).toHaveLength(1);
     expect(saved()[0]).toMatchObject({

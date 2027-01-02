@@ -36,7 +36,7 @@ import { act, cleanup, render } from './test-utils';
 
 /**
  * The Posts pages with the panel and the messages, as in the app, on the fake API. The clock is
- * Fri 1 Jan 2027, 18:00 WIB. Undo it with `closePosts`.
+ * Fri 1 Jan 2027, 18:00 GMT+7. Undo it with `closePosts`.
  */
 export function openPosts(
   address: string,

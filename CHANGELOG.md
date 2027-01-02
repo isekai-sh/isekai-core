@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2027-01-02
+
+A release about Review: one large image, its title and two answers.
+
+There is nothing to do before you upgrade, and the database does not change.
+
+### Added
+
+- Review shows one image over the whole window, without a box around it. Title, tags and description wait in a panel (`E`) and can still be changed.
+- On a phone, swipe right to approve and left to reject. The next image is already underneath, and a short swipe springs back.
+- On a computer, `→` or `A` approves, `←` or `X` rejects, `Z` takes it back, and a click looks closer at the original file.
+- Home starts with what waits in Review, how many images are Ready and how long they last, what went out today and what goes out next. It also shows the last 7 days and your other accounts.
+- The menu at the side can be only icons. The button is at its bottom, or press `[`.
+
+### Changed
+
+- Keep is now called Approve everywhere.
+- Review opens with one image on every screen. The grid, for many at once, is one click or `G` away, and the choice is remembered.
+- In the view with one image, the arrow keys decide. Before, they only moved.
+- Times name the zone by its offset, such as GMT+7, everywhere.
+
+### Removed
+
+- Skip in Review.
+- The coloured line at the top of every page.
+
 ## [0.1.0] - 2027-01-01
 
 A release about posting reliably and a simpler app. New images go to Review, what you keep is Ready, and Coming up shows what goes out when.

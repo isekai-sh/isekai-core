@@ -337,7 +337,7 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
   };
   const steps: Step[] =
     state === 'review'
-      ? [{ label: 'Keep', run: withSaved(() => actions.keep([post.id])) }, reject]
+      ? [{ label: 'Approve', run: withSaved(() => actions.keep([post.id])) }, reject]
       : state === 'ready'
         ? [schedule, publish]
         : state === 'scheduled'
@@ -529,11 +529,11 @@ const PostForm = forwardRef<FormHandle, PostFormProps>(function PostForm(
   );
 });
 
-/** "Added Sun 20 Dec · Kept Mon 21 Dec · Tried 3 times" */
+/** "Added Sun 20 Dec · Approved Mon 21 Dec · Tried 3 times" */
 function Dates({ post }: { post: PostDetail }) {
   const parts = [
     `Added ${formatServerDate(post.addedAt)}`,
-    post.keptAt && `Kept ${formatServerDate(post.keptAt)}`,
+    post.keptAt && `Approved ${formatServerDate(post.keptAt)}`,
     post.state !== 'published' &&
       post.tries > 0 &&
       (post.tries === 1 ? 'Tried once' : `Tried ${post.tries} times`),

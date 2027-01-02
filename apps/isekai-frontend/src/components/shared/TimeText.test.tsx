@@ -42,13 +42,13 @@ describe('TimeText', () => {
     [{ at: inDays(4) }, 'Tue 5 Jan 18:00'],
     [{ at: inDays(-3) }, 'Tue 29 Dec 2026 18:00'],
     [{ at: inMinutes(90), form: 'clock', lateByUpTo: 5 }, '19:30-19:35'],
-    [{ at: inMinutes(90), form: 'full' }, 'Fri 1 Jan, 19:30 WIB'],
+    [{ at: inMinutes(90), form: 'full' }, 'Fri 1 Jan, 19:30 GMT+7'],
     [{ at: inMinutes(90), relative: true }, 'Today 19:30in 2 h'],
     [{ at: inMinutes(-3), relative: true }, 'Today 17:573 min ago'],
   ] as const)('%o', (props, text) => {
     const { container } = render(<TimeText {...props} />);
-    expect(container).toHaveTextContent(new RegExp(`^${text}$`));
-    expect(container.querySelector('time')!.title).toMatch(/ WIB$/);
+    expect(container).toHaveTextContent(new RegExp(`^${text.replace('+', '\\+')}$`));
+    expect(container.querySelector('time')!.title).toMatch(/ GMT\+7$/);
   });
 
   it('stays true while the page is open', () => {

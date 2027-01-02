@@ -62,7 +62,7 @@ describe('usePostActions', () => {
     expect(writes().map(({ body }) => body.ids.length)).toEqual([100, chosen.length - 100]);
     expect(writes()[0].body.addTags).toEqual(['forest']);
     expect(answer.posts).toHaveLength(chosen.length);
-    expect(notify).toHaveBeenCalledWith(`${chosen.length} posts kept`, expect.anything());
+    expect(notify).toHaveBeenCalledWith(`${chosen.length} posts approved`, expect.anything());
   });
 
   it('names the account of the tab in every request', async () => {

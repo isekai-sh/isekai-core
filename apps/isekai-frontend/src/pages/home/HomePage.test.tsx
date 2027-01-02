@@ -50,17 +50,22 @@ describe('Home', () => {
     open();
     const needs = await block('Needs you');
     expect(needs).toHaveTextContent('3 posts failed');
-    expect(needs).toHaveTextContent('180 images to review');
-    expect(await block('Coming up')).toHaveTextContent('Ready images last');
+    expect(needs).not.toHaveTextContent('images to review');
+    const numbers = screen.getByRole('list', { name: 'At a glance' });
+    await waitFor(() => expect(numbers).toHaveTextContent('To review180'));
+    expect(numbers).toHaveTextContent(/Last until .*, 3 a day/);
+    expect(await block('Coming up')).toBeInTheDocument();
+    expect(await block('Last 7 days')).toHaveTextContent(/\d+ posts went out, \d+ a day/);
+    expect(await block('Your other accounts')).toHaveTextContent('kenji');
     expect(await block(/^Went out in the last 24 hours: \d+$/)).toBeInTheDocument();
   });
 
   it('says at the top what goes out next, above a long list of problems', async () => {
     open();
-    const next = await screen.findByText('Next to go out:');
+    const next = await screen.findByText('Next to go out');
     const needs = await block('Needs you');
     expect(next.compareDocumentPosition(needs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(next.parentElement).toHaveTextContent(/\d\d:\d\d, \S/);
+    expect(next.closest('a')).toHaveTextContent(/\d\d:\d\d(in|now)/);
   });
 
   it('says so when nothing needs you', async () => {
@@ -82,6 +87,7 @@ describe('Home', () => {
       { comingUp: null, lasts: null, missing: ['comingUp', 'lasts'] },
       'Coming up could not be loaded',
     ],
+    ['week', { week: null, missing: ['week'] }, 'The last 7 days could not be loaded'],
     ['wentOut', { wentOut: null, missing: ['wentOut'] }, 'What went out could not be loaded'],
     ['needsYou', { missing: ['needsYou'] }, 'What needs you could not be loaded'],
   ] as const)('shows the rest when %s is missing', async (part, home, title) => {
@@ -128,7 +134,7 @@ describe('Home', () => {
     const { data } = open(undefined, 'new');
     data.account.needsReconnect = true;
     expect(
-      await screen.findByText('Add images, keep the good ones, choose when they go out.')
+      await screen.findByText('Add images, approve the good ones, choose when they go out.')
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Send them from ComfyUI' })).toHaveAttribute(
       'href',

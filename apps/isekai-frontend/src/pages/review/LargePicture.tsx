@@ -24,6 +24,8 @@ interface LargePictureProps {
   post: PostRow;
   /** Loads later. Adds the other files and the originals. */
   detail?: PostDetail;
+  /** Loads the original, which has more to see */
+  isZoomed?: boolean;
   /** Gives the height */
   className?: string;
   children?: ReactNode;
@@ -33,7 +35,13 @@ interface LargePictureProps {
  * The image as large as its box. The small one shows at once and the large one comes on top, so
  * moving on never waits. If there is no large one, the original is loaded.
  */
-export function LargePicture({ post, detail, className, children }: LargePictureProps) {
+export function LargePicture({
+  post,
+  detail,
+  isZoomed = false,
+  className,
+  children,
+}: LargePictureProps) {
   const [chosen, setChosen] = useState(0);
   const files = detail?.fileList ?? [];
   const file = files[chosen];
@@ -61,6 +69,7 @@ export function LargePicture({ post, detail, className, children }: LargePicture
             title={post.title}
             small={small}
             large={[chosen === 0 ? post.largePicture : null, file?.original ?? null]}
+            detailed={isZoomed ? (file?.original ?? null) : null}
           />
         )}
         {children}
@@ -95,11 +104,14 @@ function Layers({
   title,
   small,
   large,
+  detailed,
 }: {
   title: string;
   small: string | null;
   /** The first one that can be shown */
   large: (string | null)[];
+  /** Comes on top of the others */
+  detailed: string | null;
 }) {
   const [broken, setBroken] = useState<string[]>([]);
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -114,8 +126,10 @@ function Layers({
         <img
           src={small!}
           alt={source === loaded ? '' : title}
+          draggable={false}
           onError={() => isBroken(small!)}
-          className={shown}
+          // It may be cut to another shape
+          className={cn(shown, source !== null && source === loaded && 'opacity-0')}
         />
       ) : (
         !source && (
@@ -129,10 +143,14 @@ function Layers({
           key={source}
           src={source}
           alt={source === loaded ? title : ''}
+          draggable={false}
           onLoad={() => setLoaded(source)}
           onError={() => isBroken(source)}
           className={cn(shown, source !== loaded && 'opacity-0')}
         />
+      )}
+      {usable(detailed) && detailed !== source && (
+        <img src={detailed!} alt="" draggable={false} className={shown} />
       )}
     </>
   );

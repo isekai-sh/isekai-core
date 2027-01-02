@@ -82,9 +82,9 @@ describe('runAfter', () => {
     let run = at('2027-11-06', '00:00', NEW_YORK);
     const runs = Array.from({ length: 3 }, () => (run = runAfter(rule, run, NEW_YORK)!));
     expect(runs.map((date) => formatDateTime(date, NEW_YORK, run))).toEqual([
-      'Sat 6 Nov, 01:30 EDT',
-      'Sun 7 Nov, 01:30 EDT',
-      'Mon 8 Nov, 01:30 EST',
+      'Sat 6 Nov, 01:30 GMT-4',
+      'Sun 7 Nov, 01:30 GMT-4',
+      'Mon 8 Nov, 01:30 GMT-5',
     ]);
 
     run = at('2027-03-13', '12:00', NEW_YORK);
@@ -207,23 +207,25 @@ describe('text', () => {
   it('names zones the way people do', () => {
     const winter = new Date('2027-01-01T00:00:00Z');
     const summer = new Date('2027-07-01T00:00:00Z');
-    expect(zoneName(WIB)).toBe('WIB');
-    expect(zoneName('UTC')).toBe('UTC');
-    expect(zoneName('Europe/Berlin', winter)).toBe('CET');
-    expect(zoneName('Europe/London', summer)).toBe('BST');
-    expect(zoneName(NEW_YORK, summer)).toBe('EDT');
-    expect(zoneName('Asia/Kathmandu')).toBe('Kathmandu time');
+    expect(zoneName(WIB)).toBe('GMT+7');
+    expect(zoneName('UTC')).toBe('GMT+0');
+    expect(zoneName('Europe/Berlin', winter)).toBe('GMT+1');
+    expect(zoneName('Europe/London', summer)).toBe('GMT+1');
+    expect(zoneName(NEW_YORK, summer)).toBe('GMT-4');
+    expect(zoneName('Asia/Kathmandu')).toBe('GMT+5:45');
   });
 
   it('writes dates with the zone, and the year only if it is another one', () => {
-    expect(formatDateTime(new Date('2027-01-01T11:00:00Z'), WIB, now)).toBe('Fri 1 Jan, 18:00 WIB');
+    expect(formatDateTime(new Date('2027-01-01T11:00:00Z'), WIB, now)).toBe(
+      'Fri 1 Jan, 18:00 GMT+7'
+    );
     expect(formatDateTime(new Date('2026-12-31T10:05:00Z'), WIB, now)).toBe(
-      'Thu 31 Dec 2026, 17:05 WIB'
+      'Thu 31 Dec 2026, 17:05 GMT+7'
     );
   });
 
   it('describes when a rule runs', () => {
-    expect(describeSchedule(daily('9:05', ['friday']), WIB)).toBe('Every Friday at 09:05 WIB');
+    expect(describeSchedule(daily('9:05', ['friday']), WIB)).toBe('Every Friday at 09:05 GMT+7');
     expect(describeSchedule(every(90), WIB)).toBe('Every 90 minutes');
   });
 });

@@ -5,14 +5,14 @@
 
 Isekai Core is an open-source, self-hosted workspace for managing artwork and artist workflows on DeviantArt. It brings an account's artwork catalog, publishing rules, galleries, commercial queues, and reusable metadata into one application. Optional ComfyUI generation feeds the same catalog as manual uploads.
 
-Two sentences explain the app. New images go to **Review**; what you keep is **Ready**. Ready posts go out when you schedule them or when an automation takes them, and **Coming up** shows when.
+Two sentences explain the app. New images go to **Review**; what you approve is **Ready**. Ready posts go out when you schedule them or when an automation takes them, and **Coming up** shows when.
 
 ## What you can do
 
 | Page        | What it is for                                                                                                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Home        | What needs you (failed posts, posts that may already be live, automations that cannot post, agent requests, images to review), what goes out next, and what went out in the last 24 hours.                             |
-| Review      | Judge new images in sets or one by one: keep or reject, and tag what you keep.                                                                                                                                         |
+| Home        | What needs you (failed posts, posts that may already be live, automations that cannot post, agent requests, images to review), what goes out next, how long your Ready images last, and what went out this week.       |
+| Review      | Approve or reject new images, one at a time over the whole window or many in a grid. Swipe on a phone, arrow keys on a computer, and Undo.                                                                             |
 | Posts       | Ready, Coming up, Published and Failed, with search over all of them and Trash. Schedule one post or 500, spread over days. Pause posting for an account.                                                              |
 | Automations | What posts by itself: times of the day or every few hours, for everyone or for subscribers, oldest, newest or random. A preview of what will happen, and a history of every run with the reason when nothing went out. |
 | Sales       | Put published posts up as exclusives with typed or saved prices, through the browser helper.                                                                                                                           |

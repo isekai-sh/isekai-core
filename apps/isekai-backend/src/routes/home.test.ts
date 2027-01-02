@@ -172,6 +172,7 @@ describe('GET /home', () => {
       comingUp: [item],
       lasts,
       wentOut: { total: 0, posts: [] },
+      week: expect.any(Array),
       isNew: false,
       missing: [],
     });
@@ -191,6 +192,27 @@ describe('GET /home', () => {
     };
     expect(db.deviation.count).toHaveBeenCalledWith({ where });
     expect(findPostRows).toHaveBeenCalledWith('me', expect.objectContaining({ where, take: 12 }));
+  });
+
+  it('counts each of the last 7 days by the clock of the server, today last', async () => {
+    vi.stubEnv('TZ', 'Asia/Jakarta');
+    try {
+      // One post, at 23:30 in Jakarta yesterday
+      const at = new Date('2026-12-31T16:30:00Z');
+      db.deviation.count.mockImplementation(async ({ where }) => {
+        const { gte, lt } = where.AND?.[1].publishedAt ?? {};
+        return lt && gte <= at && at < lt ? 1 : 0;
+      });
+      const { week } = await getHome();
+      expect(week).toHaveLength(7);
+      expect(week[0]).toEqual({ day: '2026-12-26', count: 0 });
+      expect(week.slice(-2)).toEqual([
+        { day: '2026-12-31', count: 1 },
+        { day: '2027-01-01', count: 0 },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('only names a silent ComfyUI that a generator needs, after 10 minutes', async () => {
@@ -218,7 +240,7 @@ describe('GET /home', () => {
     ],
     [
       'wentOut',
-      ['wentOut'],
+      ['wentOut', 'week'],
       () =>
         db.deviation.count.mockImplementation(({ where }) =>
           where.AND ? Promise.reject(new Error('x')) : Promise.resolve(180)
@@ -231,7 +253,7 @@ describe('GET /home', () => {
     expect(home[part]).toBeNull();
     expect(home.missing).toEqual(missing);
     expect(home.needsYou).toHaveLength(11);
-    expect(logFailure).toHaveBeenCalledTimes(1);
+    expect(logFailure).toHaveBeenCalledTimes(part === 'wentOut' ? 2 : 1);
   });
 
   it('shows the other things that need you if one of them cannot be loaded', async () => {

@@ -1,6 +1,6 @@
 # Connect an AI agent
 
-An agent such as Claude Code can look after your posts: find what failed, look at images and describe them, keep or reject what waits in Review, write titles and tags, schedule, and ask you to publish. It talks to your Isekai with MCP (the Model Context Protocol), within what you allow, and everything it does is listed in Isekai.
+An agent such as Claude Code can look after your posts: find what failed, look at images and describe them, approve or reject what waits in Review, write titles and tags, schedule, and ask you to publish. It talks to your Isekai with MCP (the Model Context Protocol), within what you allow, and everything it does is listed in Isekai.
 
 Until somebody creates an agent key, no agent can reach Isekai at all.
 
@@ -61,7 +61,7 @@ The list is the same for every key. A tool the key has no permission for refuses
 | `start_upload`        | Starts a new post from files on the agent's computer: up to 20 files of 50 MB.                                                                                                       | Prepare posts |
 | `finish_upload`       | Checks that the files arrived and adds the post to Ready, marked as not looked at yet.                                                                                               | Prepare posts |
 | `update_posts`        | Changes title, description, tags, folders, maturity and AI flags of unpublished posts. Posts that go out within the hour are left alone.                                             | Prepare posts |
-| `review_posts`        | Keeps or rejects images that wait in Review. Rejected ones go to Trash.                                                                                                              | Prepare posts |
+| `review_posts`        | Approves or rejects images that wait in Review. Rejected ones go to Trash.                                                                                                           | Prepare posts |
 | `organize_drafts`     | Marks Ready posts as looked at, moves them to Trash, or restores from Trash.                                                                                                         | Prepare posts |
 | `schedule_posts`      | Gives posts a time, or spreads them over a range, at least 1 hour and at most 365 days ahead. Each goes out up to 5 minutes after its time.                                          | Schedule      |
 | `unschedule_posts`    | Returns scheduled posts to Ready.                                                                                                                                                    | Schedule      |
@@ -78,7 +78,7 @@ Every key can look: posts, images, folders, automations, queues and failures of 
 
 | In Isekai         | Lets the agent                                                                                        |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
-| **Prepare posts** | Upload, edit text, tags and folders, keep or reject, move to Trash and restore.                       |
+| **Prepare posts** | Upload, edit text, tags and folders, approve or reject, move to Trash and restore.                    |
 | **Schedule**      | Schedule and unschedule posts, and put published ones up for sale.                                    |
 | **Publish now**   | Ask you to publish at once.                                                                           |
 | **Automations**   | Switch automations on and off and change their times. It cannot create, delete or otherwise edit one. |
@@ -97,7 +97,7 @@ These can also make something public, without asking you, so allow them with tha
 
 - **Schedule**: a scheduled post goes out at its time. It is at least 1 hour ahead and carries the agent's name, so you can see it in **Coming up** and unschedule it.
 - **Automations**: an automation that is switched on publishes by itself.
-- **Prepare posts**, together with automations that are on: what the agent uploads or keeps lands in Ready, and automations take from Ready, also images nobody looked at (when the others run out).
+- **Prepare posts**, together with automations that are on: what the agent uploads or approves lands in Ready, and automations take from Ready, also images nobody looked at (when the others run out).
 
 To stop everything that posts, choose **Pause posting** in Coming up. Agents have no tool for that and cannot resume. While posting is paused, nothing is published: a publish request can wait but cannot be approved, and a key that needs no approval is refused.
 

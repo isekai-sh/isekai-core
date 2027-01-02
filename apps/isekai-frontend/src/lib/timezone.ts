@@ -39,12 +39,12 @@ export function serverTimeZone(): string {
   return timeZone;
 }
 
-/** "WIB" */
+/** "GMT+7" */
 export function serverZoneName(): string {
   return zoneName(timeZone);
 }
 
-/** "Fri 1 Jan, 18:00 WIB" */
+/** "Fri 1 Jan, 18:00 GMT+7" */
 export function formatServerDateTime(date: Date | string): string {
   return formatDateTime(new Date(date), timeZone);
 }
@@ -54,7 +54,7 @@ export function formatServerDate(date: Date | string): string {
   return formatDate(new Date(date), timeZone);
 }
 
-/** "18:00 WIB" */
+/** "18:00 GMT+7" */
 export function formatServerTime(date: Date | string): string {
   return formatTime(new Date(date), timeZone);
 }

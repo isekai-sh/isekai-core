@@ -243,54 +243,16 @@ export function isOnTime(planned: Date, now: Date): boolean {
 // Text
 // ---------------------------------------------------------------------------
 
-/** Names people use that the browser and Node only know as an offset, such as GMT+7. */
-const ZONE_NAMES: Record<string, string> = {
-  'Asia/Jakarta': 'WIB',
-  'Asia/Pontianak': 'WIB',
-  'Asia/Makassar': 'WITA',
-  'Asia/Ujung_Pandang': 'WITA',
-  'Asia/Jayapura': 'WIT',
-  'Asia/Singapore': 'SGT',
-  'Asia/Kuala_Lumpur': 'MYT',
-  'Asia/Manila': 'PHT',
-  'Asia/Bangkok': 'ICT',
-  'Asia/Ho_Chi_Minh': 'ICT',
-  'Asia/Saigon': 'ICT',
-  'Asia/Hong_Kong': 'HKT',
-  'Asia/Tokyo': 'JST',
-  'Asia/Seoul': 'KST',
-  'Asia/Kolkata': 'IST',
-  'Asia/Calcutta': 'IST',
-  'Asia/Karachi': 'PKT',
-  'Asia/Dubai': 'GST',
-  'Europe/Moscow': 'MSK',
-  'Europe/Istanbul': 'TRT',
-  'Africa/Lagos': 'WAT',
-  'Africa/Nairobi': 'EAT',
-  'Africa/Johannesburg': 'SAST',
-  'America/Sao_Paulo': 'BRT',
-  'America/Argentina/Buenos_Aires': 'ART',
-};
-
-function zonePart(date: Date, timeZone: string, locale: string): string {
-  const parts = formatter(locale, { timeZone, timeZoneName: 'short' }).formatToParts(date);
-  return parts.find((part) => part.type === 'timeZoneName')?.value ?? timeZone;
-}
-
-/** What people call the zone at that time: WIB, CET or CEST. Otherwise "Kathmandu time". */
+/** How far the zone is from GMT at that time, such as GMT+7 or GMT+5:30. The same words everywhere. */
 export function zoneName(timeZone: string, date = new Date()): string {
-  if (ZONE_NAMES[timeZone]) return ZONE_NAMES[timeZone];
-  // Each English locale knows the names of its own part of the world
-  for (const locale of ['en-US', 'en-GB', 'en-AU', 'en-NZ']) {
-    const name = zonePart(date, timeZone, locale);
-    if (!/^(GMT|UTC)[+-]/.test(name)) return name;
-  }
-  return `${timeZone.split('/').at(-1)!.replaceAll('_', ' ')} time`;
+  const parts = formatter('en-US', { timeZone, timeZoneName: 'shortOffset' }).formatToParts(date);
+  const name = parts.find((part) => part.type === 'timeZoneName')?.value ?? 'GMT';
+  return name === 'GMT' ? 'GMT+0' : name;
 }
 
 const twoDigits = (value: number) => String(value).padStart(2, '0');
 
-/** "18:00 WIB" */
+/** "18:00 GMT+7" */
 export function formatTime(date: Date, timeZone: string): string {
   const { hour, minute } = toZoned(date, timeZone);
   return `${twoDigits(hour)}:${twoDigits(minute)} ${zoneName(timeZone, date)}`;
@@ -305,7 +267,7 @@ export function formatDate(date: Date, timeZone: string, now = new Date()): stri
   return year === toZoned(now, timeZone).year ? text : `${text} ${year}`;
 }
 
-/** "Fri 1 Jan, 18:00 WIB" */
+/** "Fri 1 Jan, 18:00 GMT+7" */
 export function formatDateTime(date: Date, timeZone: string, now = new Date()): string {
   return `${formatDate(date, timeZone, now)}, ${formatTime(date, timeZone)}`;
 }
@@ -328,7 +290,7 @@ function describeInterval(minutes: number): string {
   return plural(minutes, 'minute');
 }
 
-/** When a rule runs: "Every Friday at 11:00 WIB" */
+/** When a rule runs: "Every Friday at 11:00 GMT+7" */
 export function describeSchedule(rule: ScheduleRule, timeZone: string, now = new Date()): string {
   const zone = zoneName(timeZone, now);
   const days = describeDays(rule);

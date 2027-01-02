@@ -24,21 +24,29 @@ import { TagField } from '@/components/fields/TagField';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { ListSkeleton } from '@/components/shared/ListSkeleton';
 import type { MenuItem } from '@/components/shared/MoreMenu';
-import { PageHeader } from '@/components/shared/PageHeader';
+import { PageHeader, useWindowTitle } from '@/components/shared/PageHeader';
 import { RefusedList } from '@/components/shared/RefusedList';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { useCounts } from '@/hooks/useCounts';
 import { usePostFromUrl } from '@/hooks/usePostFromUrl';
 import { cn } from '@/lib/utils';
+import { useFullPage } from '@/stores/frame';
 import { useAccount } from '@/stores/session';
 import { Key } from './Key';
 import { KeysWindow } from './KeysWindow';
 import { LookCloser } from './LookCloser';
 import type { QueueKind } from './waiting-images';
 import { pageKey, TILE } from './review-keys';
-import { extendMark, focusOn, goOn, neighbour, toggleMark } from './review-set';
+import { extendMark, focusOn, neighbour, toggleMark } from './review-set';
 import { ReviewGrid } from './ReviewGrid';
-import { ReviewOne } from './ReviewOne';
+import { ReviewStage } from './ReviewStage';
 import type { ReviewTextHandle } from './ReviewText';
 import { IDLE_MS, useReview, type Review } from './useReview';
 
@@ -81,23 +89,22 @@ export default function ReviewPage() {
 
 const NO_REASONS: ReadonlyMap<string, string> = new Map();
 
-const isPhone = () => window.matchMedia('(max-width: 767px)').matches;
-
 function ReviewOf({ kind }: { kind: QueueKind }) {
   const [params, setParams] = useSearchParams();
-  const [lastView, setLastView] = useStored<View | null>('review-view', null);
+  const [lastView, setLastView] = useStored<View>('review-look', 'one');
   const asked = params.get('view');
-  const view: View =
-    asked === 'one' || asked === 'grid' ? asked : (lastView ?? (isPhone() ? 'one' : 'grid'));
+  const view: View = asked === 'one' || asked === 'grid' ? asked : lastView;
   const [storedTags, setTags] = useStored<string[]>('tag-what-i-keep', []);
   const tags = useMemo(() => cleanTags(storedTags), [storedTags]);
 
-  const review = useReview(kind, tags, view);
+  const review = useReview(kind, tags);
   const { set, shown, focused, ahead, fresh, queue, change } = review;
   const { data: counts } = useCounts();
   const { openPost } = usePostFromUrl(set.ids);
   const [isLooking, setLooking] = useState(false);
   const [isShowingKeys, setShowingKeys] = useState(false);
+  const [isEditing, setEditing] = useState(false);
+  const [isTagging, setTagging] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   const text = useRef<ReviewTextHandle>(null);
 
@@ -113,7 +120,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
     );
   };
 
-  /** What was typed is part of what is kept. A text that cannot be saved keeps the image here. */
+  /** What was typed is part of what is approved. A text that cannot be saved keeps the image here. */
   const keepOne = async (id: string) => {
     if (text.current && !(await text.current.save())) return;
     await review.keep(id);
@@ -130,35 +137,42 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
   const step = (key: string): number | null => {
     if (key === 'ArrowLeft') return -1;
     if (key === 'ArrowRight') return 1;
-    if (view === 'one') return null;
     return key === 'ArrowUp' ? -columns() : key === 'ArrowDown' ? columns() : null;
   };
   const onKey = (event: KeyboardEvent) => {
     const key = pageKey(event);
     const id = set.focus;
     if (key === null) return;
-    const places = step(key);
+    const places = view === 'grid' ? step(key) : null;
     const actions: Record<string, (() => void) | undefined> = {
       '?': () => setShowingKeys(true),
       z: () => void review.undo(),
+      g: () => showView(view === 'grid' ? 'one' : 'grid'),
       ...(id && {
-        k: () => void keepOne(id),
-        s: () => review.skip([id]),
-        x: view === 'grid' ? () => change((now) => toggleMark(now, id)) : () => void rejectOne(id),
-        ...(view === 'grid' && {
-          ' ': () => setLooking(true),
-          Enter: () => void review.settle(),
-        }),
+        a: () => void keepOne(id),
+        ...(view === 'grid'
+          ? {
+              x: () => change((now) => toggleMark(now, id)),
+              ' ': () => setLooking(true),
+              Enter: () => void review.settle(),
+            }
+          : {
+              // The same directions as a swipe
+              ArrowRight: () => void keepOne(id),
+              ArrowLeft: () => void rejectOne(id),
+              x: () => void rejectOne(id),
+              e: () => setEditing(!isEditing),
+              ...(isEditing && { Escape: () => setEditing(false) }),
+            }),
       }),
     };
     if (places !== null && id) {
       event.preventDefault();
       byKey.current = true;
-      change((now, rows) => {
-        if (view === 'one' && places === 1) return goOn(now, rows);
+      change((now) => {
         const next = neighbour(now, places);
         if (!next) return now;
-        return event.shiftKey && view === 'grid' ? extendMark(now, next) : focusOn(now, next);
+        return event.shiftKey ? extendMark(now, next) : focusOn(now, next);
       });
       return;
     }
@@ -185,15 +199,15 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
 
   // Other images start at the top, wherever the button was
   const top = useRef<HTMLDivElement>(null);
-  const before = useRef<{ ids: string[]; focus: string | null }>({ ids: [], focus: null });
+  const before = useRef<string[]>([]);
   useLayoutEffect(() => {
-    const { ids, focus } = before.current;
-    before.current = { ids: set.ids, focus: set.focus };
-    const isOther = view === 'one' ? focus !== set.focus : !set.ids.some((id) => ids.includes(id));
+    const ids = before.current;
+    before.current = set.ids;
+    const isOther = !set.ids.some((id) => ids.includes(id));
     if (isOther && (top.current?.getBoundingClientRect().top ?? 0) < 0) {
       top.current?.scrollIntoView();
     }
-  }, [set.ids, set.focus, view]);
+  }, [set.ids]);
 
   // --- New images move to the front while nobody is doing anything
   const lastInput = useRef(Date.now());
@@ -267,9 +281,14 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
             },
           ]
         : []),
+    ...(view === 'one' ? [{ label: 'Tag what I approve', onClick: () => setTagging(true) }] : []),
     { label: 'Keys', onClick: () => setShowingKeys(true) },
   ];
   const title = kind === 'review' ? 'Review' : 'Not looked at yet';
+  useWindowTitle(title);
+  // Also while the first ones load, so that nothing jumps when they are there
+  const isStage = view === 'one' && (queue ? shown.length > 0 : !review.error);
+  useFullPage(isStage);
   const header = (
     <PageHeader
       title={title}
@@ -289,6 +308,50 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
       more={more}
     />
   );
+
+  if (isStage) {
+    const undo = review.canUndo ? () => void review.undo() : null;
+    return (
+      <>
+        <ReviewStage
+          post={focused}
+          next={focused ? [...shown.slice(shown.indexOf(focused) + 1), ...ahead].slice(0, 3) : []}
+          title={title}
+          total={queue?.total ?? 0}
+          fresh={fresh.length}
+          onShowNew={() => review.showNew(false)}
+          reason={focused ? reasons.get(focused.id) : undefined}
+          tags={tags}
+          message={review.message}
+          notice={
+            (review.refused.some(({ id }) => !set.ids.includes(id)) || review.isError) && (
+              <>
+                <RefusedList
+                  refused={review.refused.filter(({ id }) => !set.ids.includes(id))}
+                  onClose={review.clearRefused}
+                />
+                {review.isError && <NotChecked />}
+              </>
+            )
+          }
+          more={more}
+          onApprove={() => focused && keepOne(focused.id)}
+          onReject={() => focused && rejectOne(focused.id)}
+          onUndo={undo}
+          onGrid={() => showView('grid')}
+          isEditing={isEditing}
+          onEdit={setEditing}
+          textHandle={text}
+          onSaved={review.update}
+          onOpen={() => focused && openPost(focused.id)}
+        />
+        {isTagging && (
+          <TagWindow tags={storedTags} onTags={setTags} onClose={() => setTagging(false)} />
+        )}
+        {isShowingKeys && <KeysWindow onClose={() => setShowingKeys(false)} />}
+      </>
+    );
+  }
 
   if (!queue) {
     return (
@@ -317,7 +380,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
       {kind === 'unchecked' && (
         <p className="-mt-2 mb-3 text-sm text-muted-foreground">
           These are Ready, but nobody has looked at them. Automations use them when the others run
-          out. Keep marks them as looked at.
+          out. Approve marks them as looked at.
         </p>
       )}
       {!isEmpty && <Controls view={view} onView={showView} tags={storedTags} onTags={setTags} />}
@@ -326,11 +389,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
         refused={review.refused.filter(({ id }) => !shownIds.has(id))}
         onClose={review.clearRefused}
       />
-      {review.isError && (
-        <p role="status" className="mb-3 text-sm text-amber-300">
-          New images could not be checked. This is tried again by itself.
-        </p>
-      )}
+      {review.isError && <NotChecked />}
       {commonReason && view === 'grid' && !isEmpty && (
         <p role="alert" className="mb-3 text-sm text-danger">
           {reasons.size} images were not changed: {commonReason}
@@ -346,7 +405,7 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
             <UndoButton review={review} isShort={false} />
           </div>
         </>
-      ) : view === 'grid' ? (
+      ) : (
         <ReviewGrid
           ref={grid}
           shown={shown}
@@ -356,33 +415,11 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
           onMark={mark}
           onLook={look}
         />
-      ) : (
-        focused && (
-          <ReviewOne
-            post={focused}
-            next={[...shown.slice(shown.indexOf(focused) + 1), ...ahead].slice(0, 3)}
-            isMarked={set.marked.has(focused.id)}
-            reason={reasons.get(focused.id)}
-            textHandle={text}
-            onSaved={review.update}
-            onOpen={() => openPost(focused.id)}
-          />
-        )
       )}
 
       {!isEmpty && (
         <ActionBar>
-          {view === 'grid' ? (
-            <SetActions review={review} />
-          ) : (
-            focused && (
-              <OneActions
-                review={review}
-                onKeep={() => void keepOne(focused.id)}
-                onReject={() => void rejectOne(focused.id)}
-              />
-            )
-          )}
+          <SetActions review={review} />
         </ActionBar>
       )}
 
@@ -404,6 +441,36 @@ function ReviewOf({ kind }: { kind: QueueKind }) {
     const next = neighbour(set, places);
     return next ? () => change((now) => focusOn(now, next)) : null;
   }
+}
+
+const NotChecked = () => (
+  <p role="status" className="mb-3 text-sm text-warning">
+    New images could not be checked. This is tried again by itself.
+  </p>
+);
+
+function TagWindow({
+  tags,
+  onTags,
+  onClose,
+}: {
+  tags: string[];
+  onTags(tags: string[]): void;
+  onClose(): void;
+}) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Tag what I approve</DialogTitle>
+          <DialogDescription>
+            Every image you approve gets these tags, until you remove them here.
+          </DialogDescription>
+        </DialogHeader>
+        <TagField value={tags} onChange={onTags} suggestSaved />
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /** How to look, and what to tag */
@@ -443,7 +510,7 @@ function Controls({
         aria-expanded={isTagging}
         onClick={() => setTagging(!isTagging)}
       >
-        {tags.length > 0 ? `Tagging: ${tags.length}` : 'Tag what I keep'}
+        {tags.length > 0 ? `Tagging: ${tags.length}` : 'Tag what I approve'}
       </Button>
       <div
         className={cn(
@@ -451,7 +518,7 @@ function Controls({
           isTagging ? 'flex' : 'hidden'
         )}
       >
-        <span className="hidden text-sm text-muted-foreground lg:inline">Tag what I keep:</span>
+        <span className="hidden text-sm text-muted-foreground lg:inline">Tag what I approve:</span>
         <TagField value={tags} onChange={onTags} suggestSaved />
       </div>
     </div>
@@ -502,11 +569,11 @@ function SetActions({ review }: { review: Review }) {
   const label =
     marked === 0
       ? kept === 1
-        ? 'Keep it'
-        : `Keep all ${kept}`
+        ? 'Approve it'
+        : `Approve all ${kept}`
       : kept === 0
         ? `Reject all ${marked}`
-        : `Keep ${kept}, reject ${marked}`;
+        : `Approve ${kept}, reject ${marked}`;
   return (
     <>
       <div className="mr-auto min-w-0">
@@ -525,17 +592,14 @@ function SetActions({ review }: { review: Review }) {
             <>
               <span className="lg:hidden">Tap what to reject</span>
               <span className="hidden lg:inline">
-                Click what you do not want, then keep the rest. <Key>X</Key> marks, <Key>Space</Key>{' '}
-                looks closer.
+                Click what you do not want, then approve the rest. <Key>X</Key> marks,{' '}
+                <Key>Space</Key> looks closer.
               </span>
             </>
           )}
         </p>
       </div>
       <UndoButton review={review} />
-      <Button variant="outline" className="h-11 lg:h-9" onClick={() => review.skip(set.ids)}>
-        Skip these
-      </Button>
       <Button className="h-11 lg:h-9" onClick={() => void review.settle()}>
         {label} <Key>Enter</Key>
       </Button>
@@ -543,47 +607,8 @@ function SetActions({ review }: { review: Review }) {
   );
 }
 
-function OneActions({
-  review,
-  onKeep,
-  onReject,
-}: {
-  review: Review;
-  onKeep(): void;
-  onReject(): void;
-}) {
-  const { set } = review;
-  const size = 'h-12 flex-1 px-2 lg:h-10 lg:w-32 lg:flex-none';
-  return (
-    <div className="flex w-full items-center justify-center gap-2 lg:grid lg:grid-cols-[1fr_auto_1fr]">
-      <p aria-live="polite" className="sr-only text-sm text-muted-foreground lg:not-sr-only">
-        {review.message}
-      </p>
-      <div className="contents lg:flex lg:gap-2">
-        <Button variant="outline" className={size} onClick={onReject}>
-          Reject <Key>X</Key>
-        </Button>
-        <Button
-          variant="outline"
-          className={size}
-          onClick={() => set.focus && review.skip([set.focus])}
-        >
-          Skip <Key>S</Key>
-        </Button>
-        <Button className={size} onClick={onKeep}>
-          Keep <Key>K</Key>
-        </Button>
-      </div>
-      <UndoButton
-        review={review}
-        className="order-first h-12 lg:order-none lg:h-10 lg:justify-self-end"
-      />
-    </div>
-  );
-}
-
 function Nothing({ kind, review }: { kind: QueueKind; review: Review }) {
-  const { queue, set, isLoadingMore, loadMoreError, loadMore } = review;
+  const { queue, isLoadingMore, loadMoreError, loadMore } = review;
   const open = useAddImages((state) => state.open);
   if (loadMoreError) {
     return (
@@ -595,15 +620,6 @@ function Nothing({ kind, review }: { kind: QueueKind; review: Review }) {
     );
   }
   if (isLoadingMore || queue?.next) return <ListSkeleton kind="grid" count={24} />;
-  if (set.skipped.size > 0) {
-    return (
-      <EmptyState
-        title={`You skipped ${set.skipped.size}.`}
-        text="You have seen everything else."
-        action={<Button onClick={review.lookAgain}>Look again</Button>}
-      />
-    );
-  }
   if (kind === 'unchecked') {
     return (
       <EmptyState

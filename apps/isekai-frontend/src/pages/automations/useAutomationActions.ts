@@ -24,7 +24,7 @@ export function showAutomation(client: QueryClient, row: AutomationRow): void {
   void refreshPosts(client);
 }
 
-/** "on. Next: Fri 1 Jan, 20:30 WIB", or why it will not post. */
+/** "on. Next: Fri 1 Jan, 20:30 GMT+7", or why it will not post. */
 export function stateText(row: AutomationRow): string {
   if (!row.on) return 'off';
   if (row.block) return `on. ${row.block.text}`;

@@ -80,7 +80,7 @@ describe('AutomationsPage', () => {
     await waitFor(() => expect(old.getByRole('switch')).toBeChecked());
     expect(writes()).toMatchObject([{ url: '/automations/mira-a3/state', body: { on: true } }]);
     expect(data.automations[2].on).toBe(true);
-    await said(/^Old set is on\. Next: .* WIB$/);
+    await said(/^Old set is on\. Next: .* GMT\+7$/);
   });
 
   it('turns off with a way back, and the row stays where it is', async () => {

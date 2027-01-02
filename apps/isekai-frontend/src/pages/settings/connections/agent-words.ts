@@ -22,7 +22,7 @@ export const PERMISSIONS: { value: AgentPermission; name: string; text: string }
   {
     value: 'edit',
     name: 'Prepare posts',
-    text: 'Upload images, change titles, tags and folders, keep or reject. It can never delete for good.',
+    text: 'Upload images, change titles, tags and folders, approve or reject. It can never delete for good.',
   },
   {
     value: 'schedule',

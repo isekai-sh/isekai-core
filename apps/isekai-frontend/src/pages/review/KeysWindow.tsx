@@ -24,14 +24,18 @@ import {
 } from '@/components/ui/dialog';
 
 const KEYS: [string, string][] = [
-  ['Arrows', 'Move to another image'],
-  ['X', 'Grid: mark to reject, or unmark. One by one: reject'],
-  ['K', 'Keep this image'],
-  ['S', 'Skip this image for now'],
+  ['→ or A', 'Approve this image'],
+  ['← or X', 'Reject this image'],
+  ['Z', 'Undo the last decision'],
+  ['E', 'Show or hide title, tags and description'],
+  ['G', 'Change between one image and the grid'],
+  ['[', 'Show or hide the names in the menu'],
+  ['Arrows', 'Grid: move to another image'],
+  ['X', 'Grid: mark to reject, or unmark'],
+  ['A', 'Grid: approve this image'],
   ['Space', 'Grid: look closer'],
   ['Shift + arrows', 'Grid: mark everything on the way'],
-  ['Enter', 'Grid: keep and reject the whole set'],
-  ['Z', 'Undo the last decision'],
+  ['Enter', 'Grid: approve and reject the whole set'],
   ['?', 'Show these keys'],
 ];
 

@@ -21,7 +21,7 @@ import { formatServerDateTime, serverTimeZone, toInputValues } from '@/lib/timez
 
 interface TimeTextProps {
   at: string;
-  /** `day`: Today 19:30. `clock`: 19:30. `full`: Fri 1 Jan, 19:30 WIB. */
+  /** `day`: Today 19:30. `clock`: 19:30. `full`: Fri 1 Jan, 19:30 GMT+7. */
   form?: 'day' | 'clock' | 'full';
   /** Minutes */
   lateByUpTo?: number;

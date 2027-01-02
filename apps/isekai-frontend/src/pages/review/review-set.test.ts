@@ -19,16 +19,13 @@ import { describe, expect, it } from 'vitest';
 import { aPost, inMinutes } from '@/fixtures/rows';
 import {
   arrived,
-  asGrid,
   bringBack,
   EMPTY_SET,
   extendMark,
   fill,
   focusOn,
-  goOn,
   SET_SIZE,
   showArrived,
-  skip,
   toggleMark,
 } from './review-set';
 
@@ -61,10 +58,6 @@ describe('a set', () => {
     expect(fill('review', five, without(last, '1')).focus).toBe('2');
   });
 
-  it('goes to the newly filled place when the last place of a full set is skipped', () => {
-    expect(fill('review', skip(focusOn(set, '77'), ['77']), rows).focus).toBe('76');
-  });
-
   it('adds new images at its end while it has room', () => {
     const few = fill('review', EMPTY_SET, range(5, 1));
     expect(fill('review', few, range(6, 1)).ids).toEqual(['5', '4', '3', '2', '1', '6']);
@@ -94,14 +87,6 @@ describe('a set', () => {
     const clicked = toggleMark(toggleMark(set, '98'), '95', true);
     expect([...clicked.marked]).toEqual(['98', '97', '96', '95']);
     expect([...extendMark(focusOn(set, '98'), '97').marked]).toEqual(['98', '97']);
-  });
-
-  it('goes on past its end in One by one, and is cut to size for the grid', () => {
-    let one = focusOn(set, '77');
-    one = goOn(one, rows);
-    expect(one.focus).toBe('76');
-    expect(asGrid(one).ids).toEqual(['76']);
-    expect(fill('review', asGrid(one), rows).ids).toHaveLength(SET_SIZE);
   });
 
   it('shows refused images first', () => {

@@ -25,8 +25,6 @@ export interface ReviewSet {
   ids: string[];
   /** To reject when the set is settled */
   marked: ReadonlySet<string>;
-  /** Left for later in this pass */
-  skipped: ReadonlySet<string>;
   /** Where the keys act */
   focus: string | null;
   /** The person has moved or marked something, so the focused image must stay where it is. */
@@ -38,7 +36,6 @@ export interface ReviewSet {
 export const EMPTY_SET: ReviewSet = {
   ids: [],
   marked: new Set(),
-  skipped: new Set(),
   focus: null,
   isTouched: false,
   newest: '',
@@ -47,15 +44,14 @@ export const EMPTY_SET: ReviewSet = {
 const isSame = (a: ReviewSet, b: ReviewSet) =>
   a.ids.join() === b.ids.join() &&
   [...a.marked].join() === [...b.marked].join() &&
-  a.skipped.size === b.skipped.size &&
   a.focus === b.focus &&
   a.isTouched === b.isTouched &&
   a.newest === b.newest;
 
-/** Images that are neither shown nor skipped. */
+/** Images that are not shown yet. */
 export function waiting(set: ReviewSet, rows: PostRow[]): PostRow[] {
   const shown = new Set(set.ids);
-  return rows.filter(({ id }) => !shown.has(id) && !set.skipped.has(id));
+  return rows.filter(({ id }) => !shown.has(id));
 }
 
 /** Those that arrived while this set was on the screen. */
@@ -68,12 +64,8 @@ export const arrived = (kind: QueueKind, set: ReviewSet, rows: PostRow[]): PostR
  */
 export function fill(kind: QueueKind, set: ReviewSet, rows: PostRow[]): ReviewSet {
   const listed = new Set(rows.map(({ id }) => id));
-  const skipped = new Set([...set.skipped].filter((id) => listed.has(id)));
-  const left = set.ids.filter((id) => listed.has(id) && !skipped.has(id));
-  const more = waiting({ ...set, ids: left, skipped }, rows).slice(
-    0,
-    Math.max(0, SET_SIZE - left.length)
-  );
+  const left = set.ids.filter((id) => listed.has(id));
+  const more = waiting({ ...set, ids: left }, rows).slice(0, Math.max(0, SET_SIZE - left.length));
   const ids = [...left, ...more.map(({ id }) => id)];
 
   let focus = set.focus;
@@ -84,7 +76,6 @@ export function fill(kind: QueueKind, set: ReviewSet, rows: PostRow[]): ReviewSe
   }
   const next: ReviewSet = {
     ids,
-    skipped,
     focus,
     marked: new Set([...set.marked].filter((id) => ids.includes(id))),
     isTouched: left.length > 0 && set.isTouched,
@@ -125,28 +116,6 @@ export function neighbour({ ids, focus }: ReviewSet, step: number): string | nul
   const index = ids.indexOf(focus ?? '') + step;
   return ids[index] ?? null;
 }
-
-/** One by one: goes on past the end of the set. */
-export function goOn(set: ReviewSet, rows: PostRow[]): ReviewSet {
-  const next = neighbour(set, 1);
-  if (next) return focusOn(set, next);
-  const row = waiting(set, rows).at(0);
-  return row ? focusOn({ ...set, ids: [...set.ids, row.id] }, row.id) : set;
-}
-
-/** The part of a set that grew in One by one that fits on the grid, with the focused image. */
-export function asGrid(set: ReviewSet): ReviewSet {
-  if (set.ids.length <= SET_SIZE) return set;
-  const page = Math.floor(Math.max(0, set.ids.indexOf(set.focus ?? '')) / SET_SIZE);
-  return { ...set, ids: set.ids.slice(page * SET_SIZE, (page + 1) * SET_SIZE) };
-}
-
-export const skip = (set: ReviewSet, ids: string[]): ReviewSet => ({
-  ...set,
-  skipped: new Set([...set.skipped, ...ids]),
-});
-
-export const lookAgain = (set: ReviewSet): ReviewSet => ({ ...set, skipped: new Set() });
 
 /**
  * Puts what arrived in front. Marked images stay.

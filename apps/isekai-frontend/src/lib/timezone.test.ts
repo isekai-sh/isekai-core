@@ -34,10 +34,10 @@ describe('server time, in a browser in another zone', () => {
   it('is what times are shown in', () => {
     expect(new Date().getTimezoneOffset()).not.toBe(-420);
     const time = `${new Date().getFullYear()}-06-01T17:30:00Z`;
-    expect(formatServerDateTime(time)).toMatch(/^[A-Z][a-z]{2} 2 Jun, 00:30 WIB$/);
+    expect(formatServerDateTime(time)).toMatch(/^[A-Z][a-z]{2} 2 Jun, 00:30 GMT\+7$/);
     expect(formatServerDate(time)).toMatch(/ 2 Jun$/);
-    expect(formatServerTime(time)).toBe('00:30 WIB');
-    expect(serverZoneName()).toBe('WIB');
+    expect(formatServerTime(time)).toBe('00:30 GMT+7');
+    expect(serverZoneName()).toBe('GMT+7');
   });
 
   it('is what times are entered in', () => {

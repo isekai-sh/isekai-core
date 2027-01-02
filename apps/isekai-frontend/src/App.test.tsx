@@ -356,7 +356,7 @@ describe('the frame', () => {
   it('shows one banner: the pause', async () => {
     fake.use('paused');
     const user = await open('/@mira/review');
-    expect(await screen.findByText(/^Posting is paused until .* WIB\.$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Posting is paused until .* GMT\+7\.$/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Resume now' }));
     await user.click(await screen.findByRole('button', { name: 'Resume posting' }));

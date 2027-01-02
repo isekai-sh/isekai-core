@@ -32,7 +32,7 @@ const wib = (day: number, time: string) =>
 describe('ScheduleWindow', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(FIXTURE_NOW); // Fri 1 Jan, 18:00 WIB
+    vi.setSystemTime(FIXTURE_NOW); // Fri 1 Jan, 18:00 GMT+7
   });
   afterEach(closePosts);
 
@@ -78,13 +78,13 @@ describe('ScheduleWindow', () => {
 
   it('keeps the exact typed minute, in server time in any browser (FL1)', async () => {
     const { user, sent, onClose } = open(1);
-    expect(screen.getByRole('dialog')).toHaveTextContent('Times in WIB');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Times in GMT+7');
     await type(user, time(), '1937');
     expect(sent()).toEqual([]);
     await user.click(submit());
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(sent()).toEqual([[{ id: 'p0', at: wib(1, '19:37') }]]);
-    expect(await screen.findByText('Post 0 goes out Fri 1 Jan, 19:37 WIB')).toBeInTheDocument();
+    expect(await screen.findByText('Post 0 goes out Fri 1 Jan, 19:37 GMT+7')).toBeInTheDocument();
   });
 
   it('takes the day from the calendar, also past midnight UTC', async () => {

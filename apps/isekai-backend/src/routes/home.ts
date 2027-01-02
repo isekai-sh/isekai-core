@@ -17,6 +17,8 @@
 
 import { Router } from 'express';
 import type { Home, HomePart } from '@isekai/shared/api';
+import { serverTimeZone } from '@isekai/shared/env';
+import { startOfDay, toZoned } from '@isekai/shared/schedule';
 import { logFailure } from '@isekai/shared/service';
 import { prisma } from '../db/index.js';
 import { nextComingItems } from '../lib/forecast.js';
@@ -26,6 +28,7 @@ import { findPostRows, tabWhere } from '../lib/post-row.js';
 const DAY_MS = 24 * 60 * 60_000;
 const COMING_UP = 5;
 const WENT_OUT = 12;
+const WEEK = 7;
 
 async function wentOut(userId: string): Promise<Home['wentOut']> {
   const where = {
@@ -40,6 +43,26 @@ async function wentOut(userId: string): Promise<Home['wentOut']> {
     }),
   ]);
   return { total, posts };
+}
+
+/** Today and the 6 days before it, in server time. */
+async function week(userId: string): Promise<Home['week']> {
+  const now = new Date();
+  const timeZone = serverTimeZone();
+  return Promise.all(
+    Array.from({ length: WEEK }, async (_, index) => {
+      const from = startOfDay(now, timeZone, index + 1 - WEEK);
+      const to = startOfDay(now, timeZone, index + 2 - WEEK);
+      const { year, month, day } = toZoned(from, timeZone);
+      const count = await prisma.deviation.count({
+        where: { AND: [tabWhere(userId, 'published'), { publishedAt: { gte: from, lt: to } }] },
+      });
+      return {
+        day: [year, month, day].map((part) => String(part).padStart(2, '0')).join('-'),
+        count,
+      };
+    })
+  );
 }
 
 async function hasPosts(userId: string): Promise<boolean> {
@@ -62,10 +85,11 @@ router.get('/', async (req, res) => {
     }
   };
 
-  const [needs, next, out, anyPost] = await Promise.all([
+  const [needs, next, out, days, anyPost] = await Promise.all([
     load(['needsYou'], needsYou(userId)),
     load(['comingUp', 'lasts'], nextComingItems(userId, COMING_UP)),
     load(['wentOut'], wentOut(userId)),
+    load(['week'], week(userId)),
     load([], hasPosts(userId)),
   ]);
   if (needs && !needs.isComplete) missing.push('needsYou');
@@ -75,6 +99,7 @@ router.get('/', async (req, res) => {
     comingUp: next?.items ?? null,
     lasts: next?.lasts ?? null,
     wentOut: out,
+    week: days,
     isNew: anyPost === false,
     missing,
   } satisfies Home);

@@ -40,7 +40,7 @@ export type NeedsYou =
   | { type: 'review'; count: number };
 
 /** The parts of Home that are loaded by themselves. */
-export type HomePart = 'needsYou' | 'comingUp' | 'lasts' | 'wentOut';
+export type HomePart = 'needsYou' | 'comingUp' | 'lasts' | 'wentOut' | 'week';
 
 /** GET /home. A part that failed is null (`needsYou`: what did load) and named in `missing`. */
 export interface Home {
@@ -52,6 +52,8 @@ export interface Home {
   lasts: Lasts | null;
   /** In the last 24 hours, with at most 12 posts */
   wentOut: { total: number; posts: PostRow[] } | null;
+  /** What went out on each of the last 7 days of the server, today last */
+  week: { day: string; count: number }[] | null;
   /** No post was ever added */
   isNew: boolean;
   missing: HomePart[];

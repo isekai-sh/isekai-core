@@ -263,7 +263,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
       });
       await setArtist({ helperLastSeenAt: new Date('2026-12-25T04:00:00Z') });
       expect((await reasons()).waits).toBe(
-        'Your browser helper was last seen Fri 25 Dec 2026, 11:00 WIB.'
+        'Your browser helper was last seen Fri 25 Dec 2026, 11:00 GMT+7.'
       );
       await setArtist({ helperLastSeenAt: null });
       expect((await reasons()).waits).toBe('Your browser helper has never connected.');
@@ -410,7 +410,7 @@ describe.skipIf(!databaseUrl)('the engine in the API', { timeout: 30_000 }, () =
       await pause.pausePosting('artist', time(2, '09:00'));
       expect(await status('daily')).toMatchObject({
         nextAt: time(2, '10:30').toISOString(),
-        block: { reason: 'paused', text: 'Posting is paused until Sat 2 Jan, 09:00 WIB' },
+        block: { reason: 'paused', text: 'Posting is paused until Sat 2 Jan, 09:00 GMT+7' },
       });
       // Somebody chose the pause, so it is no problem by itself
       expect(await forecast.countBlockedAutomations('artist')).toBe(1);

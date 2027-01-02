@@ -180,6 +180,13 @@ export const homeRoutes: Routes = {
       comingUp: comingUp(data, null, 14, now).items.slice(0, 5),
       lasts: lastsOf(data, now),
       wentOut: { total: wentOut.length, posts: wentOut.slice(0, 12).map(toRow) },
+      week: Array.from({ length: 7 }, (_, index) => {
+        const day = dayOf(new Date(inDays(index - 6, now)));
+        const went = data.posts.filter(
+          ({ state, publishedAt }) => state === 'published' && dayOf(new Date(publishedAt!)) === day
+        );
+        return { day, count: went.length };
+      }),
       isNew: world.scenario === 'new' && data.posts.length === 0,
       missing: [],
     };

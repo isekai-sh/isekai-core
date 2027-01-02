@@ -15,12 +15,14 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import {
   Folder,
   Home,
   Images,
   ListChecks,
+  PanelLeftClose,
+  PanelLeftOpen,
   Repeat,
   Settings,
   Sparkles,
@@ -39,10 +41,11 @@ import { PauseBanner } from '@/components/shared/PauseBanner';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { useIsWide } from '@/hooks/use-mobile';
 import { useCounts } from '@/hooks/useCounts';
-import { accountColor } from '@/lib/account-color';
+import { isPlainKey } from '@/lib/keyboard';
 import { serverZoneName } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
-import { useAccount, useSessionStore } from '@/stores/session';
+import { useFrame } from '@/stores/frame';
+import { useAccount } from '@/stores/session';
 import { AccountSwitcher } from './AccountSwitcher';
 import { OfflineBanner, useIsServerAway } from './OfflineBanner';
 import { useScrollMemory } from './useScrollMemory';
@@ -90,8 +93,8 @@ function useBadges(): Record<string, Badge | undefined> {
 
 /** Around every page: menu, account, banner, and the windows that any page can open. */
 export function Frame() {
-  const { id, needsReconnect } = useAccount();
-  const accounts = useSessionStore((state) => state.accounts);
+  const { needsReconnect } = useAccount();
+  const isFull = useFrame((state) => state.isFull);
   const isWide = useIsWide();
   const badges = useBadges();
   const isServerAway = useIsServerAway();
@@ -111,16 +114,17 @@ export function Frame() {
       >
         Skip the menu
       </a>
-      {/* Whose pages these are, also at a glance */}
-      <div
-        aria-hidden="true"
-        className="fixed inset-x-0 top-0 z-40 h-[3px]"
-        style={{ backgroundColor: accountColor(id, accounts) }}
-      />
       {isWide && <Sidebar badges={badges} />}
 
-      <div className="min-w-0 flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-8">
-        <header className="sticky top-0 z-30 border-b bg-background pt-[3px]">
+      <div
+        className={cn(
+          'min-w-0 flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))]',
+          isFull
+            ? 'flex h-dvh flex-col pb-[calc(4rem+env(safe-area-inset-bottom)+var(--upload-bar,0px))] lg:pb-[var(--upload-bar,0px)]'
+            : 'lg:pb-8'
+        )}
+      >
+        <header className={cn('sticky top-0 z-30 border-b bg-background', isFull && 'hidden')}>
           <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-2 px-4 lg:px-6">
             {!isWide && (
               <AccountSwitcher compact>
@@ -133,7 +137,7 @@ export function Frame() {
                   </DropdownMenuItem>
                 ))}
                 <p className="px-2 py-1.5 text-second text-muted-foreground">
-                  All times are {serverZoneName()}
+                  Server time: {serverZoneName()}
                 </p>
               </AccountSwitcher>
             )}
@@ -142,7 +146,11 @@ export function Frame() {
           </div>
         </header>
         {isServerAway ? <OfflineBanner /> : needsReconnect ? <AuthHealthBanner /> : <PauseBanner />}
-        <main id="page" tabIndex={-1} className="mx-auto max-w-[1200px] px-4 py-4 lg:px-6">
+        <main
+          id="page"
+          tabIndex={-1}
+          className={isFull ? 'min-h-0 flex-1' : 'mx-auto max-w-[1200px] px-4 py-4 lg:px-6'}
+        >
           <HeaderSlot.Provider value={slot}>
             <PageErrorBoundary>
               <Suspense fallback={<ListSkeleton kind="rows" />}>
@@ -162,14 +170,28 @@ export function Frame() {
 }
 
 function Sidebar({ badges }: { badges: ReturnType<typeof useBadges> }) {
+  const isSmall = useFrame((state) => state.isMenuSmall);
+  const toggle = useFrame((state) => state.toggleMenu);
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => {
+      if (isPlainKey(event, '[') && !document.querySelector('[role="dialog"]')) toggle();
+    };
+    window.addEventListener('keydown', listen);
+    return () => window.removeEventListener('keydown', listen);
+  }, [toggle]);
+  const Toggle = isSmall ? PanelLeftOpen : PanelLeftClose;
+  const toggleName = isSmall ? 'Show the whole menu' : 'Show only icons';
+  const zone = `Server time: ${serverZoneName()}`;
   const entry = ({ to, label, icon: Icon }: Entry) => (
     <NavLink
       key={to}
       to={to}
       end={to === '/'}
+      title={isSmall ? label : undefined}
       className={({ isActive }) =>
         cn(
-          'flex h-9 items-center gap-3 rounded-md px-3 transition-colors touch:h-11',
+          'relative flex h-9 items-center gap-3 rounded-md transition-colors touch:h-11',
+          isSmall ? 'justify-center' : 'px-3',
           isActive
             ? 'bg-accent font-medium'
             : 'text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -177,35 +199,91 @@ function Sidebar({ badges }: { badges: ReturnType<typeof useBadges> }) {
       }
     >
       <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
-      <span className="mr-auto">{label}</span>
-      <BadgeMark badge={badges[to]} />
+      <span className={isSmall ? 'sr-only' : 'mr-auto'}>{label}</span>
+      <BadgeMark
+        badge={badges[to]}
+        isSmall={isSmall}
+        className={isSmall ? 'absolute right-1.5 top-1.5' : undefined}
+      />
     </NavLink>
   );
   return (
-    <aside className="sticky top-0 flex h-dvh w-[216px] shrink-0 flex-col overflow-y-auto border-r px-3 pb-4 pt-[3px]">
-      <div className="mb-2 flex h-14 items-center [&>button]:w-full [&>button]:justify-start">
-        <AccountSwitcher />
+    <aside
+      className={cn(
+        'sticky top-0 flex h-dvh shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r pb-3',
+        isSmall ? 'w-16 px-2' : 'w-[216px] px-3'
+      )}
+    >
+      <div
+        className={cn(
+          'mb-2 flex h-14 shrink-0 items-center [&>button]:w-full',
+          // The arrow has no room beside the picture
+          isSmall ? '[&>button>svg]:hidden' : '[&>button]:justify-start'
+        )}
+      >
+        <AccountSwitcher compact={isSmall} />
       </div>
       <nav aria-label="Main" className="flex flex-col gap-1">
         {MAIN.map(entry)}
         <hr className="my-2" />
         {MORE.map(entry)}
       </nav>
-      <p className="mt-auto px-3 pt-4 text-second text-muted-foreground">
-        All times are {serverZoneName()}
-      </p>
+      <div className="mt-auto pt-4">
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={toggleName}
+          aria-keyshortcuts="["
+          title={`${toggleName} ([)`}
+          className={cn(
+            'flex h-9 w-full items-center gap-3 rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground touch:h-11',
+            isSmall ? 'justify-center' : 'px-3'
+          )}
+        >
+          <Toggle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          {!isSmall && <span>Collapse</span>}
+        </button>
+        <p
+          title={zone}
+          className={cn(
+            'pt-2 text-muted-foreground',
+            isSmall ? 'text-center text-xs' : 'px-3 text-second'
+          )}
+        >
+          {isSmall ? (
+            <>
+              <span className="sr-only">Server time: </span>
+              {serverZoneName()}
+            </>
+          ) : (
+            zone
+          )}
+        </p>
+      </div>
     </aside>
   );
 }
 
-function BadgeMark({ badge, className }: { badge?: Badge; className?: string }) {
+function BadgeMark({
+  badge,
+  isSmall = false,
+  className,
+}: {
+  badge?: Badge;
+  /** A dot, also if there is a count */
+  isSmall?: boolean;
+  className?: string;
+}) {
   if (!badge) return null;
   const { count, isBad, text } = badge;
   return (
     <span title={text} className={cn('flex items-center', className)}>
       <span className="sr-only">, {text}</span>
-      {count === undefined ? (
-        <span aria-hidden="true" className="h-2 w-2 rounded-full bg-danger" />
+      {count === undefined || isSmall ? (
+        <span
+          aria-hidden="true"
+          className={cn('h-2 w-2 rounded-full', isBad ? 'bg-danger' : 'bg-foreground')}
+        />
       ) : (
         <span
           aria-hidden="true"

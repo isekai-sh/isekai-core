@@ -47,7 +47,9 @@ export const inDays = (days: number, now = FIXTURE_NOW) => inMinutes(days * 24 *
 /** A picture that needs no server */
 export function aPicture(text: string, size = 400): string {
   const hue = [...text].reduce((sum, letter) => sum + letter.charCodeAt(0) * 7, 0) % 360;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="${size}" height="${size}"><rect width="100" height="100" fill="hsl(${hue} 35% 30%)"/><circle cx="${20 + (hue % 60)}" cy="35" r="18" fill="hsl(${(hue + 40) % 360} 60% 65%)"/><path d="M0 100 L35 55 L60 80 L80 60 L100 85 V100 Z" fill="hsl(${hue} 40% 15%)"/></svg>`;
+  // The large ones are upright, as most art is
+  const height = size > 400 ? 150 : 100;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 ${height}" width="${size}" height="${(size * height) / 100}"><rect width="100" height="150" fill="hsl(${hue} 35% 30%)"/><circle cx="${20 + (hue % 60)}" cy="35" r="18" fill="hsl(${(hue + 40) % 360} 60% 65%)"/><path d="M0 100 L35 55 L60 80 L80 60 L100 85 V100 Z" fill="hsl(${hue} 40% 15%)"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
@@ -284,6 +286,10 @@ export const aHome = (changes: Partial<Home> = {}): Home => ({
   comingUp: someComingUp().items,
   lasts: someComingUp().lasts,
   wentOut: { total: 1, posts: [aPublishedPost()] },
+  week: [4, 6, 3, 5, 6, 4, 1].map((count, index) => ({
+    day: inDays(index - 6).slice(0, 10),
+    count,
+  })),
   isNew: false,
   missing: [],
   ...changes,

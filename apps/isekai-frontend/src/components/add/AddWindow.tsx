@@ -99,7 +99,7 @@ export function AddWindow({ onClose }: { onClose(): void }) {
   const what = isOnePost ? `1 post with ${images(files.length)}` : images(files.length);
   const destinations: [Destination, string, string][] = [
     ['ready', 'Keep in Ready', 'Automations that are on can post them from there.'],
-    ['review', 'Review first', 'They wait in Review until you keep them.'],
+    ['review', 'Review first', 'They wait in Review until you approve them.'],
     ['schedule', 'Schedule...', 'You choose the times as soon as they are added.'],
     [
       'publish',

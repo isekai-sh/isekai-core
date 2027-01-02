@@ -105,7 +105,19 @@ describe('the frame', () => {
     for (const name of ['Sales', 'Folders', 'Generate', 'Settings']) {
       expect(await screen.findByRole('menuitem', { name })).toBeInTheDocument();
     }
-    expect(screen.getByText('All times are WIB')).toBeInTheDocument();
+    expect(screen.getByText('Server time: GMT+7')).toBeInTheDocument();
+  });
+
+  it('has a menu that can be only icons, which stays so', async () => {
+    const { user } = open();
+    expect(screen.getByText('Server time: GMT+7')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show only icons' }));
+    // The names are still there for a screen reader, and as a hint
+    expect(within(menu()).getByRole('link', { name: 'Home' })).toHaveAttribute('title', 'Home');
+    expect(localStorage.getItem('isekai:menu-is-small')).toBe('1');
+    await user.keyboard('[[');
+    expect(screen.getByRole('button', { name: 'Show only icons' })).toBeInTheDocument();
+    expect(localStorage.getItem('isekai:menu-is-small')).toBe('0');
   });
 
   it('can be used with the keyboard, and its menu skipped', async () => {

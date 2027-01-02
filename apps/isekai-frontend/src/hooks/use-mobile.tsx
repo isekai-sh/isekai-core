@@ -20,11 +20,20 @@ import { useSyncExternalStore } from 'react';
 /** The one width at which the frame changes: a sidebar, or a bar at the bottom */
 const WIDE = '(min-width: 1024px)';
 
-const subscribe = (onChange: () => void) => {
-  const query = window.matchMedia(WIDE);
+const ROOMY = '(min-width: 1280px)';
+
+const subscribeTo = (media: string) => (onChange: () => void) => {
+  const query = window.matchMedia(media);
   query.addEventListener('change', onChange);
   return () => query.removeEventListener('change', onChange);
 };
+const subscribe = subscribeTo(WIDE);
+const subscribeRoomy = subscribeTo(ROOMY);
+
+/** True from 1280 px on. For a panel beside something that needs its room. */
+export function useIsRoomy(): boolean {
+  return useSyncExternalStore(subscribeRoomy, () => window.matchMedia(ROOMY).matches);
+}
 
 /** True from 1024 px on. For what has to be in another place, not only look different. */
 export function useIsWide(): boolean {

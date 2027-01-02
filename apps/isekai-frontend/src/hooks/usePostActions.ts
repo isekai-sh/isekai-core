@@ -228,7 +228,7 @@ export function usePostActions() {
         (changed, results) => {
           const before = results.flatMap((result) => result.before);
           const back = (items: typeof before) => posts.undoKeep({ items });
-          return [`${named(changed)} kept`, { undo: undo(before, ({ id }) => id, back) }];
+          return [`${named(changed)} approved`, { undo: undo(before, ({ id }) => id, back) }];
         }
       ),
     reject: (ids: string[]) =>
